@@ -370,6 +370,12 @@ impl DocumentSession {
         self.scheduler.pending()
     }
 
+    /// 文档切换期间暂停提交，并等待后端空闲。保留会话，以便切换失败后继续使用。
+    pub fn cancel_and_wait_for_renders(&mut self) {
+        self.invalidate_render();
+        self.scheduler.wait_idle();
+    }
+
     /// 该页当前**波段**的渲染比例（≥ 显示比例）。
     ///
     /// 这是"渲染比例"的唯一入口（D-94）：渲染键、瓦片网格、贴图换算都必须用它，

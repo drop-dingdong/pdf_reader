@@ -33,6 +33,8 @@ pub struct History<T> {
     cap: usize,
     /// 已经裁掉多少条（可视列表里可以提示"更早的记录已丢弃"）。
     dropped: usize,
+    /// 最后一条被裁掉的记录是剩余历史的起点。
+    base: (u64, u64),
     /// 已发出的最大修订号。
     revision: u64,
     /// 当前状态对应的修订号（空历史 = 0）。
@@ -60,6 +62,7 @@ impl<T> History<T> {
             redo: Vec::new(),
             cap: Self::DEFAULT_CAP,
             dropped: 0,
+            base: (0, 0),
             revision: 0,
             position: 0,
             pdf_revision: 0,
@@ -90,14 +93,15 @@ impl<T> History<T> {
         self.position = self.revision;
         if affects_pdf {
             self.pdf_revision += 1;
+            self.pdf_position = self.pdf_revision;
         }
-        self.pdf_position = self.pdf_revision;
+        // 仅改笔记时继承当前节点。撤销后，最大修订号可能属于已丢弃的分支。
         self.undo.push(Entry {
             description: description.into(),
             command,
             weight,
             revision: self.revision,
-            pdf_revision: self.pdf_revision,
+            pdf_revision: self.pdf_position,
         });
         self.redo.clear();
         self.trim();
@@ -112,12 +116,16 @@ impl<T> History<T> {
         T: Clone,
     {
         let entry = self.undo.pop()?;
-        self.position = self.undo.last().map(|entry| entry.revision).unwrap_or(0);
+        self.position = self
+            .undo
+            .last()
+            .map(|entry| entry.revision)
+            .unwrap_or(self.base.0);
         self.pdf_position = self
             .undo
             .last()
             .map(|entry| entry.pdf_revision)
-            .unwrap_or(0);
+            .unwrap_or(self.base.1);
         self.redo.push(entry.clone());
         Some(entry)
     }
@@ -201,6 +209,7 @@ impl<T> History<T> {
         self.undo.clear();
         self.redo.clear();
         self.dropped = 0;
+        self.base = (0, 0);
         self.revision = 0;
         self.position = 0;
         self.pdf_revision = 0;
@@ -226,6 +235,7 @@ impl<T> History<T> {
         while total > self.cap && self.undo.len() > 1 {
             let removed = self.undo.remove(0);
             total = total.saturating_sub(removed.weight);
+            self.base = (removed.revision, removed.pdf_revision);
             self.dropped += 1;
         }
     }
@@ -234,6 +244,23 @@ impl<T> History<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_branch_keeps_undone_pdf_position_even_after_trimming() {
+        let mut h = History::new();
+        h.set_cap(1);
+        h.push("A", (), 1);
+        h.push("B", (), 1);
+        h.undo();
+        assert_eq!((h.current_revision(), h.current_pdf_revision()), (1, 1));
+        h.push_tagged("笔记", (), 1, false);
+        assert_eq!(h.current_pdf_revision(), 1);
+        h.undo();
+        h.redo();
+        assert_eq!(h.current_pdf_revision(), 1);
+        h.push("C", (), 1);
+        assert_eq!(h.current_pdf_revision(), 3);
+    }
 
     #[test]
     fn undo_and_redo_walk_in_order() {

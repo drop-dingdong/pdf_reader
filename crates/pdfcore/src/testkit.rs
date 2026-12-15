@@ -198,6 +198,8 @@ impl RenderScheduler for ImmediateScheduler {
         self.events.lock().unwrap().clear();
     }
 
+    fn wait_idle(&self) {} // 同步渲染
+
     fn drain_events(&self, max: usize) -> Vec<RenderEvent> {
         let mut queue = self.events.lock().unwrap();
         let take = max.min(queue.len());

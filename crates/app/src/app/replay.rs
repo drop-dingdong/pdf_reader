@@ -174,6 +174,13 @@ pub enum Action {
         /// 该页 dest mark 下标。
         index: usize,
     },
+    /// 修改已有预览标题，用于回放 PDF 和笔记交叉编辑。
+    SetPreviewTitle {
+        /// 预览下标。
+        index: usize,
+        /// 新标题。
+        title: String,
+    },
     /// 保存所有有改动的文件（等价于点"保存"或 Ctrl+S）。
     Save,
     /// 撤销一步（等价于 Ctrl+Z）。
@@ -207,6 +214,7 @@ impl Action {
             Self::Highlight { .. } => "highlight",
             Self::Opacity { .. } => "opacity",
             Self::SeedDestSnapshot { .. } => "seed_dest_snapshot",
+            Self::SetPreviewTitle { .. } => "set_preview_title",
             Self::Save => "save",
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -259,6 +267,7 @@ impl Action {
             Self::SeedDestSnapshot { page, index } => {
                 format!("seed_dest_snapshot p{page} #{index}")
             }
+            Self::SetPreviewTitle { index, .. } => format!("set_preview_title #{index}"),
             Self::Save => "save".to_string(),
             Self::Undo => "undo".to_string(),
             Self::Redo => "redo".to_string(),
@@ -712,6 +721,14 @@ pub fn parse_script(text: &str) -> std::result::Result<Script, String> {
             "seed_dest_snapshot" => Action::SeedDestSnapshot {
                 page: number("page")? as u32,
                 index: number("index").unwrap_or(0.0) as usize,
+            },
+            "set_preview_title" => Action::SetPreviewTitle {
+                index: number("index")? as usize,
+                title: object
+                    .field("title")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| format!("{id}: 缺 title"))?
+                    .to_owned(),
             },
             "save" => Action::Save,
             "undo" => Action::Undo,
@@ -1364,6 +1381,22 @@ impl Harness {
             }
             return;
         }
+        if let Action::SetPreviewTitle { index, title } = action {
+            if let Some(preview) = app.custom_previews.get(*index) {
+                app.apply_edit(
+                    super::AppEdit::SetPreviewTitle {
+                        key: super::PreviewKey {
+                            page: preview.page,
+                            id: preview.id,
+                        },
+                        before: preview.title.clone(),
+                        after: title.clone(),
+                    },
+                    true,
+                );
+            }
+            return;
+        }
         if let Action::Save = action {
             app.save_all();
             return;
@@ -1424,6 +1457,7 @@ impl Harness {
             | Action::SeedInk { .. }
             | Action::Opacity { .. }
             | Action::SeedDestSnapshot { .. }
+            | Action::SetPreviewTitle { .. }
             | Action::Save => {}
             Action::HoverLink { .. } | Action::Unhover => {
                 // 指针位置必须走 egui 的输入事件：在 `run_frame` 里按帧重放

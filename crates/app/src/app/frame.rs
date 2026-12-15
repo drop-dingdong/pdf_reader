@@ -312,7 +312,7 @@ impl PdfReaderApp {
 
         // 拖放打开：**空状态下也必须处理**（v1 只在已有会话时读取，导致启动后拖入无反应）
         self.handle_dropped_files(&ctx);
-        // 原地写入的确认框必须在借用 session 之前处理：确认后要**关掉会话**才能替换文件
+        // 写入确认框在借用 session 前处理，保存成功可能切换会话
         self.draw_pending_action_dialog(&ctx);
         self.draw_in_place_dialog(&ctx);
         self.draw_save_as_dialog(&ctx);

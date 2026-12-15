@@ -40,6 +40,7 @@ struct Shared {
     raster: Arc<dyn PageRaster>,
     state: Mutex<State>,
     wake: Condvar,
+    idle: Condvar,
     events: Mutex<VecDeque<RenderEvent>>,
     shutting_down: AtomicBool,
     next_job: AtomicU64,
@@ -94,6 +95,7 @@ impl WorkerScheduler {
             raster,
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
+            idle: Condvar::new(),
             events: Mutex::new(VecDeque::new()),
             shutting_down: AtomicBool::new(false),
             next_job: AtomicU64::new(1),
@@ -175,6 +177,9 @@ fn worker_loop(shared: Arc<Shared>) {
             state.in_flight = state.in_flight.saturating_sub(1);
             state.active.remove(&key);
             state.tokens.remove(&job.job);
+            if state.in_flight == 0 && state.queue.is_empty() {
+                shared.idle.notify_all();
+            }
         }
         shared.events.lock().unwrap().push_back(event);
     }
@@ -232,6 +237,15 @@ impl RenderScheduler for WorkerScheduler {
         for token in state.tokens.values() {
             token.cancel();
         }
+    }
+
+    fn wait_idle(&self) {
+        let state = self.shared.state.lock().unwrap();
+        let _idle = self
+            .shared
+            .idle
+            .wait_while(state, |s| s.in_flight != 0 || !s.queue.is_empty())
+            .unwrap();
     }
 
     fn drain_events(&self, max: usize) -> Vec<RenderEvent> {
@@ -608,6 +622,8 @@ mod tests {
 
         scheduler.cancel_all();
         gate.open();
+        scheduler.wait_idle();
+        assert_eq!(scheduler.pending(), 0);
         drain_all(&scheduler);
 
         // 占位任务已在渲染中（PDFium 无法中断），它仍会完成；

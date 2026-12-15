@@ -19,7 +19,7 @@ impl PdfReaderApp {
             return;
         };
         let sidecar = persist::sidecar_path(&path);
-        let pdf = self.pdf_dirty;
+        let pdf = self.pdf_dirty || self.annotation_pdf.repair_needed;
         let data = self.data_dirty;
         if !pdf && !data {
             self.save_flow.pending_in_place = false;
@@ -77,7 +77,7 @@ impl PdfReaderApp {
                 if ui.button("取消").clicked() {
                     decision = Some(0);
                 }
-                if pdf && ui.button("另存为…").clicked() {
+                if ui.button("另存为…").clicked() {
                     decision = Some(1);
                 }
                 if ui.button("保存").clicked() {
@@ -327,7 +327,8 @@ impl PdfReaderApp {
                     .desired_width(f32::INFINITY)
                     .hint_text("目标 .pdf 路径"),
             );
-            if response.gained_focus() {
+            if response.changed() {
+                self.save_flow.save_as_overwrite = false;
                 self.save_flow.save_as_error = None;
             }
             let mut target_preview = PathBuf::from(draft.trim());
@@ -335,14 +336,14 @@ impl PdfReaderApp {
                 target_preview.set_extension("pdf");
             }
             let target_exists = target_preview.exists();
-            if target_exists {
+            if target_exists || persist::sidecar_path(&target_preview).exists() {
                 ui.checkbox(
                     &mut self.save_flow.save_as_overwrite,
                     "目标已存在：覆盖它（同时按下面的勾选覆盖数据文件）",
                 );
             }
             let has_custom_data =
-                self.data_dirty || !self.custom_previews.is_empty() || self.sidecar_migrated;
+                self.data_dirty || !self.custom_previews.is_empty() || self.sidecar_migrated || matches!(self.sidecar_base,Ok(Some(_)));
             let source_sidecar = self
                 .document_path
                 .as_ref()
@@ -384,7 +385,7 @@ impl PdfReaderApp {
             if warnings.unsaved_new {
                 ui.colored_label(
                     Color32::from_rgb(200, 60, 60),
-                    "未保存的改动已写入原数据文件（归档），但不会写入新文件。",
+                    "未保存的改动将写入原数据文件，但不会写入新文件。",
                 );
             }
             if warnings.no_data_file {
@@ -452,7 +453,13 @@ impl PdfReaderApp {
                     Ok(()) => {
                         self.save_flow.save_as = None;
                         self.save_flow.save_as_error = None;
-                        self.continue_pending_action(ctx);
+                        if self.is_dirty() {
+                            // 用户没有选择写入新数据文件时，不能随即关闭并丢弃内存里的笔记。
+                            self.save_flow.pending_action_error =
+                                Some("新文档仍有未保存数据，请保存或明确选择不保存".into());
+                        } else {
+                            self.continue_pending_action(ctx);
+                        }
                     }
                     Err(error) => self.save_flow.save_as_error = Some(error),
                 }

@@ -60,8 +60,8 @@ pub struct PdfReaderApp {
     last_plan: std::collections::HashMap<PageIndex, PlanStamp>,
     /// 本次打开是否发生过**存档版本迁移**（旧版本 → 当前版本）：是则置脏，提示保存。
     sidecar_migrated: bool,
-    /// 同目录存档由**更新版本**写入：不加载、也不允许覆盖（`(存档版本, 本程序版本)`，D-107）。
-    sidecar_locked: Option<(u32, u32)>,
+    /// 打开或保存时的 JSON 原文。不存在、可读、禁止覆盖三种状态必须分开。
+    sidecar_base: std::result::Result<Option<String>, String>,
     /// 每帧临时持有的命令与事件缓冲（避免反复分配）。
     commands: Vec<ViewerCommand>,
     events: Vec<SessionEvent>,
@@ -75,8 +75,6 @@ pub struct PdfReaderApp {
     show_annotations: bool,
     /// 页面标注（会话内；S2 才落盘）。
     annotations: AnnotationStore,
-    /// 下一次 `open` 是写回后的重开：保留撤销栈与对象号映射。
-    reopening_after_write: bool,
     /// 正在画的一笔墨迹（S4b）；**抬笔之前它不是标注**，取消只要丢掉它。
     ink: Option<InkStroke>,
     /// "下一步把当前选区变成标注"（快捷键一次性动作）。
@@ -388,7 +386,7 @@ impl PdfReaderApp {
             band_since: std::collections::HashMap::new(),
             last_plan: std::collections::HashMap::new(),
             sidecar_migrated: false,
-            sidecar_locked: None,
+            sidecar_base: Ok(None),
             commands: Vec::new(),
             events: Vec::new(),
             visible: Vec::new(),
@@ -397,7 +395,6 @@ impl PdfReaderApp {
             show_links: ui_settings.show_links,
             show_annotations: ui_settings.show_annotations,
             annotations: AnnotationStore::new(),
-            reopening_after_write: false,
             ink: None,
             pending_annotate: None,
             annotation_tool: None,

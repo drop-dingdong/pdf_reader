@@ -333,3 +333,64 @@ fn undoing_and_redoing_after_save_then_new_annotation_keeps_both() {
     std::env::remove_var("PDF_READER_WRITEBACK_EXE");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn undo_saved_ink_then_edit_preview_persists_both_changes() {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    if !backend() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pdf-mixed-history-{}", std::process::id()));
+    let pdf = app::replay::samples::Sample::Preview.write(&dir).unwrap();
+    let original_len = std::fs::metadata(&pdf).unwrap().len();
+    let script = dir.join("mixed.json");
+    std::fs::write(
+        &script,
+        r#"{"name":"mixed","pdf":"preview.pdf","actions":[
+        {"id":"resize","op":"resize","width":700,"height":800},
+        {"id":"ink","op":"seed_ink","page":0,"count":1},
+        {"id":"save1","op":"save"},
+        {"id":"undo","op":"undo"},
+        {"id":"edit","op":"set_preview_title","index":0,"title":"保留笔记"},
+        {"id":"save2","op":"save"}
+    ]}"#,
+    )
+    .unwrap();
+    std::env::set_var("PDF_READER_WRITEBACK_EXE", env!("CARGO_BIN_EXE_app"));
+    let report = app::replay::run_script_file(&script, None).unwrap();
+    std::env::remove_var("PDF_READER_WRITEBACK_EXE");
+    assert_eq!(
+        report
+            .actions
+            .iter()
+            .find(|a| a.id == "save1")
+            .unwrap()
+            .annotations,
+        1
+    );
+    assert_eq!(
+        report
+            .actions
+            .iter()
+            .find(|a| a.id == "undo")
+            .unwrap()
+            .annotations,
+        0
+    );
+    assert!(
+        std::fs::metadata(&pdf).unwrap().len() > original_len,
+        "必须实际发生增量写回"
+    );
+    assert!(backend_pdfium::readback::read(&pdf, None)
+        .unwrap()
+        .annotations
+        .is_empty());
+    let json = std::fs::read_to_string(app::persist::sidecar_path(&pdf)).unwrap();
+    assert_eq!(
+        app::persist::load(&json).unwrap().data.custom_previews[0]
+            .item
+            .title,
+        "保留笔记"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

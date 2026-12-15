@@ -163,11 +163,8 @@ impl PdfReaderApp {
                         ui.close();
                     }
                     ui.separator();
-                    ui.checkbox(
-                        &mut self.backup_before_inplace,
-                        "原地保存前保留一份 .bak 备份",
-                    )
-                    .on_hover_text("默认关闭；关闭时只做临时文件 + 原子替换");
+                    ui.checkbox(&mut self.backup_before_inplace, "原地保存时保留 .bak 备份")
+                        .on_hover_text("保留此次替换的 PDF 和数据文件的旧副本，默认关闭");
                     ui.separator();
                     ui.menu_button("最近打开", |ui| {
                         let documents = self.settings.documents.clone();

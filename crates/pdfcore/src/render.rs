@@ -455,6 +455,9 @@ pub trait RenderScheduler: Send + Sync {
     /// 取消全部任务（关闭文档、切换文档时调用）。
     fn cancel_all(&self);
 
+    /// 等待已提交的渲染全部退出后端。调用方须停止提交新任务。
+    fn wait_idle(&self);
+
     /// 取出至多 `max` 条已完成事件（非阻塞）。UI 每帧调用一次。
     fn drain_events(&self, max: usize) -> Vec<RenderEvent>;
 

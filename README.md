@@ -190,8 +190,8 @@ cargo build --release -p app           # target/release/app；不带 lib/pdfium
 
 - **保存**：原地增量写回 PDF，并写 sidecar；
 - **另存为**：把 PDF+注释写到新文件；可选择写原 PDF 的 sidecar、新 PDF 的 sidecar，或都不写；
-- 外部修改冲突：只能覆盖保存或另存为；
-- 原地保存前备份由设置控制；备份名形如 `<pdf>.bak-<时间>`；
+- 原 PDF 被外部修改时可另存为或明确覆盖。原 JSON 被修改、删除、新建或无法解析时禁止覆盖，另存到新路径时只勾选写入新数据文件；
+- 启用原地备份后，为本次替换的已有 PDF 和 JSON 分别保留 `.bak-<时间>` 副本。失败时保留编辑并尝试回滚，详见[连续操作验收](docs/testing.md#数据保存的连续操作验收)；
 - 加密 PDF（包括空用户密码）统一拒绝写回。
 
 ### PDF 写回机制
@@ -320,7 +320,7 @@ RaTeX 的 CJK `\text{...}` 需要系统 Unicode 字体，或设置 `RATEX_UNICOD
 ```
 
 依次执行 `fmt --check` → `clippy -D warnings` → `cargo test --workspace` → 回放结构基线比较
-→ 文档链接检查。当前 **536 个测试**（以实际 `cargo test` 为准）。
+→ 文档链接检查。测试数量以实际 `cargo test` 为准。
 
 PDFium 缺失时相关测试会跳过并打印指引；设置 `PDF_READER_REQUIRE_PDFIUM=1` 可让缺库变成失败。
 

@@ -98,7 +98,7 @@ app::open → backend.open(Source) → OpenedDocument{document,raster,text,capab
        · readback::read(path)    ← 注释（几何/正文/作者/时间）
        · pdf_index::page_annotations ← 对象号配对
        · merge_readback / reconcile_history_refs
-       · load_sidecar(<pdf>.json)  ← preview/链接/引用点
+       · read_sidecar(<pdf>.json)  ← preview/链接/引用点
 ```
 
 ### 4.2 每帧（UI 线程）
@@ -141,8 +141,9 @@ write_source_data, write_target_data })`：
 
 ```text
 取快照（新注释/正文更新/删除/内联/数据）
- → 原地：写 .json（若脏）→ 子进程暂存 → 冲突复查 → 可选备份 → 原子替换 → 重开
- → 另存为：子进程写目标临时文件 → 原子替换 → 写源/目标 .json → 重开
+ → 暂存所有待写 JSON 及 PDF → 准备恢复副本 → 各文件复查后逐个替换（PDF 最后）
+ → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证注释数量、内部 ID 与新 JSON
+ → 替换或重开失败时逆序恢复，保留旧会话和编辑；回滚失败时报告恢复副本路径
  → 重开：读回注释 + 重新配对对象号；保留历史并 reconcile；恢复预览/视图/脏位
 ```
 
@@ -225,6 +226,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-28 | `pdf_index` 配对失败时保留 readback 显示并禁用 PDF 注释写回，不能静默丢成 0 条 | `readback_without_refs_is_kept_and_blocks_pdf_writeback`、`annotation_loss` |
 | INV-29 | 注释索引按页判断：不完整页只读，完整页仍可新建/改注释；只有整份索引不可用才全局只读 | `incomplete_page_is_read_only_but_complete_page_allows_new_annotations`、`annotation_loss` |
 | INV-30 | 打开成功但 `page_count == 0` 时不建会话/不访问第 1 页，直接提示空文档或未启用过滤器 | `zero_page_pdf_is_rejected_before_layout`、`2.0_Brotli` 人工 |
+| INV-31 | 打开失败保持旧会话与历史。仅改笔记继承当前 PDF 修订位置，包含撤销后分支及裁剪边界 | `failed_open_preserves_saved_revision_and_undo`、`undo_saved_ink_then_edit_preview_persists_both_changes` |
+| INV-32 | 存档冲突禁止覆盖。提交失败不提前更新保存点，替换操作禁止先删除已有目标 | `app::save::tests` |
 
 
 ## 9. 架构层面的已知限制

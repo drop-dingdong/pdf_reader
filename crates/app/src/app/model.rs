@@ -440,36 +440,17 @@ pub(super) fn pdf_file_stamp(path: &std::path::Path) -> std::io::Result<PdfFileS
     })
 }
 
-/// 同目录存档的读取结果。
-pub(super) enum Sidecar {
-    /// 没有存档 / 解析失败（都当作"没有"）。
-    Missing,
-    /// 可用（可能刚从旧版本升级）。
-    Ready(persist::Loaded),
-    /// 由**更新版本**的程序写入：拒绝读取，并且**禁止写回**（D-107）。
-    Locked { found: u32, supported: u32 },
+/// 只有文件确实不存在才能当作空存档。保留原文用于保存前逐字节复查。
+pub(super) fn read_sidecar(path: &std::path::Path) -> std::result::Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("无法读取数据文件 {}：{e}", path.display())),
+    }
 }
 
-/// 读取同目录存档。解析失败只打一行日志、当作没有；更新版本则返回 [`Sidecar::Locked`]。
-pub(super) fn load_sidecar(pdf: &std::path::Path) -> Sidecar {
-    let target = persist::sidecar_path(pdf);
-    let Ok(text) = std::fs::read_to_string(&target) else {
-        return Sidecar::Missing;
-    };
-    match persist::load(&text) {
-        Ok(loaded) => Sidecar::Ready(loaded),
-        Err(persist::LoadError::NewerVersion { found, supported }) => {
-            eprintln!(
-                "[存档] {} 由更新版本写入（v{found} > v{supported}）：不加载，也不会覆盖它",
-                target.display()
-            );
-            Sidecar::Locked { found, supported }
-        }
-        Err(error) => {
-            eprintln!("[存档] 解析失败（忽略）：{}：{error}", target.display());
-            Sidecar::Missing
-        }
-    }
+pub(super) fn parse_sidecar(text: &str) -> std::result::Result<persist::Loaded, String> {
+    persist::load(text).map_err(|e| format!("数据文件无法加载：{e}"))
 }
 
 /// 原位编辑的目标字段。

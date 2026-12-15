@@ -7,11 +7,10 @@ use eframe::egui;
 use pdfcore::annotation::AnnotationId;
 use std::path::PathBuf;
 
+mod transaction;
+use transaction::{commit, StagedFile};
+
 impl PdfReaderApp {
-    /// 原地写入（S5c）：暂存 → 关闭会话 → 备份 → 原子替换 → 重开并恢复视图。
-    ///
-    /// 注释不删 overlay（S6 才能读回 PDF 注释；删了本程序就看不到/改不了它们了）。
-    /// 写回本身在子进程里（见 `docs/writeback.md`）。
     /// 有未保存改动（注释或自定义数据）。
     pub(super) fn is_dirty(&self) -> bool {
         self.pdf_dirty || self.data_dirty || self.annotation_pdf.repair_needed
@@ -262,7 +261,9 @@ impl PdfReaderApp {
             index += 1;
         }
         self.save_flow.save_as_error = None;
-        self.save_flow.save_as_write_original = true;
+        self.save_flow.save_as_write_original = self.sidecar_base.as_ref().is_ok_and(|base| {
+            read_sidecar(&persist::sidecar_path(pdf)).is_ok_and(|text| text == *base)
+        });
         self.save_flow.save_as_write_target = true;
         self.save_flow.save_as_overwrite = false;
     }
@@ -286,6 +287,12 @@ impl PdfReaderApp {
         let Some(source) = self.document_path.clone() else {
             return Err("没有打开的文档".to_string());
         };
+        if self.session.is_none() {
+            return Err("没有打开的文档".into());
+        }
+        if self.body_edit_dirty() {
+            return Err("正文仍有未提交的改动，请先用 Ctrl+Enter 保存正文".into());
+        }
         let target = request.target;
         let in_place = target == source;
         if !in_place && target.exists() && !request.allow_overwrite {
@@ -310,35 +317,62 @@ impl PdfReaderApp {
         {
             return Err("加密文档暂不支持写入".to_string());
         }
-        if request.write_source_data {
-            if let Some((found, supported)) = self.sidecar_locked {
-                return Err(format!(
-                    "原 PDF 的数据文件版本是 v{found}（支持到 v{supported}），不能覆盖"
-                ));
-            }
+        let write_pdf = !in_place || self.pdf_dirty || self.annotation_pdf.repair_needed;
+        let write_source = if in_place {
+            self.data_dirty
+        } else {
+            request.write_source_data
+        };
+        let source_data = persist::sidecar_path(&source);
+        let target_data = persist::sidecar_path(&target);
+        if !in_place
+            && (same_file(&target, &source)
+                || same_file(&target, &source_data)
+                || same_file(&target_data, &source)
+                || same_file(&target_data, &source_data))
+        {
+            return Err("另存为路径与原 PDF 或数据文件重叠，请换一个路径".into());
+        }
+        let keep_backup = in_place && self.backup_before_inplace;
+        let mut files = Vec::new();
+        let data = self.custom_data().to_json();
+        if write_source {
+            let base = self.sidecar_base.clone().map_err(|error| {
+                format!("{error}。已保护原数据文件，请另存为新路径并取消写入原数据文件。")
+            })?;
+            files.push(StagedFile::notes(&source_data, base, &data, keep_backup)?);
         }
         if !in_place && request.write_target_data {
-            let sidecar = persist::sidecar_path(&target);
-            if sidecar.exists() && !request.allow_overwrite {
-                return Err(format!(
-                    "目标数据文件已存在，未覆盖：{}（确认覆盖后可一并写入）",
-                    sidecar.display()
-                ));
-            }
-        }
-        // 只改数据文件时不碰 PDF，也就没有"丢弃外部修改"的风险，跳过冲突检查。
-        if in_place && self.pdf_dirty && !request.allow_conflict {
-            if let Some(opened) = self.pdf_file_stamp {
-                match pdf_file_stamp(&source) {
-                    Ok(current) if current != opened => {
-                        return Err(PDF_CONFLICT_MESSAGE.to_string());
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        return Err(format!("无法检查 PDF 文件状态，已取消写入：{error}"));
-                    }
+            let old = read_sidecar(&target_data)?;
+            if let Some(text) = &old {
+                if !request.allow_overwrite {
+                    return Err(format!(
+                        "目标数据文件已存在，未覆盖：{}",
+                        target_data.display()
+                    ));
                 }
+                parse_sidecar(text)
+                    .map_err(|e| format!("{e}，不能覆盖 {}", target_data.display()))?;
             }
+            files.push(StagedFile::notes(&target_data, old, &data, false)?);
+        }
+        if !write_pdf {
+            let backups = commit(files, || Ok(()))?;
+            if write_source {
+                self.sidecar_base = Ok(Some(data));
+                self.data_clean_hash = Some(self.data_fingerprint());
+                self.refresh_dirty();
+            }
+            self.message = format!(
+                "已保存自定义数据：{}{}",
+                source_data.display(),
+                backup_note(&backups)
+            );
+            return Ok(());
+        }
+        let mut pdf = StagedFile::pdf(&target, request.allow_overwrite, keep_backup)?;
+        if in_place && !request.allow_conflict && self.pdf_conflict() {
+            return Err(PDF_CONFLICT_MESSAGE.to_string());
         }
         let Some((page, zoom, scroll, pages)) = self.session.as_ref().map(|session| {
             (
@@ -384,129 +418,77 @@ impl PdfReaderApp {
         let new_count = items.len();
         let updated = ref_updates.len() + inline.updates.len();
         let deleted = ref_deletes.len() + inline.deletes.len();
-        // 数据快照必须在关闭会话前取（preview/引用点与视图无关，但保持与旧路径一致）。
-        let data = self.custom_data();
-        let had_custom_data =
-            self.data_dirty || !self.custom_previews.is_empty() || self.sidecar_migrated;
+        // 重开前保留内存中的预览和稳定 ID。
+        let had_custom_data = self.data_dirty
+            || !self.custom_previews.is_empty()
+            || self.sidecar_migrated
+            || matches!(self.sidecar_base, Ok(Some(_)));
         let saved_previews = self.custom_previews.clone();
         let saved_dest_marks = self.dest_marks.clone();
         let saved_next_preview_id = self.next_preview_id.clone();
 
-        let mut backup: Option<PathBuf> = None;
-        let data_written = in_place && self.data_dirty;
         if in_place {
-            let sidecar = persist::sidecar_path(&source);
-            if self.data_dirty {
-                let sidecar = persist::sidecar_path(&source);
-                self.write_custom_data_to(&sidecar, &data)?;
-                self.data_dirty = false;
-                self.data_clean_hash = Some(self.data_fingerprint());
-            }
-            if !self.pdf_dirty && !self.annotation_pdf.repair_needed {
-                self.mark_pdf_saved();
-                self.message = format!("已保存自定义数据：{}", sidecar.display());
-                return Ok(());
-            }
-            let temporary = crate::export::stage_in_place_with_refs_and_inline(
+            pdf.use_temporary(crate::export::stage_in_place_with_refs_and_inline(
                 &source,
                 &items,
                 &ref_updates,
                 &ref_deletes,
                 &inline,
                 pages,
-            )?;
-            if let Err(error) = self.check_staged_pdf(&temporary, "原地写入") {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(error);
-            }
-            if !request.allow_conflict {
-                if let Some(opened) = self.pdf_file_stamp {
-                    let changed = match pdf_file_stamp(&source) {
-                        Ok(current) => current != opened,
-                        Err(error) => {
-                            let _ = std::fs::remove_file(&temporary);
-                            return Err(format!("无法复查 PDF 文件状态，已取消写入：{error}"));
-                        }
-                    };
-                    if changed {
-                        let _ = std::fs::remove_file(&temporary);
-                        return Err(PDF_CONFLICT_MESSAGE.to_string());
-                    }
-                }
-            }
-            if self.backup_before_inplace {
-                backup = Some(crate::export::backup_path(&source));
-            }
-            // 关闭会话：释放文件句柄（Windows 上不放开无法替换原文件）。
-            self.session = None;
-            self.textures.clear();
-            if let Some(path) = &backup {
-                if let Err(error) = std::fs::copy(&source, path) {
-                    let _ = std::fs::remove_file(&temporary);
-                    self.open(&source, None);
-                    return Err(format!("备份失败，已取消（原文件未改动）：{error}"));
-                }
-            }
-            if let Err(error) = replace_file(&temporary, &source) {
-                let _ = std::fs::remove_file(&temporary);
-                self.open(&source, None);
-                return Err(error);
-            }
+            )?);
+        } else if items.is_empty()
+            && ref_updates.is_empty()
+            && ref_deletes.is_empty()
+            && inline.is_empty()
+        {
+            pdf.copy_from(&source)?;
         } else {
-            let temporary = crate::export::staging_path_for(&target);
-            let _ = std::fs::remove_file(&temporary);
-            let written = if items.is_empty()
-                && ref_updates.is_empty()
-                && ref_deletes.is_empty()
-                && inline.is_empty()
-            {
-                std::fs::copy(&source, &temporary)
-                    .map(|_| ())
-                    .map_err(|error| format!("复制 PDF 失败：{error}"))
+            let report = crate::export::export_with_refs_and_inline(
+                &source,
+                pdf.path(),
+                &items,
+                &ref_updates,
+                &ref_deletes,
+                &inline,
+                pages,
+            )?;
+            pdf.use_temporary(report.output);
+        }
+        self.check_staged_pdf(
+            pdf.path(),
+            if in_place {
+                "原地写入"
             } else {
-                crate::export::export_with_refs_and_inline(
-                    &source,
-                    &temporary,
-                    &items,
-                    &ref_updates,
-                    &ref_deletes,
-                    &inline,
-                    pages,
-                )
-                .map(|_| ())
-            };
-            if let Err(error) = written {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(error);
-            }
-            if let Err(error) = self.check_staged_pdf(&temporary, "另存为") {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(error);
-            }
-            self.session = None;
-            self.textures.clear();
-            if let Err(error) = replace_file(&temporary, &target) {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(error);
-            }
-            if request.write_source_data {
-                let sidecar = persist::sidecar_path(&source);
-                self.write_custom_data_to(&sidecar, &data)?;
-            }
-            if request.write_target_data {
-                let sidecar = persist::sidecar_path(&target);
-                self.write_custom_data_to(&sidecar, &data)?;
-            }
-        }
-
-        self.reopening_after_write = true;
-        self.open(&target, None);
-        if self.session.is_none() {
-            return Err(format!("写入完成，但重新打开失败：{}", target.display()));
-        }
+                "另存为"
+            },
+        )?;
+        files.push(pdf);
+        // 旧会话保留到重开成功。若目标文件被锁，替换失败后仍可继续编辑或另存。
+        let wrote_target_data = if in_place {
+            write_source
+        } else {
+            request.write_target_data
+        };
+        // 单独写 PDF 时，预览仍来自原会话，不能接受未合并的外部笔记为新基线。
+        let prior_base = (in_place && !write_source).then(|| self.sidecar_base.clone());
+        let backups = commit(files, || {
+            self.load_document(
+                &target,
+                None,
+                true,
+                wrote_target_data.then_some(data.as_str()),
+            )
+            .map_err(|e| format!("无法重开 {}：{e}", target.display()))
+        })?;
         self.custom_previews = saved_previews;
         self.dest_marks = saved_dest_marks;
         self.next_preview_id = saved_next_preview_id;
+        if let Some(base) = prior_base {
+            self.sidecar_base = base;
+        } else if !in_place && !request.write_target_data && !matches!(self.sidecar_base, Ok(None))
+        {
+            self.sidecar_base = Err("目标已有未合并的数据文件，不能覆盖".into());
+        }
         if in_place || request.write_target_data {
             self.data_dirty = false;
             self.data_clean_hash = Some(self.data_fingerprint());
@@ -517,10 +499,8 @@ impl PdfReaderApp {
         self.mark_pdf_saved();
         self.pending_view_restore = Some((page, zoom, Some(scroll), 2));
         if in_place {
-            let backup_note = backup
-                .map(|path| format!("（备份：{}）", path.display()))
-                .unwrap_or_default();
-            if data_written {
+            let backup_note = backup_note(&backups);
+            if write_source {
                 let sidecar = persist::sidecar_path(&target);
                 self.message = format!(
                     "已保存：注释 → PDF（新增 {new_count}、更新 {updated}、删除 {deleted}；{backup_note}），自定义数据 → {}",
@@ -567,22 +547,32 @@ impl PdfReaderApp {
         self.perform_in_place_writeback();
     }
 
-    /// 注释状态指纹（不含 `pdf_ref`：写回重开时对象号会变）。
-    /// 自定义数据指纹（preview 的文本/题目/几何 + 被引用点）。
+    /// 自定义数据保存点包含几何和引用身份，不能只比较标题与尺寸。
     pub(super) fn data_fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for preview in &self.custom_previews {
             preview.page.get().hash(&mut hasher);
+            preview.point.x.to_bits().hash(&mut hasher);
+            preview.point.y.to_bits().hash(&mut hasher);
+            preview.rect.x.to_bits().hash(&mut hasher);
+            preview.rect.y.to_bits().hash(&mut hasher);
+            preview.rect.width.to_bits().hash(&mut hasher);
+            preview.rect.height.to_bits().hash(&mut hasher);
+            preview.image_id.hash(&mut hasher);
+            preview.image_revision.hash(&mut hasher);
             preview.title.hash(&mut hasher);
             preview.text.hash(&mut hasher);
             preview.body_size.x.to_bits().hash(&mut hasher);
             preview.body_size.y.to_bits().hash(&mut hasher);
             preview.scale.to_bits().hash(&mut hasher);
-            format!("{:?}", preview.kind).hash(&mut hasher);
+            std::mem::discriminant(&preview.kind).hash(&mut hasher);
         }
         for page in &self.dest_marks {
+            page.len().hash(&mut hasher);
             for mark in page {
+                mark.image_id.hash(&mut hasher);
+                mark.image_revision.hash(&mut hasher);
                 mark.point.x.to_bits().hash(&mut hasher);
                 mark.point.y.to_bits().hash(&mut hasher);
                 mark.rect.x.to_bits().hash(&mut hasher);
@@ -772,48 +762,25 @@ impl PdfReaderApp {
         }
         (updates, deletes)
     }
+}
 
-    pub(super) fn write_custom_data_to(
-        &self,
-        target: &std::path::Path,
-        data: &persist::SavedData,
-    ) -> std::result::Result<(), String> {
-        persist::write_atomic(target, &data.to_json())
-            .map_err(|error| format!("写入数据文件 {} 失败：{error}", target.display()))
-    }
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((a.canonicalize(),b.canonicalize()),(Ok(x),Ok(y)) if x == y)
 }
-/// 画"白底页框"占位（D-06：位图未就绪时用它；D-98 起缺块处优先铺整页底料，不再补白）。
-/// 用临时文件替换目标：优先 rename（Unix 原子覆盖）；失败且目标存在时退化为
-/// 删掉目标再 rename（Windows）。失败时临时文件保留，便于排查。
-pub(super) fn replace_file(
-    temporary: &std::path::Path,
-    target: &std::path::Path,
-) -> std::result::Result<(), String> {
-    match std::fs::rename(temporary, target) {
-        Ok(()) => Ok(()),
-        Err(first) => {
-            if target.exists() {
-                std::fs::remove_file(target).map_err(|error| {
-                    format!(
-                        "替换 {} 失败：{error}（临时文件保留：{}）",
-                        target.display(),
-                        temporary.display()
-                    )
-                })?;
-                std::fs::rename(temporary, target).map_err(|error| {
-                    format!(
-                        "改名到 {} 失败：{error}（临时文件保留：{}）",
-                        target.display(),
-                        temporary.display()
-                    )
-                })
-            } else {
-                Err(format!(
-                    "改名到 {} 失败：{first}（临时文件保留：{}）",
-                    target.display(),
-                    temporary.display()
-                ))
-            }
-        }
+
+fn backup_note(paths: &[PathBuf]) -> String {
+    if paths.is_empty() {
+        return String::new();
     }
+    format!(
+        "（备份：{}）",
+        paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("、")
+    )
 }
+
+#[cfg(test)]
+mod tests;
