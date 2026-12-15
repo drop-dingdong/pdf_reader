@@ -51,8 +51,17 @@ Linux：
 
 ```bash
 ./scripts/fetch-pdfium.sh          # → vendor/pdfium-<平台>/lib/
-cargo run -p app --                 # 空状态启动；拖入 PDF 打开
+cargo run -p app -- --selftest     # 确认 PDFium 已加载
+cargo run -p app                   # 空窗口可粘贴路径，按回车打开
 cargo run -p app -- some.pdf       # 直接打开
+```
+
+如果没有现成的 PDF，可在仓库根目录生成三页样本。样本和 PDFium 都不会随 Git 下载。
+以下命令保留已有的同名样本及其批注。
+
+```bash
+test -e test_samples/a4_3p.pdf || cargo run -p app -- --sample a4 test_samples/a4_3p.pdf
+cargo run -p app -- "$PWD/test_samples/a4_3p.pdf"
 ```
 
 Windows（PowerShell）：
@@ -62,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File scripts\fetch-pdfium.ps1
 cargo run -p app -- some.pdf
 ```
 
-找不到 PDFium 时，错误会列出尝试过的路径；`cargo run -p app -- --selftest` 可单独验证动态库。
+打开失败时请查看空窗口中的提示或终端的 `[open]` 日志。找不到 PDFium 时，可展开“错误详情”查看尝试过的路径。安装动态库后请重启应用，`cargo run -p app -- --selftest` 可单独验证动态库。
 
 ### 构建与打包
 

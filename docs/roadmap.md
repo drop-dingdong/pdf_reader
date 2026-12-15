@@ -32,7 +32,7 @@
 `app.rs` 拆分、Markdown 空正文双击、文本/图片浮窗跳转与稳定链接已完成，见 [status.md](status.md) §2 与 [float-links.md](float-links.md)。
 
 - **Linux Wayland 文件拖放**：winit 0.30 Wayland 后端不支持；触发条件：升级 eframe/winit 或实现 Wayland data-device。
-  临时 `env -u WAYLAND_DISPLAY`。目前不改。
+  原生 Wayland 下已支持空窗口粘贴路径打开。需要拖放且有 XWayland 时可用 `env -u WAYLAND_DISPLAY cargo run -p app`。
 - **便签几何编辑**：拖动/缩放便签图标；目前只有固定 18pt，不能移动。
 - **多 path 墨迹**：外部墨迹的 `/InkList` 目前只显示第一条 path（其余只计数）；需要完整显示/编辑时再做。
 - **墨迹平移增强**：吸附、页面边界夹取、浮窗跟随；目前只支持墨迹，其它种类不能移动。

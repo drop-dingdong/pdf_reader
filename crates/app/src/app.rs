@@ -208,6 +208,8 @@ pub struct PdfReaderApp {
     /// 在绘制过程中请求打开的文件：必须等 `session` 放回 `self` 之后再打开，
     /// 否则 `ui()` 末尾会把旧 session 又塞回去（菜单里直接 `open` 的坑）。
     pending_open: Option<PathBuf>,
+    /// 空窗口中可直接输入路径，原生 Wayland 无需依赖文件拖放。
+    open_path_input: String,
     /// 新墨迹的线宽（来自设置）。
     ink_width: f32,
     /// 待输入的密码（文档加密时）。
@@ -408,6 +410,7 @@ impl PdfReaderApp {
             settings_dirty: false,
             pending_window_size: None,
             pending_open: None,
+            open_path_input: String::new(),
             tool_before_annotation: None,
             pending_view_restore: None,
             pdf_dirty: false,

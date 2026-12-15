@@ -226,7 +226,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-28 | `pdf_index` 配对失败时保留 readback 显示并禁用 PDF 注释写回，不能静默丢成 0 条 | `readback_without_refs_is_kept_and_blocks_pdf_writeback`、`annotation_loss` |
 | INV-29 | 注释索引按页判断：不完整页只读，完整页仍可新建/改注释；只有整份索引不可用才全局只读 | `incomplete_page_is_read_only_but_complete_page_allows_new_annotations`、`annotation_loss` |
 | INV-30 | 打开成功但 `page_count == 0` 时不建会话/不访问第 1 页，直接提示空文档或未启用过滤器 | `zero_page_pdf_is_rejected_before_layout`、`2.0_Brotli` 人工 |
-| INV-31 | 打开失败保持旧会话与历史。仅改笔记继承当前 PDF 修订位置，包含撤销后分支及裁剪边界 | `failed_open_preserves_saved_revision_and_undo`、`undo_saved_ink_then_edit_preview_persists_both_changes` |
+| INV-31 | 打开失败时，空窗口显示可见错误并允许按路径重试，已有文档保持旧会话与历史。仅改笔记继承当前 PDF 修订位置，包含撤销后分支及裁剪边界 | `open_window_tests`、`failed_open_preserves_saved_revision_and_undo`、`undo_saved_ink_then_edit_preview_persists_both_changes` |
 | INV-32 | 存档冲突禁止覆盖。提交失败不提前更新保存点，替换操作禁止先删除已有目标 | `app::save::tests` |
 
 

@@ -4,7 +4,7 @@ use super::*;
 
 use crate::view::command_for_key;
 use eframe::egui;
-use egui::{Color32, Key, Modifiers, RichText};
+use egui::{Key, Modifiers};
 
 impl PdfReaderApp {
     /// 采集输入 → 命令。
@@ -249,26 +249,51 @@ impl PdfReaderApp {
     /// 没有打开文档时的空状态界面。
     pub(super) fn draw_empty(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new(
-                        "把 PDF 文件拖到这里，或用命令行参数打开：\n\n    cargo run -p app -- <文件路径>",
-                    )
-                    .size(18.0)
-                    .color(Color32::GRAY),
-                );
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space((ui.available_height() * 0.25).min(180.0));
+                ui.vertical_centered(|ui| {
+                    ui.set_max_width(ui.available_width().min(640.0));
+                    ui.heading("打开 PDF");
+                    ui.add_space(8.0);
+                    ui.label("粘贴文件路径后按回车，也可以在支持拖放的桌面上拖入 PDF。");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut self.open_path_input)
+                                .id(egui::Id::unique("open-pdf-path"))
+                                .desired_width((ui.available_width() - 70.0).max(80.0))
+                                .hint_text("PDF 文件路径"),
+                        );
+                        let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        let path = self.open_path_input.trim();
+                        let clicked = ui
+                            .add_enabled(!path.is_empty(), egui::Button::new("打开"))
+                            .clicked();
+                        if !path.is_empty() && (enter || clicked) {
+                            self.request_open(PathBuf::from(path));
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                    if let Some(error) = &self.error {
+                        ui.add_space(12.0);
+                        let mut lines = error.splitn(2, '\n');
+                        let summary = lines.next().unwrap_or_default();
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(summary).color(ui.visuals().error_fg_color),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                        if let Some(details) = lines.next() {
+                            ui.collapsing("错误详情", |ui| {
+                                ui.add(egui::Label::new(details).wrap().selectable(true));
+                            });
+                        }
+                    }
+                });
             });
         });
-        if let Some(error) = &self.error {
-            egui::Panel::bottom("empty-status").show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(error).color(Color32::from_rgb(200, 60, 60)),
-                    )
-                    .truncate(),
-                );
-            });
-        }
     }
 }
 

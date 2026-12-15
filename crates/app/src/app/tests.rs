@@ -2890,3 +2890,104 @@ mod external_annotation_tests {
         assert!(app.pdf_dirty, "删除/改正文都要写 PDF");
     }
 }
+
+#[cfg(test)]
+mod open_window_tests {
+    use super::super::*;
+    use crate::app::replay::samples::Sample;
+
+    fn frame(
+        app: &mut PdfReaderApp,
+        ctx: &egui::Context,
+        mut input: egui::RawInput,
+    ) -> egui::FullOutput {
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(600.0, 400.0),
+        ));
+        ctx.run_ui(input, |ui| app.frame(ui))
+    }
+
+    fn reader(initial: Option<PathBuf>) -> PdfReaderApp {
+        PdfReaderApp::new_headless(
+            crate::clock::Clock::system(),
+            crate::diag::diagnostics_for_tests(),
+            initial,
+        )
+    }
+
+    #[test]
+    fn missing_initial_pdf_shows_error_in_visible_panel() {
+        let missing = PathBuf::from(format!("missing-{}.pdf", std::process::id()));
+        let mut app = reader(Some(missing.clone()));
+        let ctx = egui::Context::default();
+        let output = frame(&mut app, &ctx, egui::RawInput::default());
+        let visible = output.shapes.iter().any(|item| {
+            matches!(&item.shape, egui::Shape::Text(text)
+                if text.galley.text().contains("文件不存在")
+                    && text.galley.text().contains(&*missing.to_string_lossy())
+                    && item.clip_rect.intersects(text.visual_bounding_rect()))
+        });
+        output.drop_without_applying_deltas();
+        assert!(visible, "打开失败的提示必须出现在可见区域");
+        assert_eq!(app.open_path_input, missing.to_string_lossy());
+    }
+
+    #[test]
+    fn paste_path_and_enter_retries_after_failed_drop() {
+        if backend_pdfium::pdfium().is_err() {
+            return;
+        }
+        #[derive(Debug)]
+        struct DropPath(PathBuf);
+        impl egui::DroppedFile for DropPath {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn bytes(&self) -> std::result::Result<Vec<u8>, String> {
+                unreachable!("本地拖放使用路径")
+            }
+        }
+        let path = crate::export::staging_path_for(&std::env::temp_dir().join("open retry.pdf"));
+        let mut app = reader(None);
+        let ctx = egui::Context::default();
+        frame(
+            &mut app,
+            &ctx,
+            egui::RawInput {
+                dropped_files: vec![Arc::new(DropPath(path.clone()))],
+                ..Default::default()
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(app.error.is_some());
+        assert_eq!(app.open_path_input, path.to_string_lossy());
+        app.open_path_input.clear();
+        Sample::A4.write_to(&path).unwrap();
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("open-pdf-path")));
+        frame(
+            &mut app,
+            &ctx,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::Paste(path.to_string_lossy().into_owned()),
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .drop_without_applying_deltas();
+        frame(&mut app, &ctx, egui::RawInput::default()).drop_without_applying_deltas();
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(app.session.as_ref().unwrap().page_count(), 3);
+        assert_eq!(app.document_path.as_ref(), Some(&path));
+        drop(app);
+        std::fs::remove_file(path).unwrap();
+    }
+}

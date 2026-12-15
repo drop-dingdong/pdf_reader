@@ -270,7 +270,20 @@ impl PdfReaderApp {
                 self.password_for = Some(path.to_path_buf());
                 self.error = Some("密码错误，请重试".to_string());
             }
-            Err(error) => self.error = Some(format!("{}：{error}", path.display())),
+            Err(error) => {
+                let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+                let reason = match std::fs::metadata(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => "文件不存在".to_string(),
+                    Ok(meta) if meta.is_dir() => "路径指向目录，请选择 PDF 文件".to_string(),
+                    _ => error.to_string(),
+                };
+                let message = format!("无法打开 {}：{reason}", absolute.display());
+                eprintln!("[open] {message}");
+                self.error = Some(message);
+                if self.session.is_none() {
+                    self.open_path_input = path.to_string_lossy().into_owned();
+                }
+            }
         }
     }
 

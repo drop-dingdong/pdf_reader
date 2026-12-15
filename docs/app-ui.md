@@ -123,6 +123,8 @@
  折角补半径 = 半线宽的圆点（egui 的折线逐段四边形，直角处会漏缝）。
 * 空正文浮窗仍保留标题栏编辑图标 和正文双击入口，不会因为 `Text("")` 省掉命中区域；
   Markdown 模式空正文不创建 ScrollArea，直接用一个正文点击层接收双击。
+* 空窗口可输入或粘贴本地 PDF 路径（相对路径从进程工作目录解析），按回车或点“打开”。
+  打开失败时保留路径供修改，窗口显示错误摘要，多行详情可展开并复制。终端同步输出 `[open]`，密码提示另行处理。
 * 拖放打开前会打印 `[drag] hovered/dropped files: ...`；Linux Wayland 的 winit 0.30
   后端不实现外部文件 DnD（指针显示禁止）。实测可用 `env -u WAYLAND_DISPLAY cargo run -p app`
   走 X11/XWayland；`WINIT_UNIX_BACKEND=x11` 在本环境不可靠。
