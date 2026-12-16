@@ -18,6 +18,8 @@
 
 ## 2. 最近一轮完成的东西
 
+- **文档切换**先校验候选会话。切换成功后清理旧交互和渲染缓存，横向布局只在进入会话和用户切换方向时设置。
+  保存后重开保留内存笔记、历史和阅读位置，包括当前旋转。存档预览页码超出文档范围时保护原文件。
 - **保存可靠性**：混合撤销、历史裁剪后使用当前 PDF 修订位置。切换失败保留旧文档和历史。
   保存前对照 JSON 原文，保护损坏和外部修改的存档。所有文件暂存后提交，替换或重开失败时尝试反向恢复。
   手工核验见[连续操作验收](testing.md#数据保存的连续操作验收)。
@@ -228,7 +230,7 @@
 | `crates/app/src/app/canvas/` | 画布：输入与交互（`interact.rs`）、页面/叠加层绘制（`paint.rs`） |
 | `crates/app/src/app/frame.rs` | 每帧编排（命令、pump、纹理、绘制顺序） |
 | `crates/app/src/app/save_plan.rs` / `save_snapshot.rs` | 保存决策、注释差异与数据快照 |
-| `crates/app/src/app/save.rs` / `document.rs` | 写回编排、打开、读回合并与对象号对账 |
+| `crates/app/src/app/save.rs` / `document.rs` / `document/` | 写回编排、候选会话校验、注释配对、笔记与阅读位置恢复 |
 | `crates/app/src/app/tests.rs` | 原 `app.rs` 内联测试 |
 | `crates/app/src/persist.rs` | `<pdf>.json` 自定义数据（手写 JSON + 版本迁移） |
 | `crates/app/src/settings.rs` | `settings.json`（全局 UI + 每文件阅读状态 + 保存选项） |

@@ -25,7 +25,7 @@
 | [`app/save_plan.rs`](../crates/app/src/app/save_plan.rs) | 保存点、写入选择与副本提示 | 独立单测 |
 | [`app/save_snapshot.rs`](../crates/app/src/app/save_snapshot.rs) | 注释差异、预览与引用点快照、数据指纹 | 保存与撤销测试 |
 | [`app/save.rs`](../crates/app/src/app/save.rs) | 保存、另存为、关闭与切换。文件提交和回滚见 [`transaction.rs`](../crates/app/src/app/save/transaction.rs) | 集成测试 + 人工 |
-| [`app/document.rs`](../crates/app/src/app/document.rs) (~0.5k) | 打开/读回合并/对象号对账 | 集成测试 |
+| [`app/document.rs`](../crates/app/src/app/document.rs) 与 `app/document/` | 候选会话、注释配对、笔记恢复、阅读位置和切换 | `cargo test -p app --lib app::document::tests` |
 | [`app/annotate.rs`](../crates/app/src/app/annotate.rs) (~0.7k) | 标注编辑/右键菜单/历史窗口 | 回放 + 人工 |
 | [`app/modes.rs`](../crates/app/src/app/modes.rs) (~0.2k) | pin/墨迹平移/便签状态机 | 回放 + 人工 |
 | [`app/capture.rs`](../crates/app/src/app/capture.rs) (~0.5k) | 截图/引用点/快照拼合 | 人工 |
@@ -54,10 +54,10 @@
 ## 2. 每帧顺序（`app::frame::frame`，由 `PdfReaderApp::ui` 转发）
 
 ```text
-1. handle_dropped_files         拖入文件立刻打开（空状态/Windows 显式开启 drag-and-drop）
+1. handle_dropped_files → 保存确认 → 处理待打开文件 → 恢复当前文档阅读位置
 2. session.take()            借出会话，避免与其它字段借用冲突
 3. collect_commands           键盘/滚轮 → ViewerCommand（截图模式下丢弃）
-4. pending_layout → session.set_layout  纵向/横向切换
+4. pending_layout → session.set_layout  仅在用户切换布局时执行，初始布局在提交会话时设置
 5. apply_and_pump            session.handle(命令) + pump 事件
 6. 预览窗口判定（previewing）       缩放/旋转后 160ms 内不请求渲染
 7. ensure_textures            上传整页/块纹理；裁剪到"当前+两档底料"
@@ -208,8 +208,11 @@
  涉及 PDF 时重开并恢复视图。失败时保留编辑，菜单对话框显示错误，快捷键在状态栏报告。
  原 JSON 新建、变动、删除或无法解析时，另存到新路径，取消写入原数据文件，勾选写入新数据文件。
  关闭或切换过程中另存为后如果仍有未保存数据，继续提示。启用备份时分别保留被替换的原 PDF 与 JSON。
- 允许**空标注**写回：把 PDF 里我们写过的注释全部删掉（界面上删光之后按钮仍可用，
- 条件见 `pdf_marked_annotations`）。
+ 删除最后一条注释仍有待保存的 PDF 改动，可以写回空注释集合。
+* 切换到另一份 PDF 后，清空搜索、浮窗、手势和上份文档的撤销历史。没有阅读记录的文件从第一页纵向打开。
+  已有记录的文件恢复自己的页码、缩放、滚动锚点和布局方向。恢复完成前再次切换或关闭也保留原记录。
+* 保存后重开或切换到另存的副本时，保留阅读位置、当前旋转、预览及撤销历史。旋转仅在当前阅读过程中保留。
+  存档中的预览页码超出实际页数时，仍可阅读 PDF，原 JSON 受保护，新笔记可以另存到新路径。
 * **整理副本**：`文件 → 整理副本…` → 对话框（默认同目录 `<stem>.compact.pdf`，已存在则递增）→
  **子进程**跑 `--compact`（与导出/写回同一条隔离策略：主进程有渲染线程，校验会碰裸 FFI）→
  状态栏报告 `已整理：<原> → <新>（-33%，丢弃 N 个旧对象）`。

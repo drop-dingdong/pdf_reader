@@ -1,0 +1,273 @@
+use super::*;
+use crate::app::{
+    replay::samples::Sample,
+    test_support::{add_text_preview, reader, Scratch},
+};
+use std::fs;
+
+fn set_image(app: &PdfReaderApp) {
+    let image = crate::image_store::ImageRef {
+        record_id: "sample".into(),
+        revision: 1,
+    };
+    app.markdown.images.insert(&image, Arc::from([1, 2, 3]));
+}
+
+#[test]
+fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let b = Sample::Strip.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.settings
+        .remember_document(crate::settings::DocumentState {
+            path: settings_key(&a),
+            page: 2,
+            zoom: 1.75,
+            horizontal: true,
+            anchor: Some([1540.0, 0.0]),
+            opened_at: 1,
+        });
+    app.open(&a, None);
+    let first = app.document_load_token;
+    assert!(app.horizontal_layout && app.pending_view_restore.is_some());
+    let pages = &app.session.as_ref().unwrap().layout().placements;
+    assert!(pages[1].rect.x > pages[0].rect.x);
+    app.commands.push(ViewerCommand::SetZoom(3.0));
+    app.commands
+        .push(ViewerCommand::GoToPage(PageIndex::new(2)));
+    app.events
+        .push(SessionEvent::CurrentPageChanged(PageIndex::new(2)));
+    app.pending_layout = Some(true);
+    app.drag = Some(DragMode::Ink);
+    app.note_pin = true;
+    app.move_ink_armed = Some(AnnotationId(1));
+    app.context_annotation = Some(AnnotationId(1));
+    app.search_input = "old".into();
+    app.annotation_search = "old".into();
+    app.runtime.last_visible.push(PageIndex::new(2));
+    app.runtime.preview_until = Some(app.runtime.clock.now());
+    app.markdown.hover_index = Some(0);
+    app.band_since
+        .insert(PageIndex::FIRST, (1000, app.runtime.clock.now()));
+    app.page_edit = Some("3".into());
+    app.save_flow.pending_save = true;
+    set_image(&app);
+    app.open(&b, None);
+    assert_ne!(first, app.document_load_token);
+    assert!(!app.horizontal_layout);
+    assert!(app.pending_view_restore.is_none() && app.pending_layout.is_none());
+    assert!(app.commands.is_empty() && app.events.is_empty());
+    assert!(app.drag.is_none() && !app.note_pin && app.move_ink_armed.is_none());
+    assert!(app.context_annotation.is_none() && app.page_edit.is_none());
+    assert!(app.search_input.is_empty() && app.annotation_search.is_empty());
+    assert!(app.runtime.last_visible.is_empty() && app.runtime.preview_until.is_none());
+    assert!(app.markdown.hover_index.is_none() && app.markdown.images.is_empty());
+    assert!(app.band_since.is_empty() && !app.save_flow.pending_save);
+    assert_eq!(app.session.as_ref().unwrap().page_count(), 1);
+    // A 的恢复还没执行，立即切回也不能把第 1 页覆盖到阅读记录里。
+    app.open(&a, None);
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        app.apply_pending_view_restore(&ctx);
+    }
+    assert!(matches!(app.commands.as_slice(), [
+        ViewerCommand::GoToPage(page), ViewerCommand::SetZoom(zoom), ViewerCommand::SetScroll(scroll)
+    ] if page.get() == 2 && *zoom == 1.75 && scroll.x == 1540.0));
+}
+
+#[test]
+fn invalid_pdf_and_failed_verification_leave_the_old_session_editable() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let b = Sample::Rotated.write(&dir.0).unwrap();
+    let bad = dir.0.join("bad.pdf");
+    fs::write(&bad, "not a pdf").unwrap();
+    let mut app = reader();
+    app.open(&a, None);
+    let token = app.document_load_token;
+    add_text_preview(&mut app, "原笔记");
+    app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+    app.search_input = "保留搜索".into();
+    set_image(&app);
+    app.open(&bad, None);
+    assert!(app.error.is_some());
+    let missing_notes = SavePlan::Copy(CopyOptions::default());
+    let no_notes = SavePlan::Copy(CopyOptions {
+        write_original: false,
+        write_target: false,
+        overwrite: false,
+    });
+    assert!(app
+        .reopen_after_save(&b, no_notes, "")
+        .unwrap_err()
+        .to_string()
+        .contains("页数"));
+    assert!(app
+        .reopen_after_save(&a, missing_notes, "{}")
+        .unwrap_err()
+        .to_string()
+        .contains("数据文件"));
+    assert!(app
+        .reopen_after_save(&a, no_notes, "")
+        .unwrap_err()
+        .to_string()
+        .contains("注释数量"));
+    assert_eq!(app.document_path.as_ref(), Some(&a));
+    assert_eq!(token, app.document_load_token);
+    assert_eq!(app.search_input, "保留搜索");
+    assert_eq!(app.markdown.images.len(), 1);
+    assert_eq!(app.annotations.len(), 1);
+    assert_eq!(
+        app.changes(),
+        Changes {
+            pdf: true,
+            data: true
+        }
+    );
+    app.undo_edit();
+    assert_eq!(
+        app.changes(),
+        Changes {
+            pdf: false,
+            data: true
+        }
+    );
+    app.save_in_place_now().unwrap();
+    app.open(&b, None);
+    assert!(app.history.is_empty() && app.custom_previews.is_empty());
+    assert!(!app.is_dirty());
+    app.open(&a, None);
+    assert_eq!(app.custom_previews[0].text.as_deref(), Some("原笔记"));
+}
+
+#[test]
+fn save_and_reopen_retains_preview_identity_rotation_and_undo() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let b = dir.0.join("copy.pdf");
+    let mut app = reader();
+    app.open(&a, None);
+    add_text_preview(&mut app, "甲");
+    let id = app.custom_previews[0].image_id.clone();
+    let next = app.next_preview_id.clone();
+    let token = app.document_load_token;
+    app.horizontal_layout = true;
+    let session = app.session.as_mut().unwrap();
+    session.handle(ViewerCommand::RotateClockwise, &mut Vec::new());
+    session.handle(ViewerCommand::SetZoom(1.5), &mut Vec::new());
+    set_image(&app);
+    app.save_as_to(
+        b.clone(),
+        CopyOptions {
+            write_original: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_ne!(token, app.document_load_token);
+    assert_eq!(app.settings.document(&settings_key(&a)).unwrap().zoom, 1.5);
+    assert_eq!(app.document_path.as_ref(), Some(&b));
+    assert_eq!(app.markdown.images.len(), 1);
+    assert_eq!(app.custom_previews[0].image_id, id);
+    assert_eq!(app.next_preview_id, next);
+    assert!(!app.is_dirty());
+    let session = app.session.as_ref().unwrap();
+    assert_eq!(session.state().user_rotation, Rotation::Clockwise90);
+    let pages = &session.layout().placements;
+    assert!(pages[1].rect.x > pages[0].rect.x);
+    app.remember_document_view();
+    assert_eq!(app.settings.document(&settings_key(&b)).unwrap().zoom, 1.5);
+    app.undo_edit();
+    assert!(app.custom_previews.is_empty() && app.changes().data);
+    app.redo_edit();
+    assert_eq!(app.custom_previews[0].image_id, id);
+    assert!(!app.is_dirty());
+}
+
+#[test]
+fn preview_outside_the_document_protects_the_whole_sidecar() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let path = Sample::Preview.write(&dir.0).unwrap();
+    let sidecar = persist::sidecar_path(&path);
+    let invalid = fs::read_to_string(&sidecar)
+        .unwrap()
+        .replace("\"page\": 0", "\"page\": 3");
+    fs::write(&sidecar, &invalid).unwrap();
+    let mut app = reader();
+    app.open(&path, None);
+    assert!(app.session.is_some() && app.sidecar_base.is_err());
+    assert!(app.custom_previews.is_empty() && !app.is_dirty());
+    add_text_preview(&mut app, "另存");
+    assert!(app.save_in_place_now().is_err());
+    assert_eq!(fs::read_to_string(&sidecar).unwrap(), invalid);
+}
+
+#[test]
+fn frame_switch_replaces_queued_view_commands_before_dispatch() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let b = Sample::Many.write(&dir.0).unwrap();
+    let mut app = reader();
+    let ctx = egui::Context::default();
+    let frame = |app: &mut PdfReaderApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(850.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.frame(ui))
+            .drop_without_applying_deltas();
+    };
+    app.settings
+        .remember_document(crate::settings::DocumentState {
+            path: settings_key(&a),
+            page: 2,
+            zoom: 1.5,
+            horizontal: true,
+            anchor: None,
+            opened_at: 1,
+        });
+    app.open(&a, None);
+    frame(&mut app);
+    frame(&mut app);
+    // 恰在 A 的延迟跳页即将执行时切到 B。
+    app.request_open(b.clone());
+    frame(&mut app);
+    frame(&mut app);
+    assert_eq!(app.document_path.as_ref(), Some(&b));
+    let state = app.session.as_ref().unwrap().state();
+    assert_eq!(state.current_page, PageIndex::FIRST);
+    assert_eq!(state.zoom, 1.0);
+    app.request_open(a.clone());
+    for _ in 0..5 {
+        frame(&mut app);
+    }
+    let session = app.session.as_ref().unwrap();
+    assert_eq!(app.document_path.as_ref(), Some(&a));
+    assert_eq!(session.state().current_page, PageIndex::new(2));
+    assert_eq!(session.state().zoom, 1.5);
+    assert!(session.viewport().scroll.x > 0.0);
+}

@@ -367,33 +367,6 @@ impl PdfReaderApp {
         self.show_history = true;
     }
 
-    /// `Ctrl+S`：保存**所有**有脏标记的文件（主存档 + 标注图层）。
-    ///
-    /// 顺序固定：先主存档（正文在里面）、再图层；两份各自原子写，互不依赖，
-    /// 所以即使图层写失败，正文也已经落盘（加载时缺图层只是"没有标注"，不会崩）。
-    /// 原地写入重开之后，**等视口尺寸生效**再恢复页/缩放/滚动。
-    /// 把当前文档的页码/缩放/排版记到设置里（换文档、关闭窗口时）。
-    pub(super) fn remember_document_view(&mut self) {
-        let Some(path) = self.document_path.clone() else {
-            return;
-        };
-        let Some(session) = self.session.as_ref() else {
-            return;
-        };
-        let scroll = session.viewport().scroll;
-        let state = crate::settings::DocumentState {
-            path: settings_key(&path),
-            page: session.state().current_page.get(),
-            zoom: session.state().zoom,
-            // 页面锚点：视口左上角在内容空间的位置，和页码一起才能回到原处。
-            anchor: Some([scroll.x.max(0.0), scroll.y.max(0.0)]),
-            horizontal: self.horizontal_layout,
-            opened_at: unix_now(),
-        };
-        self.settings.remember_document(state);
-        self.settings_dirty = true;
-    }
-
     /// 把设置写到磁盘（`settings_path == None` 时什么也不做：回放/测试不碰用户配置）。
     pub(super) fn flush_settings(&mut self, ctx: Option<&egui::Context>) {
         if self.settings_path.is_none() {
@@ -455,29 +428,6 @@ impl PdfReaderApp {
         if self.settings.save.backup_in_place != self.backup_before_inplace {
             self.settings.save.backup_in_place = self.backup_before_inplace;
             self.settings_dirty = true;
-        }
-    }
-
-    pub(super) fn apply_pending_view_restore(&mut self, ctx: &egui::Context) {
-        let Some((page, zoom, scroll, remaining)) = self.pending_view_restore else {
-            return;
-        };
-        if self.session.is_none() {
-            self.pending_view_restore = None;
-            return;
-        }
-        if remaining == 0 {
-            self.commands.push(ViewerCommand::GoToPage(page));
-            self.commands.push(ViewerCommand::SetZoom(zoom));
-            // 设置里只记了页码/缩放：没有滚动快照时不要 SetScroll(0)，
-            // 否则会把刚跳到的页又拉回文档开头（用户 2026-11-01 反馈"页数不恢复"）。
-            if let Some(scroll) = scroll {
-                self.commands.push(ViewerCommand::SetScroll(scroll));
-            }
-            self.pending_view_restore = None;
-        } else {
-            self.pending_view_restore = Some((page, zoom, scroll, remaining - 1));
-            ctx.request_repaint();
         }
     }
 }

@@ -1,0 +1,176 @@
+//! 候选会话的创建和读回校验。只有原生读回前的渲染同步需要借用当前会话。
+use super::*;
+use backend_pdfium::{
+    pdf_index::{PageAnnot, PdfVersion},
+    readback::Readback,
+    PdfiumBackend,
+};
+use std::collections::BTreeSet;
+
+pub(super) enum LoadRequest<'a> {
+    Open {
+        password: Option<&'a str>,
+    },
+    AfterSave {
+        plan: SavePlan,
+        data: &'a str,
+        annotation_count: usize,
+        owned_ids: BTreeSet<u64>,
+    },
+}
+
+pub(super) enum Transition {
+    Open(DocumentNotes),
+    AfterSave(SavePlan),
+}
+
+pub(super) struct PreparedDocument {
+    pub path: PathBuf,
+    pub session: DocumentSession,
+    pub version: Option<PdfVersion>,
+    pub readback: Readback,
+    pub ref_pages: Vec<Vec<PageAnnot>>,
+    pub base: std::result::Result<Option<String>, String>,
+    pub transition: Transition,
+}
+
+impl PreparedDocument {
+    pub fn read(
+        path: &Path,
+        previous: Option<&mut DocumentSession>,
+        request: LoadRequest<'_>,
+    ) -> Result<Self> {
+        let password = match &request {
+            LoadRequest::Open { password } => *password,
+            LoadRequest::AfterSave { .. } => None,
+        };
+        let opened = PdfiumBackend::new().open(Source::Path(path), password)?;
+        // PDFium 可能“打开成功但页数为 0”（空页树、损坏对象、未启用的过滤器）。
+        // 必须在建 DocumentSession / 访问第 1 页之前拒绝，否则会报 page#1/0。
+        let source_bytes = std::fs::read(path).ok();
+        if opened.page_count() == 0 {
+            let has_brotli = source_bytes.as_deref().is_some_and(|bytes| {
+                bytes
+                    .windows(b"/BrotliDecode".len())
+                    .any(|window| window == b"/BrotliDecode")
+            });
+            let reason = if has_brotli {
+                "PDF 页数为 0（可能使用了当前 PDFium 未启用的 Brotli 压缩）"
+            } else {
+                "PDF 页数为 0（空文档或页面树损坏）"
+            };
+            return Err(CoreError::CorruptDocument(reason.to_string()));
+        }
+        // 版本只用于注释能力提示；实际能否写回还看 pdf_index 的对象配对。
+        let version = source_bytes
+            .as_deref()
+            .and_then(backend_pdfium::pdf_index::PdfVersion::document);
+        let origins: Vec<Point> = opened
+            .document
+            .page_geometries()
+            .map(|geometries| geometries.iter().map(|page| page.origin).collect())
+            .unwrap_or_default();
+        let raster = opened.raster.clone();
+        let concurrency = opened.capabilities.max_concurrency as usize;
+        let cache = Arc::new(LruCache::with_default_capacity());
+        let scheduler = Arc::new(WorkerScheduler::new(raster, concurrency));
+
+        let session = DocumentSession::new(
+            opened,
+            cache,
+            scheduler,
+            Box::new(VerticalLayout),
+            Box::new(RangeSelection::new()),
+        )?;
+
+        let ref_pages = source_bytes
+            .as_deref()
+            .and_then(|bytes| backend_pdfium::pdf_index::page_annotations(bytes).ok())
+            .unwrap_or_default();
+        let sidecar = load_notes(path, session.page_count());
+        let (base, saved) = match sidecar {
+            Ok((base, saved)) => (Ok(base), saved),
+            Err(error) => (Err(error), None),
+        };
+        if let LoadRequest::AfterSave { plan, data, .. } = &request {
+            if previous.as_deref().map(DocumentSession::page_count) != Some(session.page_count()) {
+                return Err(CoreError::CorruptDocument(
+                    "保存前后的页数不一致，已中止提交".into(),
+                ));
+            }
+            if plan.writes_target_data()
+                && base.as_ref().map(|text| text.as_deref()) != Ok(Some(*data))
+            {
+                return Err(CoreError::Io("写入的数据文件无法完整读回".into()));
+            }
+        }
+
+        // 新会话尚未提交渲染。原生注释接口不受 pdfium-render 全局锁保护。
+        if let Some(old) = previous {
+            old.cancel_and_wait_for_renders();
+        }
+        let mut readback = match backend_pdfium::readback::read(path, password) {
+            Ok(readback) => readback,
+            Err(error) if matches!(request, LoadRequest::AfterSave { .. }) => {
+                return Err(CoreError::Backend(error))
+            }
+            Err(error) => {
+                eprintln!("[readback] {error}");
+                Readback::default()
+            }
+        };
+        let transition = match request {
+            LoadRequest::Open { .. } => Transition::Open(DocumentNotes::restore(&session, saved)),
+            LoadRequest::AfterSave {
+                plan,
+                annotation_count,
+                owned_ids,
+                ..
+            } => {
+                let found: BTreeSet<_> = readback
+                    .annotations
+                    .iter()
+                    .filter_map(|item| item.id)
+                    .collect();
+                if owned_ids != found || annotation_count != readback.annotations.len() {
+                    return Err(CoreError::CorruptDocument(
+                        "保存前后的注释数量或标识不一致，已中止提交".into(),
+                    ));
+                }
+                Transition::AfterSave(plan)
+            }
+        };
+        PdfReaderApp::normalize_readback_geometry(&mut readback, &origins);
+        Ok(Self {
+            path: path.to_owned(),
+            session,
+            version,
+            readback,
+            ref_pages,
+            base,
+            transition,
+        })
+    }
+}
+
+// 先校验页号，再用页号分配预览 ID。损坏的存档保留在原路径，不能部分导入后覆盖。
+fn load_notes(
+    path: &Path,
+    pages: u32,
+) -> std::result::Result<(Option<String>, Option<persist::Loaded>), String> {
+    let text = read_sidecar(&persist::sidecar_path(path))?;
+    let saved = text.as_deref().map(parse_sidecar).transpose()?;
+    if let Some(loaded) = &saved {
+        let data = &loaded.data;
+        let mut items = data
+            .custom_previews
+            .iter()
+            .map(|entry| &entry.item)
+            .chain(&data.custom_images)
+            .chain(&data.custom_texts);
+        if items.any(|entry| entry.page.get() >= pages) {
+            return Err("数据文件中的预览页码超出 PDF 范围".into());
+        }
+    }
+    Ok((text, saved))
+}

@@ -2,31 +2,7 @@ use super::*;
 use crate::app::replay::samples::Sample;
 use std::fs;
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let path = crate::export::staging_path_for(
-            &std::env::temp_dir().join(format!("save-{}", std::process::id())),
-        );
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-
-fn reader() -> PdfReaderApp {
-    PdfReaderApp::new_headless(
-        crate::clock::Clock::system(),
-        crate::diag::diagnostics_for_tests(),
-        None,
-    )
-}
+use crate::app::test_support::{add_text_preview, reader, Scratch};
 
 #[test]
 fn failed_open_preserves_saved_revision_and_undo() {
@@ -221,33 +197,6 @@ fn rollback_preserves_recovery_copy_if_another_writer_changed_the_target() {
         .unwrap();
     assert_eq!(fs::read_to_string(&backup).unwrap(), "before");
     assert!(error.contains(&backup.display().to_string()));
-}
-
-fn add_text_preview(app: &mut PdfReaderApp, text: &str) {
-    let page = PageIndex::FIRST;
-    let id = app.allocate_preview_id(page);
-    let point = Point::new(40.0, 60.0);
-    app.apply_edit(
-        AppEdit::AddPreview {
-            key: PreviewKey { page, id },
-            position: app.custom_previews.len(),
-            preview: Arc::new(CustomPreview {
-                id,
-                page,
-                point,
-                rect: crate::view::zero_rect_at(point),
-                kind: CustomKind::Text,
-                title: "保存测试".to_owned(),
-                text: Some(text.to_owned()),
-                snapshot: None,
-                body_size: DEFAULT_CUSTOM_TEXT_BODY,
-                scale: 1.0,
-                image_id: new_image_id("preview"),
-                image_revision: 0,
-            }),
-        },
-        true,
-    );
 }
 
 #[test]

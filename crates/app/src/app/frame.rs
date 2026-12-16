@@ -342,7 +342,6 @@ impl PdfReaderApp {
         self.draw_in_place_dialog(&ctx);
         self.draw_save_as_dialog(&ctx);
         self.draw_compact_dialog(&ctx);
-        self.apply_pending_view_restore(&ctx);
         self.draw_history_window(&ctx);
 
         // 拖放/菜单请求的文件必须在“空状态提前返回”之前真正打开；否则
@@ -351,6 +350,7 @@ impl PdfReaderApp {
             self.open(&path, None);
             ctx.request_repaint();
         }
+        self.apply_pending_view_restore(&ctx);
         // 把会话临时取出，避免与 `self` 的其它字段发生借用冲突
         let Some(mut session) = self.session.take() else {
             self.draw_message_log(ui);
@@ -393,12 +393,6 @@ impl PdfReaderApp {
             } else {
                 session.set_layout(Box::new(pdfcore::layout::VerticalLayout));
             }
-            session.handle(ViewerCommand::RequestVisible, &mut self.events);
-        }
-        // 新会话默认是纵向布局：若 UI 仍标记为"横向"，这里补上，
-        // 否则会出现"菜单显示横向、实际纵向"的错位（用户反馈）。
-        if self.horizontal_layout {
-            session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
             session.handle(ViewerCommand::RequestVisible, &mut self.events);
         }
         self.apply_and_pump(&ctx, &mut session);

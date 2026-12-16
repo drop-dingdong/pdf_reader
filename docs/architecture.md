@@ -92,14 +92,19 @@
 ### 4.1 打开文档
 
 ```text
-app::open → backend.open(Source) → OpenedDocument{document,raster,text,capabilities}
-     → DocumentSession::new(...)
-       · document.page_geometries() ← 一次性批量表
-       · readback::read(path)    ← 注释（几何/正文/作者/时间）
-       · pdf_index::page_annotations ← 对象号配对
-       · merge_readback / reconcile_history_refs
-       · read_sidecar(<pdf>.json)  ← preview/链接/引用点
+open / reopen_after_save → PreparedDocument::read
+   → 创建候选会话，检查页数，构建 PDF 对象索引，读取同名 JSON
+   → 等待旧会话渲染空闲，读回注释，归一化页面坐标
+   → Open 构建导航和笔记，AfterSave 核对页数、注释和本次写入的 JSON
+   → install_document 提交会话，更新对象号、阅读位置、文档标识和保存点
 ```
+
+[`prepare.rs`](../crates/app/src/app/document/prepare.rs) 负责所有可失败的加载和校验步骤。原生注释接口调用前，
+旧会话取消在途渲染并等待工作线程空闲。校验失败时不提交候选会话，旧会话可以继续请求渲染。
+[`notes.rs`](../crates/app/src/app/document/notes.rs) 在普通打开时建立导航、链接和预览索引。
+保存重开保留内存中的预览、引用点和链接，防止目标目录中未参与保存的 JSON 替换笔记。
+[`annotations.rs`](../crates/app/src/app/document/annotations.rs) 负责读回配对和历史对象号更新。
+[`reading.rs`](../crates/app/src/app/document/reading.rs) 管理按文件记录的页码、缩放、滚动锚点和布局方向。
 
 ### 4.2 每帧（UI 线程）
 
@@ -149,7 +154,7 @@ DocumentSession::request_page/request_tiles/request_region
 ```text
 取快照（新注释/正文更新/删除/内联/数据）
  → 暂存所有待写 JSON 及 PDF → 准备恢复副本 → 各文件复查后逐个替换（PDF 最后）
- → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证注释数量、内部 ID 与新 JSON
+ → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证页数、注释数量、内部 ID 与新 JSON
  → 替换或重开失败时逆序恢复，保留旧会话和编辑；回滚失败时报告恢复副本路径
  → 重开：读回注释 + 重新配对对象号；保留历史并 reconcile；恢复预览/视图/脏位
 ```
@@ -236,6 +241,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-31 | 打开失败时，空窗口显示可见错误并允许按路径重试，已有文档保持旧会话与历史。仅改笔记继承当前 PDF 修订位置，包含撤销后分支及裁剪边界 | `open_window_tests`、`failed_open_preserves_saved_revision_and_undo`、`undo_saved_ink_then_edit_preview_persists_both_changes` |
 | INV-32 | 存档冲突禁止覆盖。提交失败不提前更新保存点，替换操作禁止先删除已有目标 | `app::save::tests` |
 | INV-33 | 关闭、切换、原地保存共用待写入判断。保存后仍有未保存笔记时，挂起的关闭或切换必须等待用户决定 | `repair_only_change_warns_on_close_and_rejects_external_pdf_conflict`、`copy_options_and_pending_switch_follow_the_written_notes`、`closing_after_copy_without_notes_waits_for_save_and_preserves_backup` |
+| INV-34 | 切换成功后，待执行命令、交互和渲染缓存不得跨会话复用。保存重开保留笔记身份与历史，快速切换优先记录待恢复位置 | `app::document::tests` |
 
 
 ## 9. 架构层面的已知限制

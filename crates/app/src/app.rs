@@ -96,7 +96,7 @@ pub struct PdfReaderApp {
     ///
     /// 延迟两帧：**先让新会话收到真实的视口尺寸**，否则 `SetScroll` 会被按旧/默认视口夹紧，
     /// 表现为"缩放对了、滚动偏了一点"（用户实测）。
-    pending_view_restore: Option<(PageIndex, f32, Option<Vec2>, u8)>,
+    pending_view_restore: Option<document::ReadingPosition>,
     /// PDF 与自定义数据的保存点。
     save_point: SavePoint,
     /// 原地保存前是否留一份 `.bak` 副本（设置项，默认关闭）。
@@ -511,5 +511,7 @@ impl eframe::App for PdfReaderApp {
     }
 }
 
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;

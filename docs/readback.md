@@ -84,7 +84,7 @@
 | 持久化 | 正文修改/删除只存内存，由「保存」按对象号落盘 |
 | 内联字典 | 无对象号：可读；改正文/删除按 `/Annots` 位置写回 |
 
-状态栏不再显示“只读层”；外部注释计入当前标注集合，但不计入 `pdf_marked_annotations`。
+外部注释计入当前标注集合。保存重开时校验注释总数，带有应用标记的注释还要校验 ID。
 样本与断言见
 `crates/backend-pdfium/tests/fixtures/s6b/` 和 `tests/s6b_samples.rs`：
 

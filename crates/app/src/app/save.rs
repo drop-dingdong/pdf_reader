@@ -396,16 +396,7 @@ impl PdfReaderApp {
         if plan.needs_pdf_conflict_check() && self.pdf_conflict() {
             return Err(PDF_CONFLICT_MESSAGE.to_string());
         }
-        let Some((page, zoom, scroll, pages)) = self.session.as_ref().map(|session| {
-            (
-                session.state().current_page,
-                session.state().zoom,
-                session.viewport().scroll,
-                session.page_count(),
-            )
-        }) else {
-            return Err("没有打开的文档".to_string());
-        };
+        let pages = self.session.as_ref().ok_or("没有打开的文档")?.page_count();
         let (ref_updates, ref_deletes) = self.pdf_ref_changes();
         let (inline_updates, inline_deletes) = self.inline_changes();
         let inline = backend_pdfium::pdf_patch::InlineChanges {
@@ -416,12 +407,6 @@ impl PdfReaderApp {
         let new_count = items.len();
         let updated = ref_updates.len() + inline.updates.len();
         let deleted = ref_deletes.len() + inline.deletes.len();
-        // 重开前保留内存中的预览和稳定 ID。
-        let had_custom_data = self.has_custom_data();
-        let saved_previews = self.custom_previews.clone();
-        let saved_dest_marks = self.dest_marks.clone();
-        let saved_next_preview_id = self.next_preview_id.clone();
-
         if in_place {
             pdf.use_temporary(crate::export::stage_in_place_with_refs_and_inline(
                 &source,
@@ -458,30 +443,10 @@ impl PdfReaderApp {
             },
         )?;
         files.push(pdf);
-        // 旧会话保留到重开成功。若目标文件被锁，替换失败后仍可继续编辑或另存。
-        // 单独写 PDF 时，预览仍来自原会话，不能接受未合并的外部笔记为新基线。
-        let prior_base = (in_place && !write_source).then(|| self.sidecar_base.clone());
         let backups = commit(files, || {
-            self.load_document(
-                &target,
-                None,
-                true,
-                plan.writes_target_data().then_some(data.as_str()),
-            )
-            .map_err(|e| format!("无法重开 {}：{e}", target.display()))
+            self.reopen_after_save(&target, plan, &data)
+                .map_err(|e| format!("无法重开 {}：{e}", target.display()))
         })?;
-        self.custom_previews = saved_previews;
-        self.dest_marks = saved_dest_marks;
-        self.next_preview_id = saved_next_preview_id;
-        if let Some(base) = prior_base {
-            self.sidecar_base = base;
-        } else if !in_place && !plan.writes_target_data() && !matches!(self.sidecar_base, Ok(None))
-        {
-            self.sidecar_base = Err("目标已有未合并的数据文件，不能覆盖".into());
-        }
-        self.annotation_pdf.repair_needed = false;
-        self.reset_save_point(!in_place && !plan.writes_target_data() && had_custom_data);
-        self.pending_view_restore = Some((page, zoom, Some(scroll), 2));
         if in_place {
             let backup_note = backup_note(&backups);
             if write_source {

@@ -171,8 +171,6 @@ pub(super) struct AnnotationPdfState {
     /// 外部注释对象号 → 稳定本地 id（写回重开时复用，撤销栈才能对上）。
     pub(super) pdf_ref_ids:
         std::collections::HashMap<pdfcore::annotation::PdfObjectRef, AnnotationId>,
-    /// 上次打开时 PDF 里带 `pd-fr:` 标记的注释数（决定空 overlay 能否写回/导出）。
-    pub(super) pdf_marked_annotations: usize,
     /// 读回发现重复 `/NM`，需要在下次保存时重建对象并重写标记。
     pub(super) repair_needed: bool,
     /// 打开的 PDF 有效版本（文件头 + Catalog `/Version`）。
@@ -183,4 +181,33 @@ pub(super) struct AnnotationPdfState {
     pub(super) index_unavailable: bool,
     /// 每页注释索引是否完整；false = 该页旧注释只读、禁止在该页新建/改注释。
     pub(super) page_index: std::collections::BTreeMap<u32, bool>,
+}
+
+impl RuntimeState {
+    /// 保留应用时钟与诊断记录，清理上一会话的渲染计时和可见页。
+    pub(super) fn reset_for_session(&mut self, session: &DocumentSession) {
+        self.last_convert_ms = 0.0;
+        self.last_upload_ms = 0.0;
+        self.preview_until = None;
+        self.last_zoom = session.state().zoom;
+        self.last_rotation = session.state().user_rotation;
+        self.drag_started_at = None;
+        self.last_pan_at = None;
+        self.last_visible.clear();
+        self.last_retain = Desired::default();
+        self.budget_warned = false;
+    }
+}
+
+impl MarkdownState {
+    pub(super) fn reset_for_session(&mut self) {
+        self.hover_cache = Default::default();
+        self.hover_index = None;
+        self.caches.clear();
+        self.viewports.clear();
+        self.prepared.clear();
+        self.rendered = false;
+        self.math_cache.borrow_mut().clear();
+        self.math_recheck_pending = false;
+    }
 }
