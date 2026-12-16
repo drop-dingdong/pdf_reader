@@ -794,15 +794,15 @@ mod annotation_body_tests {
     #[test]
     fn note_mode_and_markup_mode_are_exclusive() {
         let mut app = app();
-        app.note_pin = true;
+        app.enter_note_mode();
         app.toggle_markup_tool(MarkupTool::Highlight);
-        assert!(!app.note_pin, "进入标记模式应清掉便签选点");
-        assert_eq!(app.annotation_tool, Some(MarkupTool::Highlight));
+        assert!(!app.interaction.note(), "进入标记模式应清掉便签选点");
+        assert_eq!(app.interaction.markup(), Some(MarkupTool::Highlight));
 
         app.add_note_annotation(PageIndex::FIRST, Rect::new(0.0, 0.0, 18.0, 18.0), "x");
         app.enter_note_mode();
-        assert!(app.note_pin);
-        assert_eq!(app.annotation_tool, None, "进入便签模式应退掉标记模式");
+        assert!(app.interaction.note());
+        assert_eq!(app.interaction.markup(), None, "进入便签模式应退掉标记模式");
     }
 
     #[test]
@@ -811,44 +811,44 @@ mod annotation_body_tests {
         app.switch_tool(Tool::Pan);
         // 阅读模式（平移）→ 高亮：记录 A=平移
         app.toggle_markup_tool(MarkupTool::Highlight);
-        assert_eq!(app.tool, Tool::Select);
-        assert_eq!(app.tool_before_annotation, Some(Tool::Pan));
+        assert_eq!(app.interaction.tool(), Tool::Select);
+        assert_eq!(app.interaction.previous_tool(), Some(Tool::Pan));
         // 高亮 → 墨迹：A 不变
         app.enter_ink_mode();
-        assert_eq!(app.tool, Tool::Ink);
-        assert_eq!(app.tool_before_annotation, Some(Tool::Pan));
+        assert_eq!(app.interaction.tool(), Tool::Ink);
+        assert_eq!(app.interaction.previous_tool(), Some(Tool::Pan));
         // 墨迹 → 删除线：A 仍不变
         app.toggle_markup_tool(MarkupTool::StrikeOut);
-        assert_eq!(app.tool, Tool::Select);
-        assert_eq!(app.tool_before_annotation, Some(Tool::Pan));
+        assert_eq!(app.interaction.tool(), Tool::Select);
+        assert_eq!(app.interaction.previous_tool(), Some(Tool::Pan));
         // Esc 退出标记：回到最初的平移
-        app.exit_markup_tool();
-        assert_eq!(app.tool, Tool::Pan);
-        assert_eq!(app.tool_before_annotation, None);
+        assert!(app.interaction.escape().is_some());
+        assert_eq!(app.interaction.tool(), Tool::Pan);
+        assert_eq!(app.interaction.previous_tool(), None);
 
         // 便签同样不改变阅读模式，Esc 回原模式
         app.switch_tool(Tool::Select);
         app.enter_note_mode();
-        assert_eq!(app.tool, Tool::Select, "便签不切换阅读模式");
-        assert_eq!(app.tool_before_annotation, Some(Tool::Select));
-        app.exit_note_mode();
-        assert_eq!(app.tool, Tool::Select);
+        assert_eq!(app.interaction.tool(), Tool::Select, "便签不切换阅读模式");
+        assert_eq!(app.interaction.previous_tool(), Some(Tool::Select));
+        assert!(app.interaction.escape().is_some());
+        assert_eq!(app.interaction.tool(), Tool::Select);
 
         // 从标记模式进便签：保留更早的 A（平移）
         app.switch_tool(Tool::Pan);
         app.toggle_markup_tool(MarkupTool::Underline);
         app.enter_note_mode();
-        assert_eq!(app.tool_before_annotation, Some(Tool::Pan));
-        app.exit_note_mode();
-        assert_eq!(app.tool, Tool::Pan);
+        assert_eq!(app.interaction.previous_tool(), Some(Tool::Pan));
+        assert!(app.interaction.escape().is_some());
+        assert_eq!(app.interaction.tool(), Tool::Pan);
 
         // 便签 → 标记：也不能把 A 改写成选字，Esc 仍回平移
         app.switch_tool(Tool::Pan);
         app.enter_note_mode();
         app.toggle_markup_tool(MarkupTool::Highlight);
-        assert_eq!(app.tool_before_annotation, Some(Tool::Pan));
-        app.exit_markup_tool();
-        assert_eq!(app.tool, Tool::Pan);
+        assert_eq!(app.interaction.previous_tool(), Some(Tool::Pan));
+        assert!(app.interaction.escape().is_some());
+        assert_eq!(app.interaction.tool(), Tool::Pan);
     }
 
     #[test]
@@ -1426,11 +1426,19 @@ mod annotation_body_tests {
     fn markup_tool_mode_enters_select_and_toggles_off() {
         let mut app = app();
         app.toggle_markup_tool(MarkupTool::StrikeOut);
-        assert_eq!(app.annotation_tool, Some(MarkupTool::StrikeOut));
-        assert_eq!(app.tool, Tool::Select, "标记模式应自动切到选字");
+        assert_eq!(app.interaction.markup(), Some(MarkupTool::StrikeOut));
+        assert_eq!(
+            app.interaction.tool(),
+            Tool::Select,
+            "标记模式应自动切到选字"
+        );
         app.toggle_markup_tool(MarkupTool::StrikeOut);
-        assert_eq!(app.annotation_tool, None);
-        assert_eq!(app.tool, Tool::Pan, "退出后应恢复进入前的工具");
+        assert_eq!(app.interaction.markup(), None);
+        assert_eq!(
+            app.interaction.tool(),
+            Tool::Pan,
+            "退出后应恢复进入前的工具"
+        );
     }
 
     #[test]
@@ -1441,10 +1449,14 @@ mod annotation_body_tests {
         app.switch_tool(Tool::Pan);
         app.enter_ink_mode();
         app.toggle_markup_tool(MarkupTool::Highlight);
-        assert_eq!(app.tool, Tool::Select);
-        app.exit_markup_tool();
-        assert_eq!(app.annotation_tool, None);
-        assert_eq!(app.tool, Tool::Pan, "Esc/退出应回到最初的阅读模式");
+        assert_eq!(app.interaction.tool(), Tool::Select);
+        assert!(app.interaction.escape().is_some());
+        assert_eq!(app.interaction.markup(), None);
+        assert_eq!(
+            app.interaction.tool(),
+            Tool::Pan,
+            "Esc/退出应回到最初的阅读模式"
+        );
     }
 
     #[test]
@@ -1891,6 +1903,318 @@ mod pointer_ownership_tests {
             app.canvas_rect.min.y + content.y - scroll.y + 10.0,
         );
         (app, ctx, id, screen, position)
+    }
+
+    /// 连续输入使用实际的画布布局和 egui 拖动阈值，故意让第一次移动就离开墨迹。
+    struct Sequence {
+        app: PdfReaderApp,
+        ctx: egui::Context,
+        screen: egui::Rect,
+        time: f64,
+        modifiers: egui::Modifiers,
+    }
+
+    impl Sequence {
+        fn new() -> Self {
+            let (app, ctx, _, screen, _) = app_with_annotation();
+            Self {
+                app,
+                ctx,
+                screen,
+                time: 2.0,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }
+
+        fn point(&self, x: f32, y: f32) -> egui::Pos2 {
+            let session = self.app.session.as_ref().unwrap();
+            let content = session
+                .placement(PageIndex::FIRST)
+                .unwrap()
+                .page_to_content(Point::new(x, y));
+            let scroll = session.viewport().scroll;
+            let position =
+                self.app.canvas_rect.min + egui::vec2(content.x - scroll.x, content.y - scroll.y);
+            assert!(
+                self.app.canvas_rect.contains(position),
+                "{position:?} {:?}",
+                self.app.canvas_rect
+            );
+            position
+        }
+
+        fn input(&mut self, mut events: Vec<egui::Event>) {
+            events.insert(0, egui::Event::ModifiersChanged(self.modifiers));
+            self.time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(self.screen),
+                events,
+                time: Some(self.time),
+                ..Default::default()
+            };
+            self.ctx
+                .run_ui(input, |ui| self.app.frame(ui))
+                .drop_without_applying_deltas();
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+            self.input(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: self.modifiers,
+                },
+            ]);
+        }
+
+        fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+            self.button(from, true);
+            self.input(vec![egui::Event::PointerMoved(to)]);
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            self.modifiers = modifiers;
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            self.input(vec![event(true), event(false)]);
+            self.modifiers = egui::Modifiers::NONE;
+        }
+
+        fn ink(&mut self) -> AnnotationId {
+            assert!(self.app.annotate_ink(
+                PageIndex::FIRST,
+                &[Point::new(200.0, 600.0), Point::new(250.0, 600.0)],
+                2.0
+            ));
+            self.app.reset_save_point(false);
+            self.app
+                .annotations
+                .iter()
+                .find(|a| a.kind.ink().is_some())
+                .unwrap()
+                .id
+        }
+    }
+
+    #[test]
+    fn ink_move_preview_cancel_and_commit_have_one_undo_boundary() {
+        let mut seq = Sequence::new();
+        let id = seq.ink();
+        let original = seq.app.annotations.get(id).unwrap().kind.clone();
+        let count = seq.app.history.len();
+        let from = seq.point(220.0, 600.0);
+        let to = seq.point(220.0, 540.0);
+        seq.modifiers = egui::Modifiers::CTRL;
+        seq.drag(from, to);
+        assert!(matches!(seq.app.interaction.drag, Some(Drag::MoveInk(_))));
+        assert_eq!(seq.app.annotations.get(id).unwrap().kind, original);
+        assert!(!seq.app.is_dirty());
+        seq.key(egui::Key::Escape, egui::Modifiers::NONE);
+        seq.button(to, false);
+        assert_eq!(seq.app.annotations.get(id).unwrap().kind, original);
+        assert_eq!(seq.app.history.len(), count);
+        assert!(!seq.app.is_dirty());
+
+        seq.app.enter_ink_mode();
+        seq.app.arm_ink_move(id);
+        seq.drag(from, to);
+        seq.button(to, false);
+        let moved = seq.app.annotations.get(id).unwrap().kind.clone();
+        assert_eq!(moved.ink().unwrap().0[0], Point::new(200.0, 540.0));
+        assert_eq!(seq.app.history.len(), count + 1);
+        assert!(seq.app.is_dirty());
+        seq.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(seq.app.annotations.get(id).unwrap().kind, original);
+        assert!(!seq.app.is_dirty());
+        seq.key(egui::Key::Z, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+        assert_eq!(seq.app.annotations.get(id).unwrap().kind, moved);
+        assert!(seq.app.is_dirty());
+    }
+
+    #[test]
+    fn cancelling_a_stroke_does_not_leave_ink_or_exit_the_tool() {
+        let mut seq = Sequence::new();
+        let from = seq.point(220.0, 600.0);
+        let to = seq.point(270.0, 590.0);
+        let count = seq.app.history.len();
+        seq.app.switch_tool(Tool::Select);
+        seq.app.enter_ink_mode();
+        seq.drag(from, to);
+        assert!(seq.app.interaction.drawing());
+        seq.key(egui::Key::Escape, egui::Modifiers::NONE);
+        seq.button(to, false);
+        assert_eq!(seq.app.history.len(), count);
+        assert_eq!(seq.app.interaction.tool(), Tool::Ink);
+        seq.drag(from, to);
+        seq.app.enter_note_mode();
+        seq.button(to, false);
+        assert_eq!(seq.app.history.len(), count);
+        assert!(seq.app.interaction.note());
+        seq.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert_eq!(seq.app.interaction.tool(), Tool::Select);
+        assert!(!seq.app.interaction.note());
+        seq.app.enter_ink_mode();
+        seq.drag(from, to);
+        seq.button(to, false);
+        assert_eq!(seq.app.history.len(), count + 1);
+    }
+
+    #[test]
+    fn search_capture_and_pin_each_consume_their_own_escape() {
+        let mut seq = Sequence::new();
+        seq.app.enter_ink_mode();
+        seq.app.enter_note_mode();
+        seq.key(egui::Key::F, egui::Modifiers::COMMAND);
+        assert!(seq.app.search_open);
+        seq.key(egui::Key::Z, egui::Modifiers::CTRL);
+        assert_eq!(seq.app.annotations.len(), 1);
+        seq.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!seq.app.search_open && seq.app.interaction.note());
+        seq.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!seq.app.interaction.note());
+        assert_eq!(seq.app.interaction.tool(), Tool::Pan);
+        seq.app.toggle_markup_tool(MarkupTool::Highlight);
+        seq.app.enter_pin(CustomKind::Text);
+        seq.app.switch_tool(Tool::Pan);
+        assert_eq!(seq.app.interaction.pin(), Some(CustomKind::Text));
+        assert_eq!(seq.app.interaction.markup(), None);
+        seq.app.enter_capture(CaptureState::default());
+        assert!(seq.app.interaction.pin().is_none());
+        seq.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!seq.app.interaction.capturing());
+        seq.app.enter_pin(CustomKind::Image);
+        seq.app.switch_tool(Tool::Select);
+        assert!(seq.app.interaction.pin().is_none());
+    }
+
+    #[test]
+    fn note_dialog_keeps_the_draft_and_blocks_document_shortcuts() {
+        let mut seq = Sequence::new();
+        seq.app.switch_tool(Tool::Select);
+        seq.app.enter_ink_mode();
+        seq.app.enter_note_mode();
+        let pos = seq.point(220.0, 600.0);
+        seq.button(pos, true);
+        seq.button(pos, false);
+        assert_eq!(seq.app.interaction.tool(), Tool::Select);
+        assert!(!seq.app.interaction.note());
+        seq.app.note_dialog.as_mut().unwrap().text = "尚未提交".into();
+        seq.key(egui::Key::Z, egui::Modifiers::CTRL);
+        seq.key(egui::Key::F, egui::Modifiers::COMMAND);
+        seq.key(egui::Key::S, egui::Modifiers::CTRL);
+        assert!(seq.app.message.contains("请先完成或取消"));
+        assert!(!seq.app.search_open);
+        assert_eq!(seq.app.annotations.len(), 1);
+        assert_eq!(seq.app.note_dialog.as_ref().unwrap().text, "尚未提交");
+    }
+
+    #[test]
+    fn hidden_float_does_not_block_pin_and_save_keeps_the_custom_draft() {
+        let mut seq = Sequence::new();
+        let pos = seq.point(220.0, 600.0);
+        seq.app.add_test_float();
+        seq.app.floats[0].rect = egui::Rect::from_center_size(pos, egui::vec2(160.0, 100.0));
+        seq.app.enter_pin(CustomKind::Text);
+        seq.input(vec![]);
+        seq.button(pos, true);
+        seq.button(pos, false);
+        assert!(seq.app.interaction.pin().is_none());
+        seq.app.custom_dialog.as_mut().unwrap().content = "输入中".into();
+        seq.key(egui::Key::S, egui::Modifiers::CTRL);
+        assert!(seq.app.message.contains("请先完成或取消"));
+        assert_eq!(seq.app.custom_dialog.as_ref().unwrap().content, "输入中");
+        assert!(seq.app.custom_previews.is_empty());
+    }
+
+    #[test]
+    fn hidden_or_readonly_ink_cannot_be_moved() {
+        let mut seq = Sequence::new();
+        let id = seq.ink();
+        let original = seq.app.annotations.get(id).unwrap().kind.clone();
+        let from = seq.point(220.0, 600.0);
+        let to = seq.point(220.0, 540.0);
+        seq.app.switch_tool(Tool::Select);
+        seq.modifiers = egui::Modifiers::CTRL;
+        seq.app.show_annotations = false;
+        seq.drag(from, to);
+        seq.button(to, false);
+        assert_eq!(seq.app.annotations.get(id).unwrap().kind, original);
+        seq.app.show_annotations = true;
+        seq.app.annotation_pdf.page_index.insert(0, false);
+        seq.drag(from, to);
+        assert!(seq.app.interaction.drag.is_none());
+        seq.button(to, false);
+        assert_eq!(seq.app.annotations.get(id).unwrap().kind, original);
+        assert!(!seq.app.is_dirty());
+    }
+
+    #[test]
+    fn undo_during_move_discards_the_preview_before_applying_history() {
+        let mut seq = Sequence::new();
+        let id = seq.ink();
+        let original = seq.app.annotations.get(id).unwrap().kind.clone();
+        seq.app.arm_ink_move(id);
+        let to = seq.point(230.0, 500.0);
+        seq.drag(seq.point(220.0, 600.0), to);
+        assert!(matches!(seq.app.interaction.drag, Some(Drag::MoveInk(_))));
+        seq.key(egui::Key::Z, egui::Modifiers::CTRL);
+        seq.button(to, false);
+        assert!(seq.app.annotations.get(id).is_none());
+        seq.key(egui::Key::Z, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+        assert_eq!(seq.app.annotations.get(id).unwrap().kind, original);
+        assert!(!seq.app.is_dirty());
+    }
+
+    #[test]
+    fn markup_is_committed_on_release_only_for_a_text_origin() {
+        let mut seq = Sequence::new();
+        seq.app.commands.push(ViewerCommand::SetScroll(Vec2::ZERO));
+        seq.input(vec![]);
+        let first = seq.point(39.0, 791.0);
+        let last = seq.point(63.0, 791.0);
+        let blank = seq.point(220.0, 600.0);
+        let count = seq.app.history.len();
+        seq.app.toggle_markup_tool(MarkupTool::Underline);
+        seq.drag(first, last);
+        assert_eq!(seq.app.history.len(), count);
+        seq.button(last, false);
+        assert_eq!(seq.app.history.len(), count + 1);
+        seq.drag(blank, first);
+        seq.button(first, false);
+        seq.input(vec![]);
+        assert_eq!(seq.app.history.len(), count + 1);
+        seq.drag(first, last);
+        seq.key(egui::Key::Escape, egui::Modifiers::NONE);
+        seq.button(last, false);
+        assert_eq!(seq.app.history.len(), count + 1);
+        assert_eq!(seq.app.interaction.tool(), Tool::Pan);
+    }
+
+    #[test]
+    fn delete_uses_the_current_frames_canvas_hit() {
+        let mut seq = Sequence::new();
+        let hit = seq.point(260.0, 410.0);
+        let outside = egui::pos2(5.0, 5.0);
+        let delete = egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        seq.input(vec![egui::Event::PointerMoved(hit)]);
+        assert!(seq.app.hovered_annotation.is_some());
+        seq.input(vec![egui::Event::PointerMoved(outside), delete.clone()]);
+        assert_eq!(seq.app.annotations.len(), 1);
+        seq.input(vec![egui::Event::PointerMoved(hit), delete]);
+        assert_eq!(seq.app.annotations.len(), 0);
     }
 
     /// 两个 Markdown 文字浮窗重叠：在上浮窗正文上拖动，不能拖动下层浮窗的标题栏。

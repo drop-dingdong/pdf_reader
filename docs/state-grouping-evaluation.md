@@ -2,6 +2,8 @@
 
 > 状态：2026-11-07 评估；**RuntimeState、SaveFlowState、MarkdownState、
 > AnnotationPdfState 四组均已实施**。
+> 以下字段表和计数保留评估时的快照。当前工具与拖动由 [`InteractionState`](../crates/app/src/app/interaction.rs) 负责，
+> 保存点由 [`SavePoint`](../crates/app/src/app/save_plan.rs) 负责。
 > 当前行为以 [architecture.md](architecture.md) / [app-ui.md](app-ui.md) 为准。
 
 ## 1. 结论摘要
@@ -246,4 +248,4 @@ app.markdown_floats...
 
 字段定义见 [`crates/app/src/app.rs`](../crates/app/src/app.rs) 的 `pub struct PdfReaderApp`；
 模块划分见 [architecture.md](architecture.md) §3 与 [app-ui.md](app-ui.md) §1。
-本文的计数以当前工作树为准，后续字段变化时以代码为准。
+当前字段以代码为准。

@@ -288,8 +288,8 @@ impl PdfReaderApp {
         }
 
         // 2b) 链接热区框（可开关；缩放过小时不画）
-        if self.capture.is_none()
-            && self.custom_pin.is_none()
+        if !self.interaction.capturing()
+            && self.interaction.pin().is_none()
             && link_overlay_visible(self.show_links, session.state().zoom, LINK_OVERLAY_MIN_ZOOM)
         {
             if let Some(navigation) = &self.navigation {
@@ -332,7 +332,7 @@ impl PdfReaderApp {
         // 这一步必须在 `show_annotations`/截图判断之外，否则关掉标注或进入截图后
         // 旧的悬停目标会残留（侧栏 hover + Delete 误删就是这条路径）。
         self.hovered_annotation = None;
-        if self.show_annotations && self.capture.is_none() {
+        if self.show_annotations && !self.interaction.capturing() {
             // 画布注释不是 egui widget：命中判断自己裁剪到 canvas，并避开弹层/拖拽/浮窗。
             let using_pointer = ui.ctx().egui_is_using_pointer();
             let pointer = ui.ctx().pointer_hover_pos().filter(|position| {
@@ -349,6 +349,14 @@ impl PdfReaderApp {
                     // 墨迹：折线的每个顶点都要换算（含旋转），所以不能走下面的"按矩形"循环。
                     // 线宽乘布局比例，高倍下才跟着变粗；悬停命中走与点击相同的折线距离判定。
                     if let Some((ink_points, ink_width)) = annotation.kind.ink() {
+                        let moved;
+                        let ink_points = match &self.interaction.drag {
+                            Some(Drag::MoveInk(moving)) if moving.id == annotation.id => {
+                                moved = moving.translate(ink_points);
+                                &moved[..]
+                            }
+                            _ => ink_points,
+                        };
                         let stroke_width = (ink_width * placement.scale.0).max(1.0);
                         paint_ink(
                             &painter,
@@ -481,7 +489,7 @@ impl PdfReaderApp {
             }
 
             // 正在画的一笔：还没进标注集合，但必须**跟手显示**（否则用户以为没反应）
-            if let Some(stroke) = &self.ink {
+            if let Some(Drag::Ink(stroke)) = &self.interaction.drag {
                 if let Some(placement) = session.placement(stroke.page()).copied() {
                     let alpha = (INK_OPACITY * 255.0).round() as u8;
                     let color = Color32::from_rgba_unmultiplied(
@@ -517,8 +525,8 @@ impl PdfReaderApp {
         let scroll = ctx.scroll;
         // 2c) 被引用的点（链接跳转目的地）：按位置去重后画记号；
         //     与链接框同样在缩放过小时不显示（用户要求）。
-        if self.capture.is_none()
-            && self.custom_pin.is_none()
+        if !self.interaction.capturing()
+            && self.interaction.pin().is_none()
             && link_overlay_visible(
                 self.show_dest_points,
                 session.state().zoom,
@@ -583,7 +591,7 @@ impl PdfReaderApp {
                         ));
                     }
                 }
-                self.capture = Some(CaptureState {
+                self.enter_capture(CaptureState {
                     rect: selection,
                     anchor: None,
                     target: CaptureTarget::DestMark(target.0, target.1),

@@ -15,7 +15,8 @@
 | [`app/state.rs`](../crates/app/src/app/state.rs) (~0.4k) | `RuntimeState`（诊断/时钟/上一帧观察值）、`SaveFlowState`（另存为/整理/关闭确认）、`MarkdownState`（Markdown/数学/图片缓存）、`AnnotationPdfState`（对象号/读回/内外注释簿记） | 编译 + 回放/人工 |
 | [`app/icons.rs`](../crates/app/src/app/icons.rs) (~0.2k) | SVG 图标光栅化、按 DPI/主题色缓存、标准图标按钮 | `cargo test -p app --lib icons::` + 人工 |
 | [`app/frame.rs`](../crates/app/src/app/frame.rs) (~0.5k) | 每帧编排：命令采集、pump、布局切换、纹理上传、绘制顺序 | 回放 + 人工 |
-| `app/canvas/`（`mod.rs` ~0.1k、`paint.rs` ~0.6k、`interact.rs` ~0.5k） | 画布：输入与点击/拖动交互；页面/选区/链接/标注/引用点绘制 | 回放 + 人工 |
+| [`app/interaction.rs`](../crates/app/src/app/interaction.rs) | 阅读工具、注释、取点、截图模式和拖动的生命周期 | `pointer_ownership_tests` + 人工 |
+| `app/canvas/` | `mod.rs` 编排、`paint.rs` 绘制、`interact.rs` 点击和滚轮、[`drag.rs`](../crates/app/src/app/canvas/drag.rs) 拖动 | 回放 + 人工 |
 | [`app/toolbar.rs`](../crates/app/src/app/toolbar.rs) (~0.6k) | 顶栏三行（文件菜单 / 视图开关 / 页与缩放） | 人工 |
 | [`app/sidebar.rs`](../crates/app/src/app/sidebar.rs) (~0.6k) | 搜索栏、目录、自定义 preview 列表 | 人工 |
 | [`app/floats.rs`](../crates/app/src/app/floats.rs) (~1.1k) | 浮窗绘制/打开/关闭/正文内容；指针归属（`topmost_float_at`/`canvas_hover_allowed`） | 无窗口测试 + 人工 |
@@ -27,12 +28,12 @@
 | [`app/save.rs`](../crates/app/src/app/save.rs) | 保存、另存为、关闭与切换。文件提交和回滚见 [`transaction.rs`](../crates/app/src/app/save/transaction.rs) | 集成测试 + 人工 |
 | [`app/document.rs`](../crates/app/src/app/document.rs) 与 `app/document/` | 候选会话、注释配对、笔记恢复、阅读位置和切换 | `cargo test -p app --lib app::document::tests` |
 | [`app/annotate.rs`](../crates/app/src/app/annotate.rs) (~0.7k) | 标注编辑/右键菜单/历史窗口 | 回放 + 人工 |
-| [`app/modes.rs`](../crates/app/src/app/modes.rs) (~0.2k) | pin/墨迹平移/便签状态机 | 回放 + 人工 |
+| [`app/modes.rs`](../crates/app/src/app/modes.rs) | 便签和自定义预览选点、创建草稿 | 回放 + 人工 |
 | [`app/capture.rs`](../crates/app/src/app/capture.rs) (~0.5k) | 截图/引用点/快照拼合 | 人工 |
 | [`app/edit.rs`](../crates/app/src/app/edit.rs) (~0.4k) | 撤销/重做/视图记忆/settings flush | 单测 |
 | [`app/textures.rs`](../crates/app/src/app/textures.rs) (~0.4k) | 纹理上传/预算/预览纹理 | 回放 |
 | [`app/paint.rs`](../crates/app/src/app/paint.rs) (~0.3k) | 无状态绘制辅助（`paint_*`/坐标换算） | 人工 |
-| [`app/tests.rs`](../crates/app/src/app/tests.rs) (~1.8k) | 原 `app.rs` 内联测试（56 个） | `cargo test -p app --lib` |
+| [`app/tests.rs`](../crates/app/src/app/tests.rs) | 应用测试，包括多帧鼠标和键盘输入 | `cargo test -p app --lib` |
 | [`app/replay.rs`](../crates/app/src/app/replay.rs) (+`replay/baseline.rs`、`replay/samples.rs`，合计 ~3.2k) | 无窗口回放：脚本驱动真实 `App::ui`，逐帧采集与结构基线 | `cargo run -p app -- --replay …` |
 | [`math.rs`](../crates/app/src/math.rs) (~0.9k) | LaTeX 后端 trait、`latex-rust` SVG（PNG 可回退）实现、公式纹理缓存、错误类型 | `cargo test -p app --lib math::` |
 | [`markdown.rs`](../crates/app/src/markdown.rs) (~0.3k) | 浮窗 Markdown 预处理（单换行→硬换行、最小内容宽度测量） | `cargo test -p app --lib markdown::` |
@@ -56,7 +57,7 @@
 ```text
 1. handle_dropped_files → 保存确认 → 处理待打开文件 → 恢复当前文档阅读位置
 2. session.take()            借出会话，避免与其它字段借用冲突
-3. collect_commands           键盘/滚轮 → ViewerCommand（截图模式下丢弃）
+3. collect_commands           键盘 → 会话命令和仅本帧有效的画布快捷键
 4. pending_layout → session.set_layout  仅在用户切换布局时执行，初始布局在提交会话时设置
 5. apply_and_pump            session.handle(命令) + pump 事件
 6. 预览窗口判定（previewing）       缩放/旋转后 160ms 内不请求渲染
@@ -64,7 +65,7 @@
 8. draw_toolbar             顶栏（三行；全屏时为悬浮 Area）
 9. draw_sidebar(ui, &mut session)    侧栏（目录 / 自定义preview 两个标签页）
 10. draw_status             底部状态栏
-11. draw_canvas(ui, &mut session)    画布：输入(paint/interact) → 页面 → 高亮/链接/标注 → 浮窗 → 悬停预览
+11. draw_canvas(ui, &mut session, shortcuts)    滚轮/拖动 → 页面 → 高亮/链接/标注 → 删除命中项 → 浮窗 → 悬停预览
 12. RequestVisible            提交渲染（预览窗口内跳过）
 13. draw_password_prompt / draw_custom_dialog / draw_edit_dialogs
 ```
@@ -103,11 +104,20 @@
 
 ## 4. 交互状态机
 
+`InteractionState` 分开记录基础阅读工具、当前模式和进行中的拖动。注释、便签选点、自定义预览选点、
+等待移动墨迹和截图互斥。切换工具会取消未完成的编辑。切换文档后从平移开始，保存重开保留阅读工具和正在使用的墨迹或文本标记工具。
+普通阅读时按住 Shift 临时交换平移和选字，拖动中改变 Shift 不会改变本次手势。
+画布把拖动起点固定在按下的位置，每帧只更新一次。文本标记在松手当帧生效，从空白处按下不会复用旧选区。
+
+一次 Esc 只处理一项。编辑窗口、模态框或截图先处理自己的键盘输入。
+画布右键菜单打开时先关闭菜单。画笔或墨迹移动中按 Esc 取消本次拖动，松手后不写入历史。
+没有拖动时，搜索栏优先于注释工具关闭。退出注释工具后恢复最初的阅读工具。
+
 | 状态 | 进入 | 退出 | 行为 |
 | --- | --- | --- | --- |
-| `DragMode::Pan` / `Select` | 工具栏「平移/选字」 | 切换工具 | 平移 = `ScrollBy`；选字 = `SelectBegin/Extend`（起点不在字上时不做动作） |
-| `DragMode::Ink`（墨迹工具） | 工具栏「墨迹」 | 抬笔入库；`Esc` 或切工具 → **丢弃整笔** | 按下（`press_origin`）起笔 → 拖动累积**页面空间**点（0.5 抽稀、2000 点上限）→ **抬笔时** `annotate_ink`（一笔 = 一条标注 = 一次撤销）。拖动中只画临时折线，不进标注集合、不产生命令 |
-| Pin（自定义 preview 取点） | 文字/图片预览图标按钮 | **只在切到选字/截图时退出** | 十字光标；点击页面 → 对话框 → 截图（图片预览） |
+| `Drag::Pan` / `Select` | 工具栏「平移/选字」 | 切换工具 | 平移 = `ScrollBy`；选字 = `SelectBegin/Extend`（起点不在字上时不做动作） |
+| `Drag::Ink`（墨迹工具） | 工具栏「墨迹」 | 抬笔入库；`Esc` 或切工具 → **丢弃整笔** | 按下（`press_origin`）起笔 → 拖动累积**页面空间**点（0.5 抽稀、2000 点上限）→ **抬笔时** `annotate_ink`（一笔 = 一条标注 = 一次撤销）。拖动中只画临时折线，不进标注集合、不产生命令 |
+| Pin（自定义 preview 取点） | 文字/图片预览图标按钮 | 选点完成、Esc 或切到选字、截图、注释工具时退出 | 平移、缩放、翻页保留取点。取点时隐藏的浮窗不拦截点击或滚轮。点击页面打开对话框，图片预览继续框选截图 |
 | 截图模式（`CaptureState`） | 截图按钮 / 图片 preview / 点击引用点 | `Enter` 保存、`Esc` 取消 | 主视图动作全部短路（但 `pump` 继续）；蒙层挖洞；`Enter` 后输出区域信息（stderr） |
 | 悬停预览 | 指针在带落点的页内链接 / 侧栏 Pin 行上 | 指针离开 / 滚动静默窗口 / **正在画墨迹** | 显示目标区域截图；已有同来源浮窗时改为高亮置顶；画墨迹期间一律不弹 |
 | 原位编辑 | 双击页码/缩放/浮窗标题 | 失焦或「完成」 | 编辑期间不采集视图键盘命令（`memory().focused()`） |
@@ -130,7 +140,8 @@
 * 拖放打开前会打印 `[drag] hovered/dropped files: ...`；Linux Wayland 的 winit 0.30
   后端不实现外部文件 DnD（指针显示禁止）。实测可用 `env -u WAYLAND_DISPLAY cargo run -p app`
   走 X11/XWayland；`WINIT_UNIX_BACKEND=x11` 在本环境不可靠。
-* 保存快捷键 `Ctrl+S` 在焦点/截图判断之前处理；正文编辑器有草稿时提示用 `Ctrl+Enter`。
+* `Ctrl+S` 在普通阅读、搜索和截图时可用。正文编辑器提示用 `Ctrl+Enter`。
+  新建便签、自定义预览和其他模态框打开时先完成或取消当前操作，防止保存重开清掉输入草稿。
 * 注释几何进入模型前按页面的 `MediaBox ∩ CropBox` 原点归一化；写回 job 再带回该原点，
   避免原点非 0 的 PDF 上注释整体偏移。
 * 注释正文**直接属于注释**（`Annotation.body`），点击注释打开独立浮窗（`FloatOwner::Annotation`），
@@ -182,7 +193,8 @@
  画布上显示带折角的小图标；点击打开正文浮窗，双击正文沿用浮窗编辑；侧栏类型筛选有「便签」。
  暂不支持拖动/缩放。
 * **移动墨迹**：**平移工具或选择工具**下 `Ctrl+拖拽` 或 `Alt+拖拽` 一条自有墨迹（悬停时指针变抓手）→
- 平移；也可以右键「移动（拖动）」选中后直接拖（不依赖修饰键）。松手提交，`Ctrl+Z` 回原位；
+ 平移。也可以右键「移动（拖动）」选中后直接拖。拖动仅预览位移，松手才提交一条编辑。
+ `Esc` 取消本次移动。松手后用 `Ctrl+Z` 回原位。隐藏或只读的墨迹无法移动。
  外部墨迹拒绝（会提示）。写回时旧对象删除、按新几何重建。
  （`Alt+拖拽` 在部分 Linux 桌面上会被窗口管理器抢去拖窗口，所以主推 `Ctrl+拖拽` 或右键入口。）
 * 已有注释改样式（自有注释）：右键「颜色 / 透明度（高亮）/ 线宽（墨迹）」，可撤销；
@@ -242,7 +254,7 @@
   每个浮窗还会先注册一个**只感知 drag 的全 rect 遮罩**（在本浮窗自己的正文/标题/手柄之前），
   因此 Markdown 正文这类"只感知 click"的区域在拖动时也会挡住下层浮窗和 PDF 正文，
   但不会挡住正文里的文字选择/滚动条（它们注册得更晚）。
-* 关闭：右上圆形关闭按钮（SVG 交叉线，跨平台可见）；`Esc` 关闭最上层（截图模式除外）。
+* 关闭：右上圆形关闭按钮（SVG 交叉线，跨平台可见）。
 * **Markdown 阅读视图**：顶栏「Markdown」是**全局开关**（`settings.json` 的 `ui.markdown_floats`，
  默认关闭）。开启后所有**固定文字浮窗**（自定义文字 preview、注释/便签正文）改用
  `egui_commonmark` 渲染；图片浮窗、侧栏悬浮的临时预览不变。

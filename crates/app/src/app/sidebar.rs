@@ -24,6 +24,7 @@ impl PdfReaderApp {
                 ui.label("搜索：");
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.search_input)
+                        .id(egui::Id::unique("document-search"))
                         .desired_width(180.0)
                         .hint_text("关键词"),
                 );

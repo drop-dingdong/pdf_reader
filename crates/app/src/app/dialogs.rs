@@ -743,7 +743,7 @@ impl PdfReaderApp {
                     true,
                 );
                 // 进入截图模式：结果回写到这条自定义记录
-                self.capture = Some(CaptureState {
+                self.enter_capture(CaptureState {
                     rect: None,
                     anchor: None,
                     target: CaptureTarget::Custom(index),

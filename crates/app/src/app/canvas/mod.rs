@@ -1,5 +1,6 @@
 //! `app::canvas`：画布编排与输入（页面/选区/链接/标注/引用点绘制见子模块）。
 
+mod drag;
 mod interact;
 mod paint;
 
@@ -14,6 +15,13 @@ use crate::view::{
 use eframe::egui;
 use egui::{Color32, CornerRadius, Id, Sense, Vec2 as EVec2};
 
+/// 帧内消费，不能带到下一帧或下一份文档。
+#[derive(Default)]
+pub(super) struct CanvasShortcuts {
+    pub delete: bool,
+    pub highlight: bool,
+}
+
 /// 画布绘制上下文：一次绘制内不变量（painter 克隆便宜）。
 pub(super) struct CanvasPaint {
     pub(super) painter: egui::Painter,
@@ -23,9 +31,14 @@ pub(super) struct CanvasPaint {
 
 impl PdfReaderApp {
     /// 画布：页面（纹理或白底页框）+ 高亮 + 鼠标交互。
-    pub(super) fn draw_canvas(&mut self, ui: &mut egui::Ui, session: &mut DocumentSession) {
-        if let Some(tool) = self.pending_annotate.take() {
-            self.annotate_selection(session, tool);
+    pub(super) fn draw_canvas(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &mut DocumentSession,
+        shortcuts: CanvasShortcuts,
+    ) {
+        if shortcuts.highlight {
+            self.annotate_selection(session, MarkupTool::Highlight);
         }
         // 搜索栏放在**中央区域**的底部：只占画布宽度（不会跑到侧栏下方），
         // 且位于状态栏之上（用户建议）。
@@ -119,6 +132,9 @@ impl PdfReaderApp {
             self.paint_links(session, &ctx);
             self.handle_secondary_click(ui, session, &ctx);
             self.paint_annotations(ui, session, &ctx);
+            if shortcuts.delete && self.delete_hovered_annotation() {
+                ui.ctx().request_repaint();
+            }
             self.paint_dest_marks(ui, session, &ctx);
             self.handle_canvas_interaction(ui, session, &ctx, &response);
             self.finish_canvas_frame(ui, session, &ctx);

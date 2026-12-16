@@ -20,7 +20,7 @@
 | `view.rs` 生产模块拆分（~2k 行） | 测试已拆到 `view/tests.rs`；生产仍单文件，评估见 [view-split-evaluation.md](view-split-evaluation.md) | 生产文件仍难找，或改动继续集中在 `view.rs` |
 | 页面纸张背景色/透明 PDF 背景 | 当前页面纹理直接绘制；透明区域可能露出画布；共识为后续独立事项，不在 UI 样式轮 | 用户遇到透明页面显示异常，或需要非白纸张背景 |
 
-| `PdfReaderApp` 全量多级状态树 | 运行时、对话框、Markdown 和注释状态已分组，保存点由 `SavePoint` 管理。见 [state-grouping-evaluation.md](state-grouping-evaluation.md) | 字段继续增长，或跨组借用明显变难 |
+| `PdfReaderApp` 全量多级状态树 | 运行时、对话框、Markdown 和注释状态已分组，保存点由 `SavePoint` 管理，阅读工具、编辑模式和拖动由 `InteractionState` 管理。见 [state-grouping-evaluation.md](state-grouping-evaluation.md) | 字段继续增长，或跨组借用明显变难 |
 
 
 - **PDF 1.5 注释兼容（P0-C）**：1.5 vs 1.7 的五类注释字段差异很小，问题在

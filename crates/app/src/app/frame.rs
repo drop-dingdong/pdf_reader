@@ -1,4 +1,4 @@
-//! `app::frame`：从 `app.rs` 拆出的 egui 胶水（Phase 1 纯移动，无行为变化）。
+//! 帧调度、快捷键归属和会话命令分发。
 
 use super::*;
 
@@ -7,8 +7,29 @@ use eframe::egui;
 use egui::{Key, Modifiers};
 
 impl PdfReaderApp {
+    /// egui 的模态层在帧末更新，直接检查本帧刚打开的对话框以覆盖第一帧。
+    pub(super) fn dialog_owns_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.editing_body.is_some()
+            || self.note_dialog.is_some()
+            || self.custom_dialog.is_some()
+            || self.password_for.is_some()
+            || self.pending_external_link.is_some()
+            || self.save_flow.pending_action.is_some()
+            || self.save_flow.pending_edit_action.is_some()
+            || self.save_flow.pending_in_place
+            || self.save_flow.save_as.is_some()
+            || self.save_flow.compact_dialog.is_some()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || ctx.any_popup_open()
+    }
+
     /// 采集输入 → 命令。
-    pub(super) fn collect_commands(&mut self, ctx: &egui::Context, session: &DocumentSession) {
+    fn collect_commands(
+        &mut self,
+        ctx: &egui::Context,
+        session: &DocumentSession,
+    ) -> canvas::CanvasShortcuts {
+        let mut shortcuts = canvas::CanvasShortcuts::default();
         // 保存是全局动作：不能被“输入框有焦点”或截图模式吞掉。
         // 正文编辑有未提交草稿时先提示，避免 Ctrl+S 保存了旧内容却让用户以为草稿已落盘。
         let save_shortcut = ctx.input(|input| {
@@ -25,29 +46,54 @@ impl PdfReaderApp {
             })
         });
         if save_shortcut {
-            if self.editing_body.is_none() {
+            if self.note_dialog.is_some() || self.custom_dialog.is_some() {
+                // 重开 PDF 会释放会话里的输入框，草稿必须先由当前对话框提交。
+                self.message = "请先完成或取消当前输入，再保存文档".into();
+            } else if self.editing_body.is_some() {
+                self.message = "正文编辑器有未保存草稿：请用 Ctrl+Enter 保存正文".to_string();
+            } else if self.dialog_owns_keyboard(ctx) {
+                self.message = "请先完成当前对话框操作，再保存文档".into();
+            } else {
                 // 本函数持有的是 `session` 的借用，而 `save_all` 需要 `self.session`
                 // （此刻字段是 None）；延后到本帧末尾 session 放回后再写。
                 self.save_flow.pending_save = true;
-            } else {
-                self.message = "正文编辑器有未保存草稿：请用 Ctrl+Enter 保存正文".to_string();
             }
-            return;
+            return shortcuts;
         }
-        // **文本输入获得焦点时，键盘归输入框**：否则在编辑框里敲空格/方向键会同时滚动页面
-        // （用户反馈）。`Memory::focused()` 在有 TextEdit 聚焦时返回其 Id，
-        // 覆盖搜索框、题目/正文编辑框等所有输入控件。
-        if ctx.memory(|memory| memory.focused().is_some()) {
-            return;
+        // 正文编辑和截图各自在窗口中处理 Esc/Enter，不能再退出下层工具。
+        if self.interaction.capturing() || self.dialog_owns_keyboard(ctx) {
+            return shortcuts;
         }
-        // 正文编辑窗口打开时，键盘归编辑窗口（Esc 取消、Ctrl+Enter 保存）。
-        if self.editing_body.is_some() {
-            return;
+        let focused = ctx.memory(|memory| memory.focused());
+        let search = egui::Id::unique("document-search");
+        if focused.is_some_and(|id| id != search) {
+            return shortcuts;
         }
-        // 截图模式下不采集任何"影响主视图显示内容"的命令（滚动/缩放/翻页/复制…）：
-        // 键盘的 Enter/Esc 与框选都在 `draw_canvas` 里处理（那里才有画布矩形与滚动量）。
-        if self.capture.is_some() {
-            return;
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            self.search_open = !self.search_open;
+            self.focus_search = self.search_open;
+            if !self.search_open {
+                ctx.memory_mut(|m| m.surrender_focus(search));
+            }
+            return shortcuts;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.context_menu_pos.take().is_some() {
+                self.context_annotation = None;
+            } else if self.search_open && self.interaction.drag.is_none() {
+                self.search_open = false;
+                self.focus_search = false;
+                ctx.memory_mut(|m| m.surrender_focus(search));
+            } else if let Some(message) = self.interaction.escape() {
+                self.message = message.into();
+            } else {
+                self.interaction.drag = None;
+                self.commands.push(ViewerCommand::SelectClear);
+            }
+            return shortcuts;
+        }
+        if focused.is_some() {
+            return shortcuts;
         }
         let page_count = session.page_count();
 
@@ -84,9 +130,7 @@ impl PdfReaderApp {
                 continue;
             }
             let command_modifier = modifiers.ctrl || modifiers.command;
-            // 文本框有焦点时把按键让给文本框（它自己的撤销/删除更贴合当前输入）
-            let text_focused = ctx.memory(|memory| memory.focused().is_some());
-            if key == Key::Z && command_modifier && !text_focused {
+            if key == Key::Z && command_modifier {
                 if modifiers.shift {
                     self.redo_edit();
                 } else {
@@ -94,43 +138,13 @@ impl PdfReaderApp {
                 }
                 continue;
             }
-            if (key == Key::Delete || key == Key::Backspace)
-                && !text_focused
-                && self.delete_hovered_annotation()
-            {
+            if key == Key::Delete || key == Key::Backspace {
+                // 本帧的指针归属要等画布完成命中检测后才能确定。
+                shortcuts.delete = self.interaction.drag.is_none();
                 continue;
             }
             if key == Key::H && !modifiers.any() {
-                self.pending_annotate = Some(MarkupTool::Highlight);
-                continue;
-            }
-            if key == Key::Escape && self.move_ink_armed.is_some() {
-                self.move_ink_armed = None;
-                self.message = "已取消移动".to_string();
-                continue;
-            }
-            if key == Key::Escape && self.context_menu_pos.is_some() {
-                self.context_annotation = None;
-                self.context_menu_pos = None;
-                continue;
-            }
-            if key == Key::Escape && self.annotation_tool.is_some() {
-                self.exit_markup_tool();
-                self.message = "已退出标记模式".to_string();
-                self.drag = None;
-                continue;
-            }
-            if key == Key::Escape && self.tool == Tool::Ink && self.ink.is_none() {
-                let previous = self.tool_before_annotation.take().unwrap_or(Tool::Select);
-                self.switch_tool(previous);
-                self.message = "已退出墨迹模式".to_string();
-                continue;
-            }
-            if key == Key::Escape && self.ink.is_some() {
-                // 整笔丢弃：不进标注集合、不产生命令，所以撤销栈里不会留下半条
-                self.ink = None;
-                self.drag = None;
-                self.message = "已取消这一笔".to_string();
+                shortcuts.highlight = self.interaction.drag.is_none();
                 continue;
             }
             if let Some(command) = command_for_key(key, modifiers, page_count) {
@@ -138,9 +152,7 @@ impl PdfReaderApp {
             }
         }
 
-        // 滚轮与 Ctrl+滚轮的处理**不在这里**：它必须等侧栏等面板绘制完再读
-        // （egui 的 ScrollArea 会消费滚动增量），并只在指针位于画布上时生效 ——
-        // 否则"在侧栏里滚动，文档也跟着动"。见 `draw_canvas` 里的"滚轮"段。
+        shortcuts
     }
 
     /// 处理"把文件拖进窗口"。
@@ -362,9 +374,6 @@ impl PdfReaderApp {
         let frame_start = std::time::Instant::now();
         // 高亮只维持一帧：由本帧的悬停判定重新设置
         self.highlight_float = None;
-        // `hovered_annotation` **不在这里清空**：按键处理（`collect_commands`）在本帧更早的位置
-        // 读取它，清空会让"悬停 + Delete"永远看不到目标。它由标注绘制那段每帧重算，
-        // 指针离开标注时自然变成 `None`。
         // 点击产生的一次性高亮（D-118）：在计时内**每帧**生效，并请求"到期时重绘"。
         // 少了这次请求，空闲时 egui 不会再画一帧 —— 高亮会一直停在屏幕上，
         // 直到下一次鼠标移动之类的事件（用户实测"移开指针后高亮不定长地持续"）。
@@ -377,15 +386,12 @@ impl PdfReaderApp {
                 self.click_highlight = None;
             }
         }
-        self.collect_commands(&ctx, &session);
-        if self.capture.is_some() {
+        let shortcuts = self.collect_commands(&ctx, &session);
+        if self.interaction.capturing() {
             // 丢弃工具栏等来源的命令：截图期间不改动主视图内容；
             // 注意仍然要跑 `apply_and_pump` —— 它负责 `pump`，瓦片加载得以继续。
             self.commands.clear();
         }
-        // 注意：**不再**按命令白名单退出 Pin。用户最终要求是"只有切到选字/截图模式才退出"；
-        // 缩放（含适应宽度、100%）、翻页、侧栏开关、checkbox 都不影响 Pin。
-        // Pin 的退出由工具切换与截图按钮显式触发（见 draw_toolbar）。
         // 布局切换（纵向/横向）：拿到 &mut session 才能替换布局实现
         if let Some(horizontal) = self.pending_layout.take() {
             if horizontal {
@@ -414,7 +420,7 @@ impl PdfReaderApp {
         self.runtime.last_upload_ms = 0.0;
         // 拖动期间**暂缓**转换与上传：把"新页进入"那一帧的逐像素开销挪到松手之后，
         // 拖动本身只需保证画面跟着走（未就绪的区域显示旧图或白纸）。
-        let dragging = self.drag.is_some();
+        let dragging = self.interaction.drag.is_some();
         let uploaded = self.ensure_textures(&ctx, &mut session, !dragging);
         let after_textures = frame_start.elapsed();
         if uploaded > 0 {
@@ -433,28 +439,19 @@ impl PdfReaderApp {
         }
         self.draw_toolbar(ui, &session);
         self.draw_message_log(ui);
-        // Ctrl+F 切换底部搜索框；Esc 关闭
         // F11 切换全屏
         if ctx.input(|input| input.key_pressed(Key::F11)) {
             self.toggle_fullscreen(&ctx);
         }
-        if ctx.input(|input| input.modifiers.command && input.key_pressed(Key::F)) {
-            self.search_open = !self.search_open;
-            // 呼出时直接聚焦输入框，省掉"再点一下"（用户要求）
-            self.focus_search = self.search_open;
-        }
-        if self.search_open && ctx.input(|input| input.key_pressed(Key::Escape)) {
-            self.search_open = false;
-        }
         self.draw_sidebar(ui, &mut session);
         self.draw_status(ui);
-        self.draw_canvas(ui, &mut session);
+        self.draw_canvas(ui, &mut session, shortcuts);
         let after_draw = frame_start.elapsed();
 
         // 每帧耗时分解：拖动期间（或单帧明显慢时）打印，用来定位"不跟手"到底花在哪
         if self.runtime.diag.enabled() {
             let total_ms = after_draw.as_secs_f64() * 1000.0;
-            if self.drag.is_some() || total_ms > 25.0 {
+            if self.interaction.drag.is_some() || total_ms > 25.0 {
                 self.runtime.diag.line(format!(
                     "[帧] 总={:.1}ms 输入+pump={:.1}ms 纹理={:.1}ms(转换={:.1} 上传={:.1}) 绘制={:.1}ms 纹理数={} 命中={} 可见页={} 大纲={} 在飞={}",
                     total_ms,

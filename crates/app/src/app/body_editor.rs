@@ -331,7 +331,7 @@ impl PdfReaderApp {
 
     /// 双击浮窗正文 → 进入原位编辑（自定义文字 preview 或注释正文）。
     pub(super) fn detect_body_double_click(&mut self, ui: &mut egui::Ui) {
-        if self.editing_body.is_some() || self.capture.is_some() {
+        if self.editing_body.is_some() || self.interaction.capturing() {
             return;
         }
         // 只认最上层浮窗的**正文区**：标题栏/按钮/手柄不在这里处理。

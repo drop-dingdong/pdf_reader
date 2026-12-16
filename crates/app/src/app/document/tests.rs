@@ -43,9 +43,12 @@ fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
     app.events
         .push(SessionEvent::CurrentPageChanged(PageIndex::new(2)));
     app.pending_layout = Some(true);
-    app.drag = Some(DragMode::Ink);
-    app.note_pin = true;
-    app.move_ink_armed = Some(AnnotationId(1));
+    app.enter_ink_mode();
+    app.interaction.drag = Some(Drag::Ink(InkStroke::start(
+        PageIndex::FIRST,
+        2.0,
+        Point::new(1.0, 1.0),
+    )));
     app.context_annotation = Some(AnnotationId(1));
     app.search_input = "old".into();
     app.annotation_search = "old".into();
@@ -62,7 +65,7 @@ fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
     assert!(!app.horizontal_layout);
     assert!(app.pending_view_restore.is_none() && app.pending_layout.is_none());
     assert!(app.commands.is_empty() && app.events.is_empty());
-    assert!(app.drag.is_none() && !app.note_pin && app.move_ink_armed.is_none());
+    assert!(app.interaction.drag.is_none() && app.interaction.previous_tool().is_none());
     assert!(app.context_annotation.is_none() && app.page_edit.is_none());
     assert!(app.search_input.is_empty() && app.annotation_search.is_empty());
     assert!(app.runtime.last_visible.is_empty() && app.runtime.preview_until.is_none());
@@ -169,6 +172,13 @@ fn save_and_reopen_retains_preview_identity_rotation_and_undo() {
     session.handle(ViewerCommand::RotateClockwise, &mut Vec::new());
     session.handle(ViewerCommand::SetZoom(1.5), &mut Vec::new());
     set_image(&app);
+    app.switch_tool(Tool::Select);
+    app.enter_ink_mode();
+    app.interaction.drag = Some(Drag::Ink(InkStroke::start(
+        PageIndex::FIRST,
+        2.0,
+        Point::new(1.0, 1.0),
+    )));
     app.save_as_to(
         b.clone(),
         CopyOptions {
@@ -178,6 +188,10 @@ fn save_and_reopen_retains_preview_identity_rotation_and_undo() {
     )
     .unwrap();
     assert_ne!(token, app.document_load_token);
+    assert!(app.interaction.drag.is_none());
+    assert_eq!(app.interaction.tool(), Tool::Ink);
+    assert!(app.interaction.escape().is_some());
+    assert_eq!(app.interaction.tool(), Tool::Select);
     assert_eq!(app.settings.document(&settings_key(&a)).unwrap().zoom, 1.5);
     assert_eq!(app.document_path.as_ref(), Some(&b));
     assert_eq!(app.markdown.images.len(), 1);

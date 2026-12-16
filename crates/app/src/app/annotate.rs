@@ -2,14 +2,12 @@
 
 use super::*;
 
-use crate::ink::InkStroke;
-use crate::view::{body_size_of, pin_exits_on_mode_change, FLOAT_TITLE_HEIGHT};
+use crate::view::{body_size_of, FLOAT_TITLE_HEIGHT};
 use eframe::egui;
 use egui::Vec2 as EVec2;
 use pdfcore::annotation::{AnnotationId, AnnotationKind, INK_OPACITY};
 
 impl PdfReaderApp {
-    /// 按某个自定义 preview 的数据生成它的**正式浮窗**（正文尺寸取 `body_size`）。    /// 按某个自定义 preview 的数据生成它的**正式浮窗**（正文尺寸取 `body_size`）。
     /// 把当前选区变成指定文本标记，返回新增数量（D-118 S1）。
     ///
     /// 几何来自文本层的 `rects_for_range`（已按行合并），因此三种标记共用同一套算法；
@@ -62,58 +60,6 @@ impl PdfReaderApp {
         usize::from(self.add_highlight(page, quads, bounds))
     }
 
-    /// 进入/退出文本标记模式；进入时自动切到选字工具。
-    pub(super) fn toggle_markup_tool(&mut self, tool: MarkupTool) {
-        // 从便签切回标记也要算"从注释模式进入"，否则会把 A 改写成当前阅读模式。
-        let came_from_annotation = self.note_pin || self.tool == Tool::Ink;
-        self.note_pin = false;
-        if self.annotation_tool.is_some() {
-            if self.annotation_tool == Some(tool) {
-                self.exit_markup_tool();
-            } else {
-                self.annotation_tool = Some(tool);
-                self.message = format!("{}模式：拖选文字即可添加，Esc 退出", tool.label());
-            }
-            return;
-        }
-        // 从墨迹/便签切过来时**保留原来的 A**；只有从阅读模式进入才记录 A。
-        let remembered = self.tool_before_annotation;
-        let previous = self.tool;
-        self.switch_tool(Tool::Select);
-        self.tool_before_annotation = if came_from_annotation {
-            remembered
-        } else {
-            Some(previous)
-        };
-        self.annotation_tool = Some(tool);
-        self.message = format!("{}模式：拖选文字即可添加，Esc 退出", tool.label());
-    }
-
-    /// 退出标记模式，恢复进入前的工具。
-    pub(super) fn exit_markup_tool(&mut self) {
-        let previous = self.tool_before_annotation.take().unwrap_or(Tool::Select);
-        self.annotation_tool = None;
-        self.switch_tool(previous);
-    }
-
-    /// 切换工具（工具栏与回放共用）：**切走墨迹时丢弃正在画的一笔**。
-    pub(super) fn switch_tool(&mut self, tool: Tool) {
-        if self.tool == Tool::Ink && tool != Tool::Ink {
-            if self.ink.take().is_some() {
-                self.message = "已切换工具，未完成的一笔已丢弃".to_string();
-            }
-            self.drag = None;
-        }
-        self.tool = tool;
-        self.annotation_tool = None;
-        self.tool_before_annotation = None;
-        self.note_pin = false;
-        self.move_ink_armed = None;
-        if pin_exits_on_mode_change(tool == Tool::Select, false) {
-            self.custom_pin = None;
-        }
-    }
-
     /// 内容空间点 →（所在页，页面空间点）。
     ///
     /// 墨迹用它决定"这一笔画在哪一页"：可见页按顺序取第一个包含该点的。
@@ -122,7 +68,7 @@ impl PdfReaderApp {
         session: &DocumentSession,
         content: Point,
     ) -> Option<(PageIndex, Point)> {
-        for page in self.visible.clone() {
+        for &page in &self.visible {
             let Some(placement) = session.placement(page) else {
                 continue;
             };
@@ -131,78 +77,6 @@ impl PdfReaderApp {
             }
         }
         None
-    }
-
-    /// 墨迹工具的手势：按下起笔、拖动累积、**抬笔才入库**（D-118 S4b）。
-    ///
-    /// 拖拽中只更新 [`InkStroke`]（实时跟手），不进 `AnnotationStore`、不产生命令；
-    /// 因此 Esc / 切工具丢弃时"不会留下半条"。
-    pub(super) fn handle_ink_pointer(
-        &mut self,
-        ui: &egui::Ui,
-        canvas: egui::Rect,
-        response: &egui::Response,
-        session: &DocumentSession,
-        scroll: Vec2,
-    ) {
-        if self.capture.is_some() {
-            return;
-        }
-        if response.drag_started() {
-            // 起点必须用 `press_origin`：egui 的 `drag_started` 要等指针移过阈值才触发，
-            // 用当时的指针位置会让整笔平移几个像素。
-            let Some(origin) = ui.input(|input| input.pointer.press_origin()) else {
-                return;
-            };
-            let content = canvas_to_content(canvas, origin, scroll);
-            let Some((page, page_point)) = self.page_at_content(session, content) else {
-                self.message = "请在页面上开始画墨迹".to_string();
-                return;
-            };
-            let mut stroke = InkStroke::start(page, self.ink_width, page_point);
-            // 触发 `drag_started` 需要先移过阈值，所以"按下点"与"当前位置"之间已经有一段了；
-            // 把当前位置也采进来，否则一笔的开头会凭空少一段（快速起笔时尤其明显）。
-            if let Some(position) = response.interact_pointer_pos() {
-                let current = canvas_to_content(canvas, position, scroll);
-                if let Some(placement) = session.placement(page) {
-                    stroke.push(placement.content_to_page(current));
-                }
-            }
-            self.ink = Some(stroke);
-            self.drag = Some(DragMode::Ink);
-            self.message = "正在画墨迹（Esc 取消）".to_string();
-            return;
-        }
-        if response.dragged() {
-            let Some(position) = response.interact_pointer_pos() else {
-                return;
-            };
-            let Some(stroke) = self.ink.as_mut() else {
-                return;
-            };
-            let Some(placement) = session.placement(stroke.page()) else {
-                return;
-            };
-            let content = canvas_to_content(canvas, position, scroll);
-            if stroke.push(placement.content_to_page(content)) {
-                ui.ctx().request_repaint();
-            }
-            return;
-        }
-        if response.drag_stopped() {
-            self.drag = None;
-            let Some(stroke) = self.ink.take() else {
-                return;
-            };
-            match stroke.finish() {
-                Some((page, points, width)) => {
-                    self.annotate_ink(page, &points, width);
-                }
-                None => {
-                    self.message = "这一笔太短：至少需要两个点".to_string();
-                }
-            }
-        }
     }
 
     /// **压力测试专用**：在页内铺开 `count` 笔短墨迹（回放动作 `seed_ink`）。
@@ -527,11 +401,10 @@ impl PdfReaderApp {
                     .on_hover_text("选中后直接拖动这条墨迹；Esc 取消")
                     .clicked()
             {
-                self.move_ink_armed = Some(id);
+                self.arm_ink_move(id);
                 self.context_annotation = None;
                 self.context_menu_pos = None;
                 ui.close();
-                self.message = "已选中墨迹：拖动它即可移动（Esc 取消）".to_string();
             }
             if let Some(width) = current_width {
                 ui.menu_button("线宽", |ui| {
@@ -560,7 +433,7 @@ impl PdfReaderApp {
 
     /// 删除指针下的标注（`Delete` 键；Ctrl+Z 可撤销）。
     pub(super) fn delete_hovered_annotation(&mut self) -> bool {
-        let Some(id) = self.hovered_annotation else {
+        let Some(id) = self.hovered_annotation.take() else {
             return false;
         };
         self.delete_annotation(id)
@@ -572,6 +445,9 @@ impl PdfReaderApp {
         session: &DocumentSession,
         content: Point,
     ) -> Option<AnnotationId> {
+        if !self.show_annotations {
+            return None;
+        }
         let zoom = session.state().zoom.max(0.01);
         let tolerance = ANNOTATION_HIT_TOLERANCE_PX / zoom;
         for page in self.visible.clone() {

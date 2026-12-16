@@ -442,7 +442,7 @@ impl PdfReaderApp {
         canvas.contains(position)
             && !pointer_over_overlay(ctx, self.canvas_layer, position)
             && !using_pointer
-            && self.topmost_float_at(position).is_none()
+            && (self.interaction.pin().is_some() || self.topmost_float_at(position).is_none())
     }
 
     /// 连续拖拽同一引用点浮窗 resize 合并成一条历史（1 秒窗口）。

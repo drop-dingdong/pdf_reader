@@ -303,31 +303,6 @@ pub(super) const MAX_TEXTURE_UPLOADS_PER_FRAME: usize = 40;
 /// 在最后渲染一次；又不至于让单次缩放的清晰图来得太迟。
 pub(super) const ZOOM_PREVIEW_WINDOW: std::time::Duration = std::time::Duration::from_millis(160);
 
-/// 拖拽中：区分"平移画面"与"选择文字"。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DragMode {
-    /// 拖动画面（起点没有命中文字）。
-    Pan,
-    /// 拖选文字（起点命中了字符）。
-    Select,
-    /// 正在画墨迹（S4b）：采样点累积在 `ink` 里，抬笔才变成标注。
-    Ink,
-    /// 正在平移一条墨迹（Alt+拖拽）：拖动中直接改坐标，松手记一条历史。
-    MoveInk,
-}
-
-/// Alt+拖拽墨迹的瞬时状态：只记录起点和原始点集，拖动中直接改内存坐标。
-pub(super) struct InkMoveState {
-    /// 被移动的注释。
-    pub(super) id: AnnotationId,
-    /// 拖动前的快照（undo 用）。
-    pub(super) before: Annotation,
-    /// 按下时指针在页面空间的位置。
-    pub(super) start: Point,
-    /// 原始折线（每次拖动都从它出发，避免累积误差）。
-    pub(super) original: Vec<Point>,
-}
-
 /// 关闭/切换文件前挂起的动作。
 pub(super) enum PendingActionKind {
     Quit,

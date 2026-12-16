@@ -23,27 +23,31 @@ impl PdfReaderApp {
         session: &mut DocumentSession,
         scroll: Vec2,
     ) {
+        let Some(state) = self.interaction.capture_mut() else {
+            return;
+        };
+        let target = state.target;
         // ---- 框选 ----
         let response = ui.interact(canvas, Id::unique("capture-area"), Sense::drag());
         if let Some(position) = response.interact_pointer_pos() {
             if response.drag_started() {
-                self.capture.as_mut().unwrap().anchor = Some(position);
-                self.capture.as_mut().unwrap().rect = None;
+                state.anchor = Some(position);
+                state.rect = None;
             }
             if response.dragged() {
-                if let Some(anchor) = self.capture.as_ref().and_then(|state| state.anchor) {
+                if let Some(anchor) = state.anchor {
                     let rect = egui::Rect::from_two_pos(anchor, position).intersect(canvas);
-                    self.capture.as_mut().unwrap().rect = Some(rect);
+                    state.rect = Some(rect);
                 }
                 ui.ctx().request_repaint();
             }
         }
         if response.drag_stopped() {
-            self.capture.as_mut().unwrap().anchor = None;
+            state.anchor = None;
         }
 
         // ---- 蒙层（选区透明）+ 选区边框 ----
-        let selection = self.capture.as_ref().and_then(|state| state.rect);
+        let selection = state.rect;
         let veil_color = Color32::from_rgba_unmultiplied(225, 225, 225, 110);
         for band in veil_bands(canvas, selection) {
             ui.painter()
@@ -59,6 +63,9 @@ impl PdfReaderApp {
         }
 
         // ---- Enter / Esc ----
+        if self.dialog_owns_keyboard(ui.ctx()) || ui.memory(|m| m.focused().is_some()) {
+            return;
+        }
         let (enter, escape) = ui.ctx().input(|input| {
             (
                 input.key_pressed(egui::Key::Enter),
@@ -70,17 +77,19 @@ impl PdfReaderApp {
                 Some(selection) => {
                     // 屏幕矩形 → 内容空间矩形（供快照与页面空间换算使用）
                     let selection_rect = screen_rect_to_content(canvas.min, selection, scroll);
-                    match self.capture.as_ref().map(|state| state.target) {
+                    match target {
                         // 1a) 由被引用点标识进入：回写该点的矩形与截图，并用浮窗展示新图
-                        Some(CaptureTarget::DestMark(page, index)) => {
+                        CaptureTarget::DestMark(page, index) => {
                             self.commit_dest_mark(ui, session, page, index, selection_rect);
                         }
                         // 1c) 自定义图片预览：把截图存进该记录，并以固定浮窗显示
-                        Some(CaptureTarget::Custom(index)) => {
+                        CaptureTarget::Custom(index) => {
                             self.commit_custom_image(ui, session, index, selection_rect);
                         }
                         // 1b) 普通截图：只放进一个新浮窗
-                        _ => self.capture_into_float(ui, session, selection_rect),
+                        CaptureTarget::Plain => {
+                            self.capture_into_float(ui, session, selection_rect)
+                        }
                     }
                     let mut parts: Vec<String> = Vec::new();
                     for page in self.visible.clone() {
@@ -124,9 +133,9 @@ impl PdfReaderApp {
                     self.message = "截图模式：未框选区域".to_string();
                 }
             }
-            self.capture = None;
+            self.interaction.resume_reading();
         } else if escape {
-            self.capture = None;
+            self.interaction.resume_reading();
             self.message = "已退出截图模式".to_string();
         }
     }

@@ -53,8 +53,8 @@ impl PdfReaderApp {
         let over_float = pointer.is_some_and(|position| pointer_over_any(position, &float_rects));
         // 3. **画墨迹期间**不弹出（用户实测：笔画压住链接时不该出现目的地预览）。
         //    `ink` 要等指针移过拖动阈值才建，所以"按住但还没成笔"这一小段也算绘制中。
-        let drawing = self.tool == Tool::Ink
-            && (self.ink.is_some() || ui.input(|input| input.pointer.primary_down()));
+        let drawing = self.interaction.tool() == Tool::Ink
+            && (self.interaction.drawing() || ui.input(|input| input.pointer.primary_down()));
         if !hover_preview_allowed(scrolling, over_float, drawing) {
             self.hover_tip = None;
             return;

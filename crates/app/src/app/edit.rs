@@ -80,6 +80,13 @@ impl PdfReaderApp {
             }
             AppEdit::DeleteAnnotation { annotation } => {
                 self.annotations.remove(annotation.id);
+                if self.interaction.armed() == Some(annotation.id) {
+                    self.interaction.disarm();
+                }
+                if self.context_annotation == Some(annotation.id) {
+                    self.context_menu_pos = None;
+                    self.context_annotation = None;
+                }
                 // 关闭这条注释的正文浮窗（不会碰 CustomPreview）
                 self.floats
                     .retain(|window| window.owner != FloatOwner::Annotation(annotation.id));
@@ -255,6 +262,7 @@ impl PdfReaderApp {
 
     /// 撤销一步（反向应用栈顶命令）。
     pub(super) fn undo_edit(&mut self) {
+        self.interaction.cancel_drag_and_disarm();
         self.last_preview_resize = None;
         self.last_dest_resize = None;
         let Some(entry) = self.history.undo() else {
@@ -356,6 +364,7 @@ impl PdfReaderApp {
 
     /// 重做一步。
     pub(super) fn redo_edit(&mut self) {
+        self.interaction.cancel_drag_and_disarm();
         self.last_preview_resize = None;
         self.last_dest_resize = None;
         let Some(entry) = self.history.redo() else {

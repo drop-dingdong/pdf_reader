@@ -95,10 +95,7 @@ impl PdfReaderApp {
                 self.search_open = false;
                 self.annotation_search.clear();
                 self.collapsed_annotation_pages.clear();
-                self.tool = Tool::default();
-                self.annotation_tool = None;
-                self.tool_before_annotation = None;
-                self.note_pin = false;
+                self.interaction = InteractionState::default();
                 self.zoom_mode = ZoomMode::Custom;
                 notes.migrated
             }
@@ -108,6 +105,7 @@ impl PdfReaderApp {
                 if matches!(plan, SavePlan::Copy(_)) {
                     self.remember_document_view();
                 }
+                self.interaction.after_save();
                 self.keep_reading_position(&mut session);
                 let pending = matches!(plan, SavePlan::Copy(_))
                     && !plan.writes_target_data()
@@ -164,15 +162,7 @@ impl PdfReaderApp {
         self.textures.clear();
         self.band_since.clear();
         self.last_plan.clear();
-        self.drag = None;
-        self.ink = None;
-        self.ink_move = None;
-        self.move_ink_armed = None;
-        self.pending_annotate = None;
-        self.selection_started_on_text = false;
-        self.capture = None;
         self.note_dialog = None;
-        self.custom_pin = None;
         self.custom_dialog = None;
         self.custom_hover = None;
         self.last_preview_resize = None;

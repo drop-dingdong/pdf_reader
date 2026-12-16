@@ -64,7 +64,7 @@ impl PdfReaderApp {
                 ui.separator();
                 ui.separator();
                 ui.label(format!("纹理 {} 个", self.textures.len()));
-                if let Some(kind) = self.custom_pin {
+                if let Some(kind) = self.interaction.pin() {
                     ui.separator();
                     ui.colored_label(
                         Color32::from_rgb(230, 180, 60),
@@ -430,7 +430,7 @@ impl PdfReaderApp {
             // 基础工具：平移 / 选字；墨迹按钮和文本标记放在一起
             for tool in [Tool::Pan, Tool::Select] {
                 // 便签模式与阅读模式无关联：不高亮任何阅读模式。
-                let active = self.tool == tool && !self.note_pin;
+                let active = self.interaction.tool() == tool && !self.interaction.note();
                 let response = ui.selectable_label(active, tool.label()).on_hover_text(
                     if tool == Tool::Select {
                         "选字/复制；Ctrl/Alt+拖拽可移动墨迹（也可右键「移动」）"
@@ -453,7 +453,7 @@ impl PdfReaderApp {
                     .on_hover_text("框选区域 → Enter 保存为浮窗，Esc 取消")
                     .clicked()
                 {
-                    self.capture = Some(CaptureState {
+                    self.enter_capture(CaptureState {
                         rect: None,
                         anchor: None,
                         target: CaptureTarget::Plain,
@@ -472,9 +472,10 @@ impl PdfReaderApp {
             ui.separator();
             // 注释工具收进一个弹出菜单；样式是独立按钮（进入模式与改样式是两次操作）。
             // 不加外框，只用竖线分组。
-            let tool_label = match self.annotation_tool {
+            let tool_label = match self.interaction.markup() {
                 Some(tool) => format!("{} ▾", tool.label()),
-                None if self.tool == Tool::Ink => "墨迹 ▾".to_string(),
+                None if self.interaction.note() => "便签 ▾".to_string(),
+                None if self.interaction.tool() == Tool::Ink => "墨迹 ▾".to_string(),
                 None => "注释工具 ▾".to_string(),
             };
             ui.menu_button(tool_label, |ui| {
@@ -483,7 +484,7 @@ impl PdfReaderApp {
                     MarkupTool::Underline,
                     MarkupTool::StrikeOut,
                 ] {
-                    let active = self.annotation_tool == Some(tool);
+                    let active = self.interaction.markup() == Some(tool);
                     if ui
                         .selectable_label(active, tool.label())
                         .on_hover_text(format!(
@@ -496,8 +497,7 @@ impl PdfReaderApp {
                         ui.close();
                     }
                 }
-                let ink_active =
-                    self.tool == Tool::Ink && self.annotation_tool.is_none() && !self.note_pin;
+                let ink_active = self.interaction.tool() == Tool::Ink;
                 if ui
                     .selectable_label(ink_active, "墨迹")
                     .on_hover_text("墨迹模式：拖拽画一笔；Esc 退出")
@@ -507,7 +507,7 @@ impl PdfReaderApp {
                     ui.close();
                 }
                 if ui
-                    .selectable_label(self.note_pin, "便签")
+                    .selectable_label(self.interaction.note(), "便签")
                     .on_hover_text("点击页面位置，输入正文后添加；Esc 取消")
                     .clicked()
                 {

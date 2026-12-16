@@ -33,6 +33,7 @@ mod floats;
 mod frame;
 mod hover;
 mod icons;
+mod interaction;
 mod model;
 mod modes;
 mod paint;
@@ -47,6 +48,7 @@ mod textures;
 mod toolbar;
 
 use crate::view::{commands_for_destination, outline_node_count, Desired, KeyedStore, PlanStamp};
+use interaction::{Drag, InkMove, InteractionState};
 pub(super) use model::*;
 use paint::*;
 use save_plan::{Changes, CopyOptions, SavePlan, SavePoint};
@@ -67,31 +69,19 @@ pub struct PdfReaderApp {
     commands: Vec<ViewerCommand>,
     events: Vec<SessionEvent>,
     visible: Vec<PageIndex>,
-    drag: Option<DragMode>,
-    /// 拖拽语义（工具栏可切换）。
-    tool: Tool,
+    interaction: InteractionState,
     /// 是否画出链接热区框（工具栏 checkbox，默认关闭）。
     show_links: bool,
     /// 是否绘制标注（D-118；默认开启）。
     show_annotations: bool,
     /// 页面标注（会话内；S2 才落盘）。
     annotations: AnnotationStore,
-    /// 正在画的一笔墨迹（S4b）；**抬笔之前它不是标注**，取消只要丢掉它。
-    ink: Option<InkStroke>,
-    /// "下一步把当前选区变成标注"（快捷键一次性动作）。
-    pending_annotate: Option<MarkupTool>,
-    /// 当前持有哪种标记工具：点按钮进入，拖选文字后自动施加，Esc/再点退出。
-    annotation_tool: Option<MarkupTool>,
-    /// 本次拖选是否从文字上开始（避免在空白处拖拽时误用旧选区）。
-    selection_started_on_text: bool,
     /// 新文本标记的颜色（样式栏）。
     markup_color: [u8; 3],
     /// 新高亮的透明度（下划线/删除线固定不透明）。
     markup_opacity: f32,
     /// 新墨迹的颜色。
     ink_color: [u8; 3],
-    /// 进入标记模式前的工具，退出时恢复。
-    tool_before_annotation: Option<Tool>,
     /// 原地写入重开后要恢复的视图（页、缩放、滚动、剩余帧数）。
     ///
     /// 延迟两帧：**先让新会话收到真实的视口尺寸**，否则 `SetScroll` 会被按旧/默认视口夹紧，
@@ -117,8 +107,6 @@ pub struct PdfReaderApp {
     show_dest_points: bool,
     /// 每个目标页上被引用的点（按 0.5pt 去重）及其矩形/截图，下标 = 页号；打开文档时算一次。
     dest_marks: Vec<Vec<DestMark>>,
-    /// 截图模式状态（`Some` = 处于该模式）。
-    capture: Option<CaptureState>,
     /// 悬停预览浮窗（鼠标在页内链接上时出现）。
     hover_tip: Option<HoverTip>,
     /// 上一帧鼠标所在链接框的尺寸（仅用于计算临时浮窗位置）
@@ -131,16 +119,8 @@ pub struct PdfReaderApp {
     document_path: Option<std::path::PathBuf>,
     /// 打开时记录的文件身份；写回前若变化则拒绝覆盖。
     pdf_file_stamp: Option<PdfFileStamp>,
-    /// 便签模式：下一次点击页面时在该位置新建便签。
-    note_pin: bool,
     /// 新建便签的输入对话框。
     note_dialog: Option<NoteDraft>,
-    /// 正在 Alt/Ctrl+拖拽平移的墨迹。
-    ink_move: Option<InkMoveState>,
-    /// 右键「移动」选中的墨迹：下一次拖动它时不需要按修饰键。
-    move_ink_armed: Option<AnnotationId>,
-    /// 自定义 preview 的 Pin 状态（`Some` = 正在选点；此时不显示浮窗、不响应链接点击）。
-    custom_pin: Option<CustomKind>,
     /// 自定义 preview 的输入对话框。
     custom_dialog: Option<CustomDialog>,
     /// 已保存的自定义 preview。
@@ -386,15 +366,10 @@ impl PdfReaderApp {
             commands: Vec::new(),
             events: Vec::new(),
             visible: Vec::new(),
-            drag: None,
-            tool: Tool::default(),
+            interaction: InteractionState::default(),
             show_links: ui_settings.show_links,
             show_annotations: ui_settings.show_annotations,
             annotations: AnnotationStore::new(),
-            ink: None,
-            pending_annotate: None,
-            annotation_tool: None,
-            selection_started_on_text: false,
             markup_color: style.markup_color,
             markup_opacity: style.highlight_opacity,
             ink_color: style.ink_color,
@@ -405,7 +380,6 @@ impl PdfReaderApp {
             pending_window_size: None,
             pending_open: None,
             open_path_input: String::new(),
-            tool_before_annotation: None,
             pending_view_restore: None,
             backup_before_inplace: save_settings.backup_in_place,
             save_point: SavePoint::default(),
@@ -417,18 +391,13 @@ impl PdfReaderApp {
             next_float_id: 1,
             show_dest_points: ui_settings.show_dest_points,
             dest_marks: Vec::new(),
-            capture: None,
             hover_tip: None,
             hover_link_size: EVec2::new(160.0, 20.0),
             scroll_quiet_until: None,
             highlight_float: None,
             document_path: None,
             pdf_file_stamp: None,
-            note_pin: false,
             note_dialog: None,
-            ink_move: None,
-            move_ink_armed: None,
-            custom_pin: None,
             custom_dialog: None,
             custom_previews: Vec::new(),
             next_preview_id: Vec::new(),
