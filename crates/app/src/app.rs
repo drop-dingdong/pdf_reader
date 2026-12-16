@@ -39,6 +39,8 @@ mod paint;
 /// 无窗口回放器（脚本驱动真实 `App::ui`，用于回归断言与性能基线，见 D-103）。
 pub mod replay;
 mod save;
+mod save_plan;
+mod save_snapshot;
 mod sidebar;
 mod state;
 mod textures;
@@ -47,6 +49,7 @@ mod toolbar;
 use crate::view::{commands_for_destination, outline_node_count, Desired, KeyedStore, PlanStamp};
 pub(super) use model::*;
 use paint::*;
+use save_plan::{Changes, CopyOptions, SavePlan, SavePoint};
 use state::{AnnotationPdfState, MarkdownState, RuntimeState, SaveFlowState};
 
 /// 应用状态。
@@ -58,8 +61,6 @@ pub struct PdfReaderApp {
     band_since: std::collections::HashMap<PageIndex, (u32, std::time::Instant)>,
     /// 每页上一帧的画法（结构化）。既用于 `[画法]` 的边沿触发输出，也供回放器读取。
     last_plan: std::collections::HashMap<PageIndex, PlanStamp>,
-    /// 本次打开是否发生过**存档版本迁移**（旧版本 → 当前版本）：是则置脏，提示保存。
-    sidecar_migrated: bool,
     /// 打开或保存时的 JSON 原文。不存在、可读、禁止覆盖三种状态必须分开。
     sidecar_base: std::result::Result<Option<String>, String>,
     /// 每帧临时持有的命令与事件缓冲（避免反复分配）。
@@ -96,14 +97,10 @@ pub struct PdfReaderApp {
     /// 延迟两帧：**先让新会话收到真实的视口尺寸**，否则 `SetScroll` 会被按旧/默认视口夹紧，
     /// 表现为"缩放对了、滚动偏了一点"（用户实测）。
     pending_view_restore: Option<(PageIndex, f32, Option<Vec2>, u8)>,
-    /// 注释是否有未写入 PDF 的新增/正文/删除。
-    pdf_dirty: bool,
-    /// 上次成功写 PDF / 打开时的历史修订号（与当前修订号比较得出脏位）。
-    saved_pdf_revision: u64,
+    /// PDF 与自定义数据的保存点。
+    save_point: SavePoint,
     /// 原地保存前是否留一份 `.bak` 副本（设置项，默认关闭）。
     backup_before_inplace: bool,
-    /// 上次成功保存自定义数据 / 打开时自定义数据的指纹。
-    data_clean_hash: Option<u64>,
     /// 编辑历史（注释 + 重选截图/引用点，单栈时间序）。
     history: crate::history::History<AppEdit>,
     /// 是否显示"编辑历史"可视列表（首次撤销时自动打开）。
@@ -154,8 +151,6 @@ pub struct PdfReaderApp {
     last_preview_resize: Option<(PreviewKey, std::time::Instant)>,
     /// 连续的引用点浮窗 resize 合并窗口。
     last_dest_resize: Option<((PageIndex, usize), std::time::Instant)>,
-    /// 自定义数据是否有未保存的修改（影响保存按钮文案）。
-    data_dirty: bool,
     /// 页码原位编辑草稿（`Some` = 正在编辑）。
     page_edit: Option<String>,
     /// 缩放比原位编辑草稿。
@@ -387,7 +382,6 @@ impl PdfReaderApp {
             },
             band_since: std::collections::HashMap::new(),
             last_plan: std::collections::HashMap::new(),
-            sidecar_migrated: false,
             sidecar_base: Ok(None),
             commands: Vec::new(),
             events: Vec::new(),
@@ -413,10 +407,8 @@ impl PdfReaderApp {
             open_path_input: String::new(),
             tool_before_annotation: None,
             pending_view_restore: None,
-            pdf_dirty: false,
-            saved_pdf_revision: 0,
             backup_before_inplace: save_settings.backup_in_place,
-            data_clean_hash: None,
+            save_point: SavePoint::default(),
             history: crate::history::History::new(),
             show_history: false,
             hovered_annotation: None,
@@ -442,7 +434,6 @@ impl PdfReaderApp {
             next_preview_id: Vec::new(),
             last_preview_resize: None,
             last_dest_resize: None,
-            data_dirty: false,
             page_edit: None,
             zoom_edit: None,
             zoom_mode: ZoomMode::Custom,
@@ -506,8 +497,7 @@ impl PdfReaderApp {
         if let Some(warning) = settings_warning {
             app.message = warning;
         }
-        app.saved_pdf_revision = app.history.current_pdf_revision();
-        app.data_clean_hash = Some(app.data_fingerprint());
+        app.reset_save_point(false);
         if let Some(path) = initial {
             app.open(&path, None);
         }

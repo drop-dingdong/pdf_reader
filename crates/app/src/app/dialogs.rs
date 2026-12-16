@@ -8,6 +8,14 @@ use eframe::egui;
 use egui::{Color32, Id, Key, RichText};
 use std::path::PathBuf;
 
+fn copy_target(draft: &str) -> PathBuf {
+    let mut target = PathBuf::from(draft.trim());
+    if target.extension().is_none() {
+        target.set_extension("pdf");
+    }
+    target
+}
+
 impl PdfReaderApp {
     /// 原地写入的确认框（S5c）。确认后覆盖原文件；取消则什么都不做。
     pub(super) fn draw_in_place_dialog(&mut self, ctx: &egui::Context) {
@@ -19,25 +27,12 @@ impl PdfReaderApp {
             return;
         };
         let sidecar = persist::sidecar_path(&path);
-        let pdf = self.pdf_dirty || self.annotation_pdf.repair_needed;
-        let data = self.data_dirty;
+        let Changes { pdf, data } = self.changes();
         if !pdf && !data {
             self.save_flow.pending_in_place = false;
             self.message = "无改动".to_string();
             return;
         }
-        let (ref_updates, ref_deletes) = self.pdf_ref_changes();
-        let (inline_updates, inline_deletes) = self.inline_changes();
-        let new_count = self
-            .annotations
-            .iter()
-            .filter(|annotation| {
-                !self.annotation_pdf.external_ids.contains(&annotation.id)
-                    && annotation.pdf_ref.is_none()
-            })
-            .count();
-        let updated = ref_updates.len() + inline_updates.len();
-        let deleted = ref_deletes.len() + inline_deletes.len();
         let conflict = pdf && self.pdf_conflict();
         let error = self.save_flow.in_place_error.clone();
         let mut decision: Option<u8> = None;
@@ -51,9 +46,7 @@ impl PdfReaderApp {
             ui.heading(heading);
             if pdf {
                 ui.label(format!("将注释写入 PDF：{}", path.display()));
-                ui.label(format!(
-                    "注释：新增 {new_count}、更新 {updated}、删除 {deleted} 条"
-                ));
+                ui.label(self.annotation_change_summary());
                 if self.backup_before_inplace {
                     ui.label("写入前会在同目录保留一份 .bak 备份。");
                 } else {
@@ -95,7 +88,7 @@ impl PdfReaderApp {
                 self.save_flow.in_place_error = None;
                 self.open_save_as_dialog();
             }
-            Some(2) => match self.save_in_place_now(false) {
+            Some(2) => match self.save_in_place_now() {
                 Ok(()) => {
                     self.save_flow.pending_in_place = false;
                     self.save_flow.in_place_error = None;
@@ -120,30 +113,17 @@ impl PdfReaderApp {
             PendingActionKind::Quit => "关闭窗口".to_string(),
             PendingActionKind::Open(path) => format!("打开 {}", path.display()),
         };
-        let (ref_updates, ref_deletes) = self.pdf_ref_changes();
-        let (inline_updates, inline_deletes) = self.inline_changes();
-        let updated = ref_updates.len() + inline_updates.len();
-        let deleted = ref_deletes.len() + inline_deletes.len();
-        let new_count = self
-            .annotations
-            .iter()
-            .filter(|annotation| {
-                !self.annotation_pdf.external_ids.contains(&annotation.id)
-                    && annotation.pdf_ref.is_none()
-            })
-            .count();
-        let conflict = self.pdf_dirty && self.pdf_conflict();
+        let Changes { pdf, data } = self.changes();
+        let conflict = pdf && self.pdf_conflict();
         let mut decision: Option<u8> = None;
         egui::Modal::new(Id::unique("pending-action")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.heading("有未保存的改动");
             ui.label(format!("即将{action}，但当前还有改动没有保存。"));
-            if self.pdf_dirty {
-                ui.label(format!(
-                    "注释：新增 {new_count}、更新 {updated}、删除 {deleted} 条"
-                ));
+            if pdf {
+                ui.label(self.annotation_change_summary());
             }
-            if self.data_dirty {
+            if data {
                 ui.label("自定义数据（preview / 引用点）：有未保存改动");
             }
             if conflict {
@@ -176,8 +156,8 @@ impl PdfReaderApp {
             });
         });
         match decision {
-            Some(0) => match self.save_in_place_now(false) {
-                Ok(()) => self.continue_pending_action(ctx),
+            Some(0) => match self.save_in_place_now() {
+                Ok(()) => self.resume_after_save(ctx),
                 Err(error) => self.save_flow.pending_action_error = Some(error),
             },
             Some(1) => {
@@ -247,7 +227,7 @@ impl PdfReaderApp {
             if !draft.trim().is_empty() && target.exists() {
                 ui.colored_label(red, format!("目标已存在：{}（不覆盖）", target.display()));
             }
-            if let Some(hint) = crate::view::compact_unsaved_hint(self.pdf_dirty) {
+            if let Some(hint) = crate::view::compact_unsaved_hint(self.changes().pdf) {
                 ui.colored_label(red, hint);
             }
             if let Some(error) = &self.save_flow.compact_error {
@@ -311,6 +291,84 @@ impl PdfReaderApp {
         crate::compact::run_child(&source, &target)
     }
 
+    fn draw_copy_options(&mut self, ui: &mut egui::Ui, target_preview: &std::path::Path) {
+        let target_exists = target_preview.exists();
+        let target_sidecar = persist::sidecar_path(target_preview);
+        let notes_exist = target_sidecar.exists();
+        if target_exists || notes_exist {
+            ui.checkbox(
+                &mut self.save_flow.copy_options.overwrite,
+                "目标已存在：覆盖它（同时按下面的勾选覆盖数据文件）",
+            );
+        }
+        let source_sidecar = self
+            .document_path
+            .as_ref()
+            .map(|path| persist::sidecar_path(path))
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "（原 PDF 数据文件）".to_string());
+        ui.add_space(4.0);
+        ui.checkbox(
+            &mut self.save_flow.copy_options.write_original,
+            "写入原 PDF 的数据文件（归档/同步原路径）",
+        );
+        ui.label(
+            RichText::new(source_sidecar)
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
+        ui.checkbox(
+            &mut self.save_flow.copy_options.write_target,
+            "写入新 PDF 的数据文件（切换后新文档使用）",
+        );
+        ui.label(
+            RichText::new(target_sidecar.display().to_string())
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
+        let warnings = self
+            .save_flow
+            .copy_options
+            .warnings(self.changes().data, self.has_custom_data());
+        if warnings.new_missing_data {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "新文件不会写入自定义数据。切换后，预览和引用点仍保留在内存中并标记为未保存。",
+            );
+        }
+        if warnings.unsaved_new {
+            ui.colored_label(
+                Color32::from_rgb(200, 60, 60),
+                "未保存的改动将写入原数据文件，但不会写入新文件。",
+            );
+        }
+        if warnings.no_data_file {
+            ui.colored_label(
+                Color32::from_rgb(200, 60, 60),
+                "当前自定义数据不会写入任何数据文件（原文件和新文件都不写）。",
+            );
+        }
+        if warnings.original_stale {
+            ui.label(
+                RichText::new("原 PDF 的数据文件不会更新。")
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+        }
+        if target_exists {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("目标 PDF 已存在：{}", target_preview.display()),
+            );
+        }
+        if notes_exist {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("目标数据文件已存在：{}", target_sidecar.display()),
+            );
+        }
+    }
+
     /// 「另存为」路径输入与确认框。
     pub(super) fn draw_save_as_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut draft) = self.save_flow.save_as.clone() else {
@@ -320,7 +378,7 @@ impl PdfReaderApp {
         egui::Modal::new(Id::unique("save-as")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.heading("另存为");
-            ui.label("把当前 PDF 与注释写到新文件；成功后切换到新文件，原文件保持不变。");
+            ui.label("另存到新路径后切换到副本。选择原路径会按原地保存规则写回。");
             ui.add_space(6.0);
             let response = ui.add(
                 egui::TextEdit::singleline(&mut draft)
@@ -328,98 +386,30 @@ impl PdfReaderApp {
                     .hint_text("目标 .pdf 路径"),
             );
             if response.changed() {
-                self.save_flow.save_as_overwrite = false;
+                self.save_flow.copy_options.overwrite = false;
                 self.save_flow.save_as_error = None;
             }
-            let mut target_preview = PathBuf::from(draft.trim());
-            if target_preview.extension().is_none() {
-                target_preview.set_extension("pdf");
-            }
-            let target_exists = target_preview.exists();
-            if target_exists || persist::sidecar_path(&target_preview).exists() {
-                ui.checkbox(
-                    &mut self.save_flow.save_as_overwrite,
-                    "目标已存在：覆盖它（同时按下面的勾选覆盖数据文件）",
-                );
-            }
-            let has_custom_data =
-                self.data_dirty || !self.custom_previews.is_empty() || self.sidecar_migrated || matches!(self.sidecar_base,Ok(Some(_)));
-            let source_sidecar = self
-                .document_path
-                .as_ref()
-                .map(|path| persist::sidecar_path(path))
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "（原 PDF 数据文件）".to_string());
-            let target_sidecar = persist::sidecar_path(&target_preview).display().to_string();
-            ui.add_space(4.0);
-            ui.checkbox(
-                &mut self.save_flow.save_as_write_original,
-                "写入原 PDF 的数据文件（归档/同步原路径）",
-            );
-            ui.label(
-                RichText::new(source_sidecar)
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-            );
-            ui.checkbox(
-                &mut self.save_flow.save_as_write_target,
-                "写入新 PDF 的数据文件（切换后新文档使用）",
-            );
-            ui.label(
-                RichText::new(&target_sidecar)
-                    .small()
-                    .color(ui.visuals().weak_text_color()),
-            );
-            let warnings = save_as_warnings(
-                self.save_flow.save_as_write_original,
-                self.save_flow.save_as_write_target,
-                self.data_dirty,
-                has_custom_data,
-            );
-            if warnings.new_missing_data {
-                ui.colored_label(
-                    Color32::from_rgb(200, 60, 60),
-                    "新文件不会写入自定义数据（preview / 被引用点尺寸等）；切换后这些数据仍保留在内存中，并标记为未保存；链接会从 PDF 重新解析。",
-                );
-            }
-            if warnings.unsaved_new {
-                ui.colored_label(
-                    Color32::from_rgb(200, 60, 60),
-                    "未保存的改动将写入原数据文件，但不会写入新文件。",
-                );
-            }
-            if warnings.no_data_file {
-                ui.colored_label(
-                    Color32::from_rgb(200, 60, 60),
-                    "当前自定义数据不会写入任何数据文件（原文件和新文件都不写）。",
-                );
-            }
-            if warnings.original_stale {
-                ui.label(
-                    RichText::new("原 PDF 的数据文件不会更新。")
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
-                );
-            }
-            if let Some(source) = &self.document_path {
-                if target_preview == *source {
-                    ui.colored_label(Color32::from_rgb(200, 60, 60), "目标路径与原文件相同。");
+            let target_preview = copy_target(&draft);
+            let same_path = self.document_path.as_ref() == Some(&target_preview);
+            if same_path {
+                let changes = self.changes();
+                let confirmation = if changes.pdf && self.pdf_conflict() {
+                    "确认覆盖原 PDF 的外部修改"
+                } else {
+                    "确认保存到原路径"
+                };
+                ui.checkbox(&mut self.save_flow.copy_options.overwrite, confirmation);
+                if changes.pdf {
+                    ui.label(self.annotation_change_summary());
                 }
-            }
-            if target_preview.exists() {
-                ui.colored_label(
-                    Color32::from_rgb(200, 60, 60),
-                    format!("目标 PDF 已存在：{}", target_preview.display()),
-                );
-            }
-            if persist::sidecar_path(&target_preview).exists() {
-                ui.colored_label(
-                    Color32::from_rgb(200, 60, 60),
-                    format!(
-                        "目标数据文件已存在：{}",
+                if changes.data {
+                    ui.label(format!(
+                        "将保存自定义数据到 {}",
                         persist::sidecar_path(&target_preview).display()
-                    ),
-                );
+                    ));
+                }
+            } else {
+                self.draw_copy_options(ui, &target_preview);
             }
             if let Some(error) = &self.save_flow.save_as_error {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), error);
@@ -429,7 +419,14 @@ impl PdfReaderApp {
                 if ui.button("取消").clicked() {
                     decision = Some(false);
                 }
-                if ui.button("保存副本并切换").clicked() {
+                if ui
+                    .button(if same_path {
+                        "原地保存"
+                    } else {
+                        "保存副本并切换"
+                    })
+                    .clicked()
+                {
                     decision = Some(true);
                 }
             });
@@ -440,26 +437,12 @@ impl PdfReaderApp {
                     self.save_flow.save_as_error = Some("目标路径不能为空".to_string());
                     return;
                 }
-                let mut target = PathBuf::from(draft.trim());
-                if target.extension().is_none() {
-                    target.set_extension("pdf");
-                }
-                match self.save_as_to(
-                    target,
-                    self.save_flow.save_as_write_original,
-                    self.save_flow.save_as_write_target,
-                    self.save_flow.save_as_overwrite,
-                ) {
+                let target = copy_target(&draft);
+                match self.save_as_to(target, self.save_flow.copy_options) {
                     Ok(()) => {
                         self.save_flow.save_as = None;
                         self.save_flow.save_as_error = None;
-                        if self.is_dirty() {
-                            // 用户没有选择写入新数据文件时，不能随即关闭并丢弃内存里的笔记。
-                            self.save_flow.pending_action_error =
-                                Some("新文档仍有未保存数据，请保存或明确选择不保存".into());
-                        } else {
-                            self.continue_pending_action(ctx);
-                        }
+                        self.resume_after_save(ctx);
                     }
                     Err(error) => self.save_flow.save_as_error = Some(error),
                 }

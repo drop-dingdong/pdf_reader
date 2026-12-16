@@ -22,7 +22,9 @@
 | [`app/hover.rs`](../crates/app/src/app/hover.rs) (~0.4k) | 悬停预览（含 hover MD） | 人工 |
 | [`app/body_editor.rs`](../crates/app/src/app/body_editor.rs) (~0.5k) | 正文编辑器与未保存确认 | 无窗口测试 + 人工 |
 | [`app/dialogs.rs`](../crates/app/src/app/dialogs.rs) (~0.8k) | 保存确认/未保存提示/整理/密码/数学帮助 | 人工 |
-| [`app/save.rs`](../crates/app/src/app/save.rs) (~0.7k) | 脏位/写回/另存为/自定义数据/替换文件 | 集成测试 + 人工 |
+| [`app/save_plan.rs`](../crates/app/src/app/save_plan.rs) | 保存点、写入选择与副本提示 | 独立单测 |
+| [`app/save_snapshot.rs`](../crates/app/src/app/save_snapshot.rs) | 注释差异、预览与引用点快照、数据指纹 | 保存与撤销测试 |
+| [`app/save.rs`](../crates/app/src/app/save.rs) | 保存、另存为、关闭与切换。文件提交和回滚见 [`transaction.rs`](../crates/app/src/app/save/transaction.rs) | 集成测试 + 人工 |
 | [`app/document.rs`](../crates/app/src/app/document.rs) (~0.5k) | 打开/读回合并/对象号对账 | 集成测试 |
 | [`app/annotate.rs`](../crates/app/src/app/annotate.rs) (~0.7k) | 标注编辑/右键菜单/历史窗口 | 回放 + 人工 |
 | [`app/modes.rs`](../crates/app/src/app/modes.rs) (~0.2k) | pin/墨迹平移/便签状态机 | 回放 + 人工 |
@@ -194,7 +196,9 @@
 * **带注释的副本**：用「文件 → 另存为…」；另存为允许覆盖已存在的目标（对话框里勾选）。
 * **未保存提示**：关闭窗口 / 最近打开 / 拖放切换文件时，脏状态先弹提示：
  「保存并继续 / 另存为… / 不保存 / 取消」；原 PDF 被外部修改时「覆盖保存…」替换「保存并继续」。
- 只写自定义数据（PDF 不脏）的保存不检查 PDF 冲突。
+ 重复注释编号需要修复时，关闭和切换前也会提示 PDF 写回及外部冲突。只写自定义数据时不检查 PDF 冲突。
+ 另存为选择原路径时，显示原地保存确认及待写入内容。副本的两项 JSON 选项仅在选择新路径时显示。
+ 同路径确认覆盖仅允许处理 PDF 冲突，损坏或有外部改动的 JSON 仍受保护。
  写回细节与排查见 [writeback.md](writeback.md)。
 * **导出注释摘要**：`文件 → 导出注释摘要…` → 同目录 `<stem>.annotations.md`（不覆盖，递增）。
  内容：# 文件名 / 共 N 条（含外部 M 条）/ 按页分组；每条标题 `序号. 类型 · 作者`，
@@ -210,7 +214,7 @@
  **子进程**跑 `--compact`（与导出/写回同一条隔离策略：主进程有渲染线程，校验会碰裸 FFI）→
  状态栏报告 `已整理：<原> → <新>（-33%，丢弃 N 个旧对象）`。
  只写新文件、**不切换当前文档**、不动 `.json`。
- `pdf_dirty`（注释还没写进 PDF）时对话框显示红字"当前注释改动尚未写入 PDF，不会被整理进副本"，
+ `changes().pdf`（有待写入的注释改动或编号修复）时对话框显示红字"当前注释改动尚未写入 PDF，不会被整理进副本"，
  但**不阻止**整理；目标已存在、加密、带签名、已经很紧凑都会拒绝并给出原因。
  算法与边界见 [architecture.md](architecture.md) §4.6 与 `backend-pdfium/src/pdf_compact.rs`。
 

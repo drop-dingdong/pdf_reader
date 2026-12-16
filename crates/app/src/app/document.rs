@@ -395,8 +395,6 @@ impl PdfReaderApp {
             self.annotation_pdf.annotations_disabled = false;
             self.annotation_pdf.index_unavailable = false;
             self.annotation_pdf.page_index.clear();
-            // 换文档：旧文档的数据脏位不能带过来；迁移/升级会在加载时重新置脏。
-            self.data_dirty = false;
         }
         self.annotation_pdf.version = version;
         self.annotation_pdf.annotations_disabled =
@@ -423,20 +421,18 @@ impl PdfReaderApp {
         if !preserve_history {
             self.markdown.images.clear();
         }
-        self.data_dirty = false;
-        self.sidecar_migrated = false;
+        let mut sidecar_migrated = false;
         self.sidecar_base = base;
         self.document_path = Some(path.to_path_buf());
         self.pdf_file_stamp = pdf_file_stamp(path).ok();
         self.annotations.clear();
-        self.pdf_dirty = false;
         // 同目录若有存档（<pdf>.json），载入并**替换**链接与被引用点/自定义数据。
         // 旧版本就地升级并置脏（下次保存写回当前版本）；**更新版本一律拒绝**（D-107）。
         let saved = saved.map(|loaded| {
             for note in &loaded.migration.notes {
                 eprintln!("[存档] {note}");
             }
-            self.sidecar_migrated = loaded.migration.changed;
+            sidecar_migrated = loaded.migration.changed;
             loaded.data
         });
         self.navigation = session.navigation().ok();
@@ -588,7 +584,7 @@ impl PdfReaderApp {
             if generated_preview_ids > 0 {
                 // 文字 preview 复用了 v4 的 image_id 字段作为链接记录 id；
                 // 生成后必须让文件变脏，保存才会把 id 写回。
-                self.sidecar_migrated = true;
+                sidecar_migrated = true;
                 eprintln!(
                     "[存档] 为 {generated_preview_ids} 条 preview 生成了稳定记录 id（保存后写回）"
                 );
@@ -633,9 +629,8 @@ impl PdfReaderApp {
         self.error = None;
         if let Err(error) = &self.sidecar_base {
             self.message = format!("已打开：{title}（{error}，已保护原数据文件，请另存为）");
-        } else if self.sidecar_migrated {
+        } else if sidecar_migrated {
             // 旧版本存档被升级过：置脏，让"保存自定义数据"写回当前版本
-            self.data_dirty = true;
             self.message = format!(
                 "已打开：{title}（存档已升级到 v{}，请保存）",
                 persist::CURRENT_VERSION
@@ -681,8 +676,10 @@ impl PdfReaderApp {
             self.message
                 .push_str("（注释对象索引不完整：已按只读载入）");
         }
-        self.settle_dirty_after_open();
-        self.sidecar_migrated = false;
+        // 写回重开时还要恢复原会话的预览和引用点，交给提交成功后的收尾统一建立保存点。
+        if !preserve_history {
+            self.reset_save_point(sidecar_migrated);
+        }
         self.password_for = None;
         self.password_input.clear();
         self.hits.clear();

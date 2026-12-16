@@ -651,6 +651,7 @@ mod annotation_body_tests {
 
     #[test]
     fn zero_page_pdf_is_rejected_before_layout() {
+        let _guard = crate::pdfium_test_lock();
         if backend_pdfium::pdfium().is_err() {
             return;
         }
@@ -919,23 +920,18 @@ mod annotation_body_tests {
     fn opening_a_clean_sidecar_stays_clean() {
         let mut app = app();
         app.document_path = Some(PathBuf::from("/tmp/with-sidecar.pdf"));
-        app.data_dirty = false;
-        app.data_clean_hash = None; // 打开时还没建立基线
-        app.settle_dirty_after_open();
-        assert!(!app.data_dirty, "带 .json 的干净文件打开后不应变脏");
+        app.reset_save_point(false);
+        assert!(!app.changes().data, "带 .json 的干净文件打开后不应变脏");
 
-        // 迁移/升级场景：显式置脏后必须保留脏位。
-        app.data_dirty = true;
-        app.data_clean_hash = None;
-        app.settle_dirty_after_open();
-        assert!(app.data_dirty, "迁移中的数据仍应标记为脏");
+        app.reset_save_point(true);
+        assert!(app.changes().data, "迁移中的数据仍应标记为脏");
     }
 
     #[test]
     fn preview_edits_do_not_dirty_the_pdf() {
         let mut app = app();
         app.document_path = Some(PathBuf::from("/tmp/preview-only.pdf"));
-        app.mark_pdf_saved();
+        app.reset_save_point(false);
         app.apply_edit(
             AppEdit::MovePreview {
                 key: PreviewKey {
@@ -947,7 +943,7 @@ mod annotation_body_tests {
             },
             true,
         );
-        assert!(!app.pdf_dirty, "preview 编辑只写 .json，不应弄脏 PDF");
+        assert!(!app.changes().pdf, "preview 编辑只写 .json，不应弄脏 PDF");
         let annotation = Annotation::new(
             PageIndex::FIRST,
             AnnotationKind::Ink {
@@ -957,7 +953,7 @@ mod annotation_body_tests {
         )
         .unwrap();
         app.apply_edit(AppEdit::AddAnnotation { annotation }, true);
-        assert!(app.pdf_dirty, "注释编辑应弄脏 PDF");
+        assert!(app.changes().pdf, "注释编辑应弄脏 PDF");
     }
 
     #[test]
@@ -970,12 +966,12 @@ mod annotation_body_tests {
                 width: 2.0,
             },
         ));
-        app.mark_pdf_saved();
-        assert!(!app.pdf_dirty, "保存点之后不应脏");
+        app.reset_save_point(false);
+        assert!(!app.changes().pdf, "保存点之后不应脏");
         app.undo_edit();
-        assert!(app.pdf_dirty, "撤销离开保存点应变脏");
+        assert!(app.changes().pdf, "撤销离开保存点应变脏");
         app.redo_edit();
-        assert!(!app.pdf_dirty, "重做回到保存点应变干净");
+        assert!(!app.changes().pdf, "重做回到保存点应变干净");
     }
 
     #[test]
@@ -1258,51 +1254,6 @@ mod annotation_body_tests {
     }
 
     #[test]
-    fn save_as_warning_truth_table() {
-        let table = |original, target, dirty| save_as_warnings(original, target, dirty, true);
-        assert_eq!(
-            table(false, false, false),
-            SaveAsWarnings {
-                new_missing_data: true,
-                ..Default::default()
-            }
-        );
-        assert_eq!(table(false, true, false), SaveAsWarnings::default());
-        assert_eq!(
-            table(true, false, false),
-            SaveAsWarnings {
-                new_missing_data: true,
-                ..Default::default()
-            }
-        );
-        assert_eq!(table(true, true, false), SaveAsWarnings::default());
-        assert_eq!(
-            table(false, false, true),
-            SaveAsWarnings {
-                new_missing_data: true,
-                no_data_file: true,
-                ..Default::default()
-            }
-        );
-        assert_eq!(
-            table(false, true, true),
-            SaveAsWarnings {
-                original_stale: true,
-                ..Default::default()
-            }
-        );
-        assert_eq!(
-            table(true, false, true),
-            SaveAsWarnings {
-                new_missing_data: true,
-                unsaved_new: true,
-                ..Default::default()
-            }
-        );
-        assert_eq!(table(true, true, true), SaveAsWarnings::default());
-    }
-
-    #[test]
     fn annotation_list_summary_and_tooltip_are_compact() {
         assert_eq!(body_summary(None), "无正文");
         assert_eq!(
@@ -1560,11 +1511,11 @@ mod annotation_body_tests {
                 quads: vec![Rect::new(10.0, 20.0, 30.0, 8.0)],
             },
         ));
-        assert!(app.pdf_dirty, "新增注释是 PDF 脏");
-        assert!(!app.data_dirty, "新增注释不是自定义数据脏");
+        assert!(app.changes().pdf, "新增注释是 PDF 脏");
+        assert!(!app.changes().data, "新增注释不是自定义数据脏");
         app.undo_edit();
-        assert!(!app.pdf_dirty, "撤销回到干净点应清 PDF 脏");
-        assert!(!app.data_dirty);
+        assert!(!app.changes().pdf, "撤销回到干净点应清 PDF 脏");
+        assert!(!app.changes().data);
     }
 
     #[test]
@@ -1688,12 +1639,11 @@ mod annotation_body_tests {
             origin: Some((page, 0)),
         });
         // 模拟“刚保存/刚打开”的干净基线。
-        app.data_clean_hash = Some(app.data_fingerprint());
-        app.refresh_dirty();
-        assert!(!app.data_dirty, "基线应干净");
+        app.reset_save_point(false);
+        assert!(!app.changes().data, "基线应干净");
 
         app.apply_dest_resize(page, 0, before, after);
-        assert!(app.data_dirty, "引用点浮窗改大小应置数据脏");
+        assert!(app.changes().data, "引用点浮窗改大小应置数据脏");
         assert_eq!(app.dest_marks[0][0].body_size, after);
         assert_eq!(app.floats[0].body, after);
         let description = app
@@ -1710,7 +1660,7 @@ mod annotation_body_tests {
         app.undo_edit();
         assert_eq!(app.dest_marks[0][0].body_size, before);
         assert_eq!(app.floats[0].body, before);
-        assert!(!app.data_dirty, "撤销回保存点后应重新干净");
+        assert!(!app.changes().data, "撤销回保存点后应重新干净");
     }
 
     #[test]
@@ -2711,8 +2661,7 @@ mod external_annotation_tests {
         app.annotation_pdf
             .opened_pdf_bodies
             .insert(reference, Some("旧".to_string()));
-        app.saved_pdf_revision = app.history.current_pdf_revision();
-        app.refresh_dirty();
+        app.reset_save_point(false);
         (app, id, reference)
     }
 
@@ -2770,8 +2719,7 @@ mod external_annotation_tests {
         app.annotation_pdf
             .opened_pdf_bodies
             .insert(reference, Some("旧".to_string()));
-        app.saved_pdf_revision = app.history.current_pdf_revision();
-        app.refresh_dirty();
+        app.reset_save_point(false);
         app.apply_edit(
             AppEdit::SetBody {
                 id,
@@ -2887,7 +2835,7 @@ mod external_annotation_tests {
         app.apply_edit(AppEdit::DeleteAnnotation { annotation }, true);
         let (_, deletes) = app.pdf_ref_changes();
         assert_eq!(deletes, vec![reference], "删除要按对象号删");
-        assert!(app.pdf_dirty, "删除/改正文都要写 PDF");
+        assert!(app.changes().pdf, "删除/改正文都要写 PDF");
     }
 }
 
@@ -2918,6 +2866,7 @@ mod open_window_tests {
 
     #[test]
     fn missing_initial_pdf_shows_error_in_visible_panel() {
+        let _guard = crate::pdfium_test_lock();
         let missing = PathBuf::from(format!("missing-{}.pdf", std::process::id()));
         let mut app = reader(Some(missing.clone()));
         let ctx = egui::Context::default();
@@ -2935,6 +2884,7 @@ mod open_window_tests {
 
     #[test]
     fn paste_path_and_enter_retries_after_failed_drop() {
+        let _guard = crate::pdfium_test_lock();
         if backend_pdfium::pdfium().is_err() {
             return;
         }

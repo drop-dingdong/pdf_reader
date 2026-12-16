@@ -128,7 +128,8 @@ DocumentSession::request_page/request_tiles/request_region
 ```text
 输入 → AppEdit（Add/Delete/Restyle/Move/SetBody/…）
    → apply_edit：改 AnnotationStore + history.push_tagged(affects_pdf)
-   → refresh_dirty：PDF 修订号 vs 保存点
+   → 自定义数据编辑时刷新指纹
+   → SavePoint::changes 比较 PDF 修订号与数据指纹，并计入待修复的注释
 ```
 
 - 只有前五类 `affects_pdf`；preview/引用点编辑只影响 `.json` 脏位。
@@ -136,8 +137,14 @@ DocumentSession::request_page/request_tiles/request_region
 
 ### 4.5 保存 / 另存为 / 覆盖保存
 
-统一入口 `write_document(WriteRequest { target, allow_overwrite, allow_conflict,
-write_source_data, write_target_data })`：
+[`save_plan.rs`](../crates/app/src/app/save_plan.rs) 不依赖 egui、PDFium 或文件系统。
+`SavePoint` 记录已保存的 PDF 修订号、已保存的数据指纹及当前数据指纹。迁移或切换到未写入笔记的副本时，
+已保存的数据指纹为空，直到笔记成功落盘。PDF 编辑只推进历史修订号，查询保存状态无需遍历笔记。
+
+`SavePlan::InPlace` 按实际改动选择文件。另存到同路径须确认覆盖，仍按原地保存处理。
+`SavePlan::Copy` 写新 PDF，原路径和新路径的 JSON 分别按勾选处理。
+[`save_snapshot.rs`](../crates/app/src/app/save_snapshot.rs) 提供注释差异、数据快照和指纹。
+`write_document(target, plan)` 负责检查并执行计划。
 
 ```text
 取快照（新注释/正文更新/删除/内联/数据）
@@ -213,7 +220,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-15 | 注释几何存未旋转页面空间；旋转只在显示/写回边界 | `readback`/`writeback` 测试 |
 | INV-16 | 写回幂等：`/NM = pd-fr:<id>`；重复 id 由 INV-26 重编号，不静默覆盖 | `annotation_meta.rs`、`duplicate_annotation_markers_are_renumbered_and_saved` |
 | INV-17 | `pdf_ref = None` 表示“下次保存重建对象”；样式/几何快照写回重开后都按重建 | `undo_after_writeback_rebuilds_moved_ink` |
-| INV-18 | 脏位 = PDF 修订号 vs 保存点；preview 编辑不推进 PDF 修订号 | `redo_back_to_the_save_point_is_clean`、`preview_edits…` |
+| INV-18 | PDF 待保存条件为修订号偏离保存点或注释需要修复。预览编辑只刷新数据指纹 | `redo_back_to_the_save_point_is_clean`、`preview_edits…` |
 | INV-19 | 设置恢复顺序：`GoToPage` → `SetZoom` → 可选 `SetScroll(anchor)` | `settings` 单测 + 人工验收 |
 | INV-20 | 原地写入前检查 `pdf_file_stamp`；只写 `.json` 不检查 | `external_change_is_detected…` |
 | INV-21 | 整理副本不覆盖源文件；签名/加密拒绝；不更小不落盘 | `tests/compact.rs` |
@@ -228,6 +235,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-30 | 打开成功但 `page_count == 0` 时不建会话/不访问第 1 页，直接提示空文档或未启用过滤器 | `zero_page_pdf_is_rejected_before_layout`、`2.0_Brotli` 人工 |
 | INV-31 | 打开失败时，空窗口显示可见错误并允许按路径重试，已有文档保持旧会话与历史。仅改笔记继承当前 PDF 修订位置，包含撤销后分支及裁剪边界 | `open_window_tests`、`failed_open_preserves_saved_revision_and_undo`、`undo_saved_ink_then_edit_preview_persists_both_changes` |
 | INV-32 | 存档冲突禁止覆盖。提交失败不提前更新保存点，替换操作禁止先删除已有目标 | `app::save::tests` |
+| INV-33 | 关闭、切换、原地保存共用待写入判断。保存后仍有未保存笔记时，挂起的关闭或切换必须等待用户决定 | `repair_only_change_warns_on_close_and_rejects_external_pdf_conflict`、`copy_options_and_pending_switch_follow_the_written_notes`、`closing_after_copy_without_notes_waits_for_save_and_preserves_backup` |
 
 
 ## 9. 架构层面的已知限制

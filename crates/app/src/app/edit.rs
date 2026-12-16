@@ -242,13 +242,15 @@ impl PdfReaderApp {
                 }
             }
         }
+        let affects_pdf = edit.affects_pdf();
         if record {
             let weight = edit.weight();
-            let affects_pdf = edit.affects_pdf();
             self.history
                 .push_tagged(description, edit, weight, affects_pdf);
         }
-        self.refresh_dirty();
+        if !affects_pdf {
+            self.refresh_data_fingerprint();
+        }
     }
 
     /// 撤销一步（反向应用栈顶命令）。

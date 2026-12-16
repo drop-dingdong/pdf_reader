@@ -830,6 +830,7 @@ mod tests {
 
     #[test]
     fn finalize_checks_and_moves_a_real_written_file_into_place() {
+        let _guard = crate::pdfium_test_lock();
         if backend_pdfium::pdfium().is_err() {
             return;
         }

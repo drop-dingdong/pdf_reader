@@ -28,7 +28,8 @@ cargo test -p pdfcore --lib tiling   # 单模块
 | UI 联调 | `crates/app/tests/*.rs` | 真实 `DocumentSession` + `view`、注释往返、replay 脚本、CLI 写回 |
 | 回放 | `crates/app/src/app/replay.rs` + `scripts/replay/` | 驱动真实 `App::ui`，逐帧检查绘制输出 |
 
-测试数量会变，以 `cargo test` 输出为准；当前 536 个。
+测试数量以 `cargo test` 输出为准。应用单测中会打开真实文档或访问原生 PDFium 接口的用例，必须在创建会话前取得
+`crate::pdfium_test_lock()` 并持有到会话释放。原生注释接口不受 pdfium-render 的全局锁保护。
 
 ## 3. 基础设施
 
@@ -102,7 +103,7 @@ cargo run -p app -- --replay scripts/replay/tiling_800.json --timing
 | 10o | 引用点标记右键、正文编辑窗口「插入内部图片」、导出摘要 | 右键/列表都能插入引用；导出后的 Markdown 中图片为 base64，内部 `.pdf.json` 仍保留 `pd-img` |
 | 10p | 顶栏「hover MD」开/关，重新启动后检查 | 开启时侧栏文字临时预览渲染 Markdown/数学/图片；关闭时纯文本缩略；开关状态持久化 |
 | 10q | 修改 Markdown 正文、切换 Markdown 开关、重开 PDF | 预处理缓存随源文本失效；公式/图片引用仍正常；缓存不跨浮窗串用 |
-| 10s | 启动空状态直接拖入 PDF（Windows/Linux Wayland） | 立即打开，不需要命令行/最近打开 |
+| 10s | 启动空状态直接拖入 PDF（Windows/Linux X11） | 立即打开，不需要命令行/最近打开 |
 | 10t | 打开正文为空的注释/自定义 preview 浮窗 | 标题栏 ✎ 可见；双击正文能打开编辑器 |
 | 10u | 打开 `scripts/replay/sample/error/annotation_pos_error.pdf` | 注释与页面文字对齐；移动/写回后重开仍对齐 |
 | 10v | 空正文浮窗在 Markdown 开/关下双击 | 两种模式都能打开正文编辑器 |
@@ -168,7 +169,9 @@ cargo run -p app -- --replay scripts/replay/tiling_800.json --timing
 | 23 | Okular 改原文件 + 本程序有注释改动 → 关闭 | 提示里直接显示冲突，按钮变“覆盖保存…” |
 | 24 | 保存失败/冲突后点保存 | 对话框不关闭，错误显示在框内；可在框内改走另存为 |
 | 25 | 另存为到已存在文件（不勾覆盖 / 勾覆盖） | 不勾报错；勾选替换；目标是原文件时按原地写回 |
-| 26 | 备份开关默认关 / 开 | 默认不产生 `.bak`；开启后原地保存产生一份 |
+| 26 | 备份开关默认关 / 开 | 默认不保留备份，开启后每个被替换的原文件分别保留一份 |
+| 26a | 添加文字预览，关闭时选另存为新路径，取消写入新数据文件 | 切换到副本后仍有星号，继续提示。保存并继续后重开副本能看到预览 |
+| 26b | 添加文字预览，另存为输入原路径，再改为新路径 | 同路径只显示原地保存确认和写入内容。换到新路径后恢复两个数据文件选项，覆盖确认重置 |
 | 27 | 五个顶栏开关 + 注释默认样式改后重启 | 全部保持 |
 | 28 | 打开带 `.pdf.json` 的干净文件 | 不脏；关闭不提示 |
 | 29 | 打开带旧 `.annot.json` 的文件 | 旧文件被忽略（无迁移、无 `.annot.json.bak` 新产物） |

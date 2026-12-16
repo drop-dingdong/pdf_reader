@@ -156,13 +156,14 @@
   应用不自行设置系统缩放，ppp 由 eframe/winit 继承；应用级 UI 缩放/高 DPI 清晰度留待后续一并验证。
   数学纹理不持久化、不写回 PDF。
   工作区 MSRV 因此升到 1.99。
-- **注释写回/读回**：对象级增量写回；读回配对 `Text(1)` 等 subtype；同一 id 多份时以最后一份为准；
+- **注释写回/读回**：对象级增量写回；读回配对 `Text(1)` 等 subtype；重复标记会重新编号并提示保存修复；
  外部注释只读（可改正文/删除）。
 - **便签**：`/Subtype /Text` 图标 + 正文；创建、编辑、删除、侧栏筛选、导出摘要。
 - **墨迹平移**：Ctrl（或 Alt）+拖拽、右键「移动（拖动）」；一条撤销；写回重建对象。
 - **保存语义合并**：保存 / 另存为 / 覆盖保存共用 `write_document`；顶栏只留一个「保存」；
  删除“保存自定义数据”按钮和“导出副本”；原地保存备份改为设置项（默认关闭）。
-- **脏位**：历史 revision + 保存点；撤销变脏、重做回到保存点自动干净；预览编辑不弄脏 PDF。
+- **保存点**由 `SavePoint` 统一记录。保存与关闭提示共用 PDF 修订号、注释修复状态和自定义数据指纹。
+  纯注释编辑不重新计算笔记指纹。另存为后，未写入新文件的笔记仍在内存中，关闭或切换前继续提示。
 - **未保存提示**：关闭窗口 / 最近打开 / 拖放在脏时提示；外部修改冲突时只能覆盖（另存为原路径）
  或另存为/不保存/取消；保存失败保留对话框。
 - **设置**：`settings.json` 增加 `save.backup_in_place` 与五个顶栏开关。
@@ -226,7 +227,8 @@
 | `crates/app/src/app/model.rs` | `app` 共用类型/常量/纯函数 |
 | `crates/app/src/app/canvas/` | 画布：输入与交互（`interact.rs`）、页面/叠加层绘制（`paint.rs`） |
 | `crates/app/src/app/frame.rs` | 每帧编排（命令、pump、纹理、绘制顺序） |
-| `crates/app/src/app/save.rs` / `document.rs` | 保存/脏位/写回编排；打开/读回合并/对象号对账 |
+| `crates/app/src/app/save_plan.rs` / `save_snapshot.rs` | 保存决策、注释差异与数据快照 |
+| `crates/app/src/app/save.rs` / `document.rs` | 写回编排、打开、读回合并与对象号对账 |
 | `crates/app/src/app/tests.rs` | 原 `app.rs` 内联测试 |
 | `crates/app/src/persist.rs` | `<pdf>.json` 自定义数据（手写 JSON + 版本迁移） |
 | `crates/app/src/settings.rs` | `settings.json`（全局 UI + 每文件阅读状态 + 保存选项） |

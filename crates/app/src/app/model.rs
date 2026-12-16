@@ -180,33 +180,6 @@ pub(super) fn settings_key(path: &std::path::Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// 「另存为」的提示位；条件集中在这里，便于按真值表测试。
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct SaveAsWarnings {
-    /// 新文件不会写入数据文件。
-    pub(super) new_missing_data: bool,
-    /// 未保存数据未归档到新文件（但原文件已写）。
-    pub(super) unsaved_new: bool,
-    /// 两个数据文件都不写。
-    pub(super) no_data_file: bool,
-    /// 新文件写了，但原数据文件不更新。
-    pub(super) original_stale: bool,
-}
-
-pub(super) fn save_as_warnings(
-    write_original: bool,
-    write_target: bool,
-    data_dirty: bool,
-    has_custom_data: bool,
-) -> SaveAsWarnings {
-    SaveAsWarnings {
-        new_missing_data: !write_target && has_custom_data,
-        unsaved_new: data_dirty && !write_target && write_original,
-        no_data_file: data_dirty && !write_original && !write_target,
-        original_stale: data_dirty && !write_original && write_target,
-    }
-}
-
 /// 样式菜单里的颜色块。
 pub(super) fn color_swatch(
     ui: &mut egui::Ui,
@@ -377,20 +350,6 @@ pub(super) enum EditDiscardAction {
     Open(PathBuf),
     /// 关闭整个应用
     Quit,
-}
-
-/// 一次写回请求：保存 / 另存为 / 覆盖保存共用。
-pub(super) struct WriteRequest {
-    /// 目标地址（等于当前文档就是原地保存）。
-    pub(super) target: PathBuf,
-    /// 目标已存在时是否允许覆盖（UI 已确认）。
-    pub(super) allow_overwrite: bool,
-    /// 覆盖原文件时忽略外部修改（UI 已二次确认）。
-    pub(super) allow_conflict: bool,
-    /// 是否写原文件的数据文件。
-    pub(super) write_source_data: bool,
-    /// 是否写目标文件的数据文件。
-    pub(super) write_target_data: bool,
 }
 
 /// 鼠标拖拽的语义（第二轮验收：去掉不可靠的"自动"模式，只留两种明确行为）。

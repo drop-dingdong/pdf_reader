@@ -413,7 +413,7 @@ impl PdfReaderApp {
                     *last = after;
                 }
             }
-            self.refresh_dirty();
+            self.refresh_data_fingerprint();
         } else {
             self.apply_edit(AppEdit::ResizePreview { key, before, after }, true);
         }
@@ -482,7 +482,7 @@ impl PdfReaderApp {
                     *last = after;
                 }
             }
-            self.refresh_dirty();
+            self.refresh_data_fingerprint();
         } else {
             self.apply_edit(
                 AppEdit::ResizeDestMark {

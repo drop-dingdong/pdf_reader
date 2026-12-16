@@ -31,9 +31,6 @@ impl PdfReaderApp {
                 added += 1;
             }
         }
-        if added > 0 {
-            self.pdf_dirty = true;
-        }
         if added == 0 && session.highlight_selection().is_empty() {
             self.message = format!("先选中文字，再{}", tool.label());
         } else if added > 0 {

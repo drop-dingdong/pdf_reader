@@ -80,17 +80,13 @@ impl RuntimeState {
 ///
 /// 这些字段都只在“用户发起保存/整理/关闭”到“动作完成或取消”之间有意义；
 /// 按组放在这里，避免和文档内容/浮窗状态混在一起。
+#[derive(Default)]
 pub(super) struct SaveFlowState {
     /// 另存为对话框中的目标路径；`None` = 未打开。
     pub(super) save_as: Option<String>,
     /// 另存为对话框的错误提示。
     pub(super) save_as_error: Option<String>,
-    /// 另存为：同时写原 PDF 的数据文件。
-    pub(super) save_as_write_original: bool,
-    /// 另存为：写新 PDF 的数据文件。
-    pub(super) save_as_write_target: bool,
-    /// 另存为：目标已存在时是否覆盖。
-    pub(super) save_as_overwrite: bool,
+    pub(super) copy_options: CopyOptions,
     /// 整理副本对话框里的目标路径；`None` = 未打开。
     pub(super) compact_dialog: Option<String>,
     /// 整理副本的错误提示。
@@ -109,27 +105,6 @@ pub(super) struct SaveFlowState {
     pub(super) closing_after_decision: bool,
     /// Ctrl+S 在 egui 帧内无法安全借 session；延后到 session 放回后执行。
     pub(super) pending_save: bool,
-}
-
-impl Default for SaveFlowState {
-    fn default() -> Self {
-        Self {
-            save_as: None,
-            save_as_error: None,
-            save_as_write_original: true,
-            save_as_write_target: true,
-            save_as_overwrite: false,
-            compact_dialog: None,
-            compact_error: None,
-            pending_in_place: false,
-            in_place_error: None,
-            pending_action: None,
-            pending_edit_action: None,
-            pending_action_error: None,
-            closing_after_decision: false,
-            pending_save: false,
-        }
-    }
 }
 
 /// Markdown / 数学 / 内部图片的会话内缓存。

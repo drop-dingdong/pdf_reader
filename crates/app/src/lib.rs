@@ -35,3 +35,11 @@ pub mod writeback;
 pub use app::replay;
 
 pub use app::PdfReaderApp;
+
+/// 真实 PDF 测试会混用 pdfium-render 和未受其锁保护的原生注释接口。
+/// 在创建文档前持有，直到所有会话和渲染线程释放。
+#[cfg(test)]
+fn pdfium_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+}
