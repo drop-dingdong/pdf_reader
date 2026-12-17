@@ -3,11 +3,12 @@
 //! 图片身份是 `(record_id, revision)`：record_id 来自 preview/被引用点记录，
 //! revision 在像素变化时递增。这里只存 PNG 字节，不碰浮窗的 TextureHandle。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
 use egui::ColorImage;
+use indexmap::IndexMap;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -68,11 +69,31 @@ pub fn markdown_refs(text: &str) -> Vec<ImageRef> {
 
 #[derive(Default)]
 struct Inner {
-    map: HashMap<String, Arc<[u8]>>,
+    map: IndexMap<ImageRef, Arc<[u8]>>,
     /// record_id → 当前 revision；URI 里的 rev 只是观察值，不作为主键。
     latest: HashMap<String, u64>,
-    order: VecDeque<String>,
     bytes: usize,
+    // 解码缓存和纹理属于 egui，寿命可能长于 PNG 字节。跟踪实际请求过的 URI，
+    // 包括旧版本别名，不能从有容量限制的 map 反推这些键。
+    loaded: HashMap<String, HashSet<String>>,
+    pending_forget: HashSet<String>,
+}
+
+impl Inner {
+    // 至多 32 项。使用结构化键，记录 ID 中的 @ 等字符不参与分隔。
+    fn latest_png(&self, record_id: &str) -> Option<(u64, Arc<[u8]>)> {
+        self.map
+            .iter()
+            .filter(|(key, _)| key.record_id == record_id)
+            .max_by_key(|(key, _)| key.revision)
+            .map(|(key, png)| (key.revision, png.clone()))
+    }
+
+    fn invalidate(&mut self, record_id: &str) {
+        if let Some(uris) = self.loaded.remove(record_id) {
+            self.pending_forget.extend(uris);
+        }
+    }
 }
 
 /// 会话内 PNG 字节缓存；克隆共享同一份数据。
@@ -82,10 +103,6 @@ pub struct ImageStore {
 }
 
 impl ImageStore {
-    fn key(reference: &ImageRef) -> String {
-        format!("{}@{}", reference.record_id, reference.revision)
-    }
-
     /// 登记一张图片；超过单张/总量上限时忽略或淘汰最旧。
     pub fn insert(&self, reference: &ImageRef, png: Arc<[u8]>) {
         if png.is_empty() || png.len() > MAX_IMAGE_BYTES {
@@ -94,10 +111,9 @@ impl ImageStore {
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
-        let key = Self::key(reference);
-        if let Some(old) = inner.map.remove(&key) {
+        inner.invalidate(&reference.record_id);
+        if let Some(old) = inner.map.shift_remove(reference) {
             inner.bytes = inner.bytes.saturating_sub(old.len());
-            inner.order.retain(|existing| existing != &key);
         }
         inner.bytes = inner.bytes.saturating_add(png.len());
         inner
@@ -105,15 +121,12 @@ impl ImageStore {
             .entry(reference.record_id.clone())
             .and_modify(|current| *current = (*current).max(reference.revision))
             .or_insert(reference.revision);
-        inner.order.push_back(key.clone());
-        inner.map.insert(key, png);
+        inner.map.insert(reference.clone(), png);
         while inner.map.len() > MAX_IMAGES || inner.bytes > MAX_TOTAL_BYTES {
-            let Some(evicted) = inner.order.pop_front() else {
+            let Some((_, old)) = inner.map.shift_remove_index(0) else {
                 break;
             };
-            if let Some(old) = inner.map.remove(&evicted) {
-                inner.bytes = inner.bytes.saturating_sub(old.len());
-            }
+            inner.bytes = inner.bytes.saturating_sub(old.len());
         }
     }
 
@@ -122,7 +135,7 @@ impl ImageStore {
         self.inner
             .lock()
             .ok()
-            .and_then(|inner| inner.map.get(&Self::key(reference)).cloned())
+            .and_then(|inner| inner.map.get(reference).cloned())
     }
 
     /// 记录某个 record_id 的当前 revision（即使 PNG 已被淘汰）。
@@ -149,29 +162,7 @@ impl ImageStore {
     /// 如果最新 revision 的字节已被淘汰、但同 record 的旧 revision 还有字节，
     /// 回退到“有字节的最新 revision”。字节是按当前来源渲染的，内容仍然正确。
     pub fn get_latest(&self, record_id: &str) -> Option<(u64, Arc<[u8]>)> {
-        let inner = self.inner.lock().ok()?;
-        if let Some(revision) = inner.latest.get(record_id).copied() {
-            let key = format!("{record_id}@{revision}");
-            if let Some(png) = inner.map.get(&key) {
-                return Some((revision, png.clone()));
-            }
-        }
-        let mut best: Option<(u64, Arc<[u8]>)> = None;
-        for (key, png) in &inner.map {
-            let Some((stored_id, revision)) = key.rsplit_once('@') else {
-                continue;
-            };
-            if stored_id != record_id {
-                continue;
-            }
-            let Ok(revision) = revision.parse::<u64>() else {
-                continue;
-            };
-            if best.as_ref().is_none_or(|(current, _)| revision > *current) {
-                best = Some((revision, png.clone()));
-            }
-        }
-        best
+        self.inner.lock().ok()?.latest_png(record_id)
     }
 
     /// 当前图片张数。
@@ -197,32 +188,69 @@ impl ImageStore {
         let Ok(mut inner) = self.inner.lock() else {
             return Vec::new();
         };
-        let prefix = format!("{record_id}@");
-        let keyed: Vec<(String, usize)> = inner
-            .map
-            .iter()
-            .filter(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, png)| (key.clone(), png.len()))
-            .collect();
-        let mut removed = Vec::with_capacity(keyed.len());
-        for (key, bytes) in keyed {
-            inner.map.remove(&key);
-            inner.bytes = inner.bytes.saturating_sub(bytes);
-            if let Ok(revision) = key[prefix.len()..].parse::<u64>() {
-                removed.push(revision);
+        inner.invalidate(record_id);
+        let mut removed = Vec::new();
+        let Inner { map, bytes, .. } = &mut *inner;
+        map.retain(|key, png| {
+            if key.record_id == record_id {
+                *bytes -= png.len();
+                removed.push(key.revision);
+                false
+            } else {
+                true
             }
-        }
-        inner.order.retain(|key| !key.starts_with(&prefix));
+        });
         inner.latest.remove(record_id);
         removed
+    }
+
+    /// 当前版本的 PNG 可能已被淘汰，但仍在显示的纹理无需每帧重建。
+    pub(crate) fn available(&self, reference: &ImageRef) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner.map.contains_key(reference)
+                || (inner.latest.get(&reference.record_id) == Some(&reference.revision)
+                    && inner.loaded.contains_key(&reference.record_id))
+        })
+    }
+
+    /// 最后一个显示该图片的浮窗关闭后，释放 egui 解码结果和纹理，仍保留有界 PNG 缓存。
+    pub(crate) fn retain_displayed(&self, active: &HashSet<String>) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let Inner {
+                loaded,
+                pending_forget,
+                ..
+            } = &mut *inner;
+            loaded.retain(|record, uris| {
+                if active.contains(record) {
+                    true
+                } else {
+                    pending_forget.extend(uris.drain());
+                    false
+                }
+            });
+        }
+    }
+
+    /// 在下一次绘制前执行。forget_image 会回调 loader，不能持有图片库的锁。
+    pub(crate) fn flush_invalidated(&self, ctx: &egui::Context) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let uris = std::mem::take(&mut inner.pending_forget);
+        drop(inner);
+        for uri in uris {
+            ctx.forget_image(&uri);
+        }
     }
 
     /// 清空（切换文档时调用）。
     pub fn clear(&self) {
         if let Ok(mut inner) = self.inner.lock() {
+            let loaded = std::mem::take(&mut inner.loaded);
+            inner.pending_forget.extend(loaded.into_values().flatten());
             inner.map.clear();
             inner.latest.clear();
-            inner.order.clear();
             inner.bytes = 0;
         }
     }
@@ -252,12 +280,23 @@ impl BytesLoader for InternalImageLoader {
         let Some(reference) = parse_ref(uri) else {
             return Err(LoadError::NotSupported);
         };
-        let Some((_revision, png)) = self.images.get_latest(&reference.record_id) else {
+        // 与图片库清空互斥，避免在换文档时漏记已经交给 egui 的 URI。
+        let mut inner = self
+            .images
+            .inner
+            .lock()
+            .map_err(|_| LoadError::Loading("内部图片缓存不可用".into()))?;
+        let Some((_, png)) = inner.latest_png(&reference.record_id) else {
             return Err(LoadError::Loading(format!(
                 "内部图片尚未生成：{}@{}",
                 reference.record_id, reference.revision
             )));
         };
+        inner
+            .loaded
+            .entry(reference.record_id)
+            .or_default()
+            .insert(uri.to_owned());
         Ok(BytesPoll::Ready {
             size: None,
             bytes: Bytes::Shared(png),
@@ -265,9 +304,25 @@ impl BytesLoader for InternalImageLoader {
         })
     }
 
-    fn forget(&self, _uri: &str) {}
+    fn forget(&self, uri: &str) {
+        if let Some(reference) = parse_ref(uri) {
+            if let Ok(mut inner) = self.images.inner.lock() {
+                if let Some(uris) = inner.loaded.get_mut(&reference.record_id) {
+                    uris.remove(uri);
+                    if uris.is_empty() {
+                        inner.loaded.remove(&reference.record_id);
+                    }
+                }
+            }
+        }
+    }
 
-    fn forget_all(&self) {}
+    fn forget_all(&self) {
+        if let Ok(mut inner) = self.images.inner.lock() {
+            inner.loaded.clear();
+            inner.pending_forget.clear();
+        }
+    }
 
     fn byte_size(&self) -> usize {
         self.images.bytes()
@@ -431,6 +486,32 @@ mod tests {
         assert_eq!(removed, vec![1, 2]);
         assert!(store.latest_revision("custom-1").is_none());
         assert_eq!(store.bytes(), 0);
+    }
+
+    #[test]
+    fn removal_targets_exact_record_and_all_its_loaded_aliases() {
+        let store = ImageStore::default();
+        let loader = InternalImageLoader::new(store.clone());
+        let ctx = egui::Context::default();
+        for record_id in ["fig", "fig@detail"] {
+            let image = ImageRef {
+                record_id: record_id.into(),
+                revision: 3,
+            };
+            store.insert(&image, Arc::from([1, 2, 3]));
+            for revision in [1, 3] {
+                loader.load(&ctx, &image_uri(record_id, revision)).unwrap();
+            }
+        }
+        assert_eq!(store.remove_record("fig"), vec![3]);
+        assert_eq!(store.bytes(), 3);
+        assert!(store.get_latest("fig@detail").is_some());
+        let inner = store.inner.lock().unwrap();
+        assert_eq!(
+            inner.pending_forget,
+            HashSet::from([image_uri("fig", 1), image_uri("fig", 3)])
+        );
+        assert_eq!(inner.loaded["fig@detail"].len(), 2);
     }
 
     #[test]

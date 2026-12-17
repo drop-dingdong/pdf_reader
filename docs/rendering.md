@@ -161,9 +161,8 @@ R/B，所以适配层必须**显式** `set_reverse_byte_order(false)`。
 
 ```
 每帧：
- desired = desired_textures(facts, 现有键, 预算, 几何字节)  // 纯函数，几微秒
- keep_only(desired.keep)                  // 删
- for key in desired.upload: 位图已到就上传          // 传
+ desired = textures.retain_for_view(facts, 几何字节)  // plan_textures 计算后裁剪
+ for key in desired.upload: 位图已到就上传             // 每帧最多 40 张，拖动中暂停
 ```
 
 | 类 | 内容 | 超预算 | 会不会上传 |
@@ -181,7 +180,13 @@ R/B，所以适配层必须**显式** `set_reverse_byte_order(false)`。
 3. **每次都要有 A**：超预算时 `upload` 只保留 A 类。漏掉这条会让"当前视口"永远传不上去，
   画面停在糊的旧图上（实测踩过，断言⑥抓到）。
 
-预算默认 **256 MiB**（`PDF_READER_TEXTURE_BUDGET_MB` 可覆盖）。`TEXTURE_CAPACITY = 128` 条目只是 LRU 兜底。
+同一渲染键按 A、B、C 的顺序只计入第一类。预取页的整页图参与 B 类预算。
+当前可见内容恰好用完预算时不报超限。页面离开视口后，即使相邻页纹理仍在，也清除旧的绘制决策和等待计时。
+
+页面纹理预算默认 **256 MiB**，可用 `PDF_READER_TEXTURE_BUDGET_MB` 覆盖，0 表示关闭字节限制。
+`TEXTURE_CAPACITY = 128` 是常规条目上限。两项限制都在上传前计算，先给 A 预留全部位置。
+若可见内容需要 144 块，就允许它们分帧传完，视口缩小后按新需求收回。
+统计范围只含应用持有的页面纹理，按宽 × 高 × 4 估算。CPU 位图、浮窗快照、内部图片、字体和驱动开销另计。
 
 ## 8. 画法决策（`app/view.rs::plan_page`）
 

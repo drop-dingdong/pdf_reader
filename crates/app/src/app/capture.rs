@@ -92,7 +92,7 @@ impl PdfReaderApp {
                         }
                     }
                     let mut parts: Vec<String> = Vec::new();
-                    for page in self.visible.clone() {
+                    for page in self.render.visible.clone() {
                         let Some(placement) = session.placement(page).copied() else {
                             continue;
                         };
@@ -355,7 +355,7 @@ impl PdfReaderApp {
                     page,
                     overlap,
                     session.state().zoom,
-                    self.visible
+                    self.render.visible
                 ));
             }
             self.message = "该区域还没有已渲染的像素（请稍候再试）".to_string();
@@ -388,17 +388,10 @@ impl PdfReaderApp {
         after.rect = page_rect;
         after.body_size = egui::vec2(overlap.width, overlap.height);
         after.image_revision = before.image_revision.saturating_add(1);
-        if let Some(png) = png {
-            let image_ref = crate::image_store::ImageRef {
-                record_id: after.image_id.clone(),
-                revision: after.image_revision,
-            };
-            self.markdown.images.insert(&image_ref, png);
-            ui.ctx().forget_image(&crate::image_store::image_uri(
-                &image_ref.record_id,
-                image_ref.revision,
-            ));
-        }
+        let image_ref = crate::image_store::ImageRef {
+            record_id: after.image_id.clone(),
+            revision: after.image_revision,
+        };
         // ▲v2：记录这张图的分辨率（截图时的显示比例）—— 之后重建预览时按它请求渲染
         after.scale = session.state().zoom;
         self.apply_edit(
@@ -409,6 +402,9 @@ impl PdfReaderApp {
             },
             true,
         );
+        if let Some(png) = png {
+            self.markdown.images.insert(&image_ref, png);
+        }
         self.message = format!(
             "已保存图片预览（取第 {} 页，交叠 {:.0}×{:.0}）",
             page.display_number(),

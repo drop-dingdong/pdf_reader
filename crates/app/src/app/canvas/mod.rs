@@ -93,7 +93,7 @@ impl PdfReaderApp {
 
             let scroll = session.viewport().scroll;
 
-            let visible = self.visible.clone();
+            let visible = self.render.visible.clone();
             let previewing = self.previewing();
             let ctx = CanvasPaint { painter, canvas, scroll };
             let report = self.paint_pages(session, &ctx, &visible);
@@ -113,13 +113,13 @@ impl PdfReaderApp {
                     scroll.x,
                     scroll.y,
                     session.state().current_page.display_number(),
-                    self.visible.iter().map(|page| page.display_number()).collect::<Vec<_>>(),
-                    self.textures.len(),
-                    self.textures.bytes() as f64 / (1024.0 * 1024.0),
-                    self.runtime.last_retain.must_bytes as f64 / (1024.0 * 1024.0),
-                    self.runtime.last_retain.bed_bytes as f64 / (1024.0 * 1024.0),
-                    self.runtime.last_retain.old_bytes as f64 / (1024.0 * 1024.0),
-                    self.textures.max_bytes() as f64 / (1024.0 * 1024.0),
+                    self.render.visible.iter().map(|page| page.display_number()).collect::<Vec<_>>(),
+                    self.render.textures.len(),
+                    self.render.textures.bytes() as f64 / (1024.0 * 1024.0),
+                    self.render.last_retain.must_bytes as f64 / (1024.0 * 1024.0),
+                    self.render.last_retain.bed_bytes as f64 / (1024.0 * 1024.0),
+                    self.render.last_retain.old_bytes as f64 / (1024.0 * 1024.0),
+                    self.render.textures.max_bytes() as f64 / (1024.0 * 1024.0),
                     session.cache_bytes().1,
                     session.cache_bytes().0 as f64 / (1024.0 * 1024.0),
                     session.pending_renders(),

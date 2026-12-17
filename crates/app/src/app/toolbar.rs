@@ -63,7 +63,7 @@ impl PdfReaderApp {
             ui.horizontal(|ui| {
                 ui.separator();
                 ui.separator();
-                ui.label(format!("纹理 {} 个", self.textures.len()));
+                ui.label(format!("纹理 {} 个", self.render.textures.len()));
                 if let Some(kind) = self.interaction.pin() {
                     ui.separator();
                     ui.colored_label(

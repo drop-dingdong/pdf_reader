@@ -2242,3 +2242,71 @@ fn float_link_rejects_other_schemes_and_bad_segments() {
     assert_eq!(parse_float_link("pd-float://preview/1/2/3"), None);
     assert_eq!(parse_float_link("pd-float://document/1"), None);
 }
+
+#[test]
+fn render_budget_charges_each_key_once_even_when_classes_overlap() {
+    let page = PageIndex::FIRST;
+    let whole = |scale| RenderKey::new(page, Scale::from_zoom(scale), Rotation::None);
+    let facts = [PageFacts {
+        whole_pages: vec![500, 1000, 2000],
+        ..facts(page, Rotation::None, 2000, PageShape::Whole)
+    }];
+    // 当前整页同时列在底料里，已上传的底料又是最近旧档。
+    let existing = [whole(2.0), whole(1.0)];
+    let plan = desired_textures(&facts, &existing, 300, |_| 100);
+    assert_eq!(plan.upload, vec![whole(0.5)]);
+    assert_eq!(
+        (plan.must_bytes, plan.bed_bytes, plan.old_bytes),
+        (100, 200, 0)
+    );
+    assert_eq!(plan.keep_bytes(), 300);
+    assert_eq!(plan.dropped_bytes, 0);
+    let exact = desired_textures(&facts, &existing, 100, |_| 100);
+    assert!(!exact.over_budget);
+    assert_eq!(exact.dropped_bytes, 200);
+}
+
+#[test]
+fn render_budget_does_not_evict_visible_tiles_during_upload() {
+    let page = PageIndex::FIRST;
+    let view = [facts(
+        page,
+        Rotation::None,
+        4000,
+        PageShape::Tiles(0, 0, 15, 8),
+    )];
+    let mut store = KeyedStore::with_bytes(128, |bytes: &u64| *bytes);
+    store.set_max_bytes(100);
+    for _ in 0..4 {
+        let plan = store.retain_for_view(&view, |_| 1);
+        assert!(plan.over_budget);
+        for key in plan.upload.into_iter().take(40) {
+            store.insert(key, 1);
+        }
+    }
+    let settled = store.retain_for_view(&view, |_| 1);
+    assert!(settled.upload.is_empty(), "已上传的可见瓦片不应再请求上传");
+    assert_eq!(store.bytes(), 144);
+    store.retain_for_view(&[], |_| 1);
+    assert_eq!(store.bytes(), 0);
+}
+
+#[test]
+fn render_capacity_reserves_visible_slots_before_the_first_upload() {
+    let mut store = KeyedStore::with_bytes(2, |value: &u64| *value);
+    let page = PageIndex::FIRST;
+    let bed = RenderKey::new(page, Scale::IDENTITY, Rotation::None);
+    store.insert(bed, 10);
+    let view = [PageFacts {
+        whole_pages: vec![1000],
+        ..facts(page, Rotation::None, 4000, PageShape::Tiles(0, 0, 1, 0))
+    }];
+    let plan = store.retain_for_view(&view, |_| 10);
+    assert!(!plan.keep.contains(&bed));
+    assert_eq!(plan.dropped_bytes, 10);
+    assert_eq!(plan.upload.len(), 2);
+    for key in plan.upload {
+        store.insert(key, 10);
+    }
+    assert!(store.retain_for_view(&view, |_| 10).upload.is_empty());
+}

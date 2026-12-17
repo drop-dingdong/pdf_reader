@@ -10,7 +10,7 @@
 
 | 事项 | 现状 | 触发条件 |
 | --- | --- | --- |
-| 纹理层改为字节预算；上传/像素转换按字节限流 | 按条目数限额（128）；切波段那一帧 p99 ≈ 22ms | 真机出现“切波段卡顿”，或做 GPU 异步上传 |
+| 每帧上传和像素转换按字节限流 | 页面纹理有字节和条目预算，每帧上传最多 40 张，单帧字节量随尺寸变化 | 真机出现“切波段卡顿”，或做 GPU 异步上传 |
 | 诊断分级 + 环形缓冲 + 一次手势轨迹 | 已有 stderr / 内存缓冲（回放用） | 再出现“拖动时看不了日志” |
 | `<pdf>.json` 保留未知字段；记录 overscan 快照 | 未知字段不保留；改 `DEFAULT_OVERSCAN` 会丢预览尺度依据 | 需要无损新旧互读，或改 overscan |
 | CI 门禁 + 固定机器时序门禁 | 已有 `scripts/check.sh` 与 `perf/baseline` | 准备发版/接 CI |
@@ -20,7 +20,7 @@
 | `view.rs` 生产模块拆分（~2k 行） | 测试已拆到 `view/tests.rs`；生产仍单文件，评估见 [view-split-evaluation.md](view-split-evaluation.md) | 生产文件仍难找，或改动继续集中在 `view.rs` |
 | 页面纸张背景色/透明 PDF 背景 | 当前页面纹理直接绘制；透明区域可能露出画布；共识为后续独立事项，不在 UI 样式轮 | 用户遇到透明页面显示异常，或需要非白纸张背景 |
 
-| `PdfReaderApp` 全量多级状态树 | 运行时、对话框、Markdown 和注释状态已分组，保存点由 `SavePoint` 管理，阅读工具、编辑模式和拖动由 `InteractionState` 管理，正文输入由 `BodyDraft` 管理。见 [state-grouping-evaluation.md](state-grouping-evaluation.md) | 字段继续增长，或跨组借用明显变难 |
+| `PdfReaderApp` 全量多级状态树 | 运行时、对话框、Markdown 和注释状态已分组，保存点由 `SavePoint` 管理，阅读工具、编辑模式和拖动由 `InteractionState` 管理，正文输入由 `BodyDraft` 管理，页面渲染资源由 `PageRenderState` 管理。见 [state-grouping-evaluation.md](state-grouping-evaluation.md) | 字段继续增长，或跨组借用明显变难 |
 
 
 - **PDF 1.5 注释兼容（P0-C）**：1.5 vs 1.7 的五类注释字段差异很小，问题在

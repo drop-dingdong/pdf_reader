@@ -42,7 +42,7 @@ impl PdfReaderApp {
                 _ => None,
             };
             let (ready, total) = match &tile_area {
-                Some((grid, range)) => self.textures.ready_tiles_in_view(
+                Some((grid, range)) => self.render.textures.ready_tiles_in_view(
                     page,
                     placement.rotation,
                     render,
@@ -51,18 +51,25 @@ impl PdfReaderApp {
                 ),
                 None => (0, 0),
             };
-            let preview =
-                self.textures
-                    .preview_source(page, placement.rotation, whole_key.scale_milli);
+            let preview = self.render.textures.preview_source(
+                page,
+                placement.rotation,
+                whole_key.scale_milli,
+            );
             // D-96：波段切换后"旧内容 vs 新块"的判据（缺一块就不翻页，另有超时兜底）
-            let waited_ms = self.note_band_wait(page, whole_key.scale_milli, ready);
+            let waited_ms = self.render.note_band_wait(
+                page,
+                whole_key.scale_milli,
+                ready,
+                self.runtime.clock.now(),
+            );
             // D-104：同一波段内已经切到瓦片就不再退回预览（否则波段内滚动会整页变糊）
-            let showing_tiles = self.last_plan.get(&page).is_some_and(|stamp| {
+            let showing_tiles = self.render.last_plan.get(&page).is_some_and(|stamp| {
                 stamp.band == whole_key.scale_milli && matches!(stamp.plan, PageDraw::Tiles)
             });
             let plan = plan_page(&DrawInput {
                 tiled: tile_area.is_some(),
-                has_whole_current: self.textures.contains(&whole_key),
+                has_whole_current: self.render.textures.contains(&whole_key),
                 ready,
                 total,
                 preview,
@@ -82,8 +89,11 @@ impl PdfReaderApp {
             // 底料是一张整页图（单一比例、单一映射，铺满整个页面矩形），
             // 与块/预览层都对齐到同一个页面矩形，因此只有清晰度差、没有几何错位。
             let underlay = if needs_underlay(plan, ready, total) {
-                self.textures
-                    .underlay_source(page, placement.rotation, whole_key.scale_milli)
+                self.render.textures.underlay_source(
+                    page,
+                    placement.rotation,
+                    whole_key.scale_milli,
+                )
             } else {
                 Preview::None
             };
@@ -91,7 +101,7 @@ impl PdfReaderApp {
                 layers += paint_preview(
                     &painter,
                     canvas.min,
-                    &self.textures,
+                    &self.render.textures,
                     page,
                     &placement,
                     page_rect,
@@ -102,7 +112,7 @@ impl PdfReaderApp {
 
             match plan {
                 PageDraw::Whole => {
-                    let texture = self.textures.get(&whole_key).expect("已判定存在");
+                    let texture = self.render.textures.get(&whole_key).expect("已判定存在");
                     paint_image(&painter, texture, screen);
                     drawn = (1, 1);
                 }
@@ -113,7 +123,7 @@ impl PdfReaderApp {
                         layers += paint_preview(
                             &painter,
                             canvas.min,
-                            &self.textures,
+                            &self.render.textures,
                             page,
                             &placement,
                             page_rect,
@@ -127,7 +137,7 @@ impl PdfReaderApp {
                         layers += paint_preview(
                             &painter,
                             canvas.min,
-                            &self.textures,
+                            &self.render.textures,
                             page,
                             &placement,
                             page_rect,
@@ -159,7 +169,7 @@ impl PdfReaderApp {
                                     canvas.min + EVec2::new(rect.x, rect.y),
                                     EVec2::new(rect.width, rect.height),
                                 );
-                                if let Some(texture) = self.textures.get(&key) {
+                                if let Some(texture) = self.render.textures.get(&key) {
                                     paint_image(&painter, texture, tile_screen);
                                 }
                                 // 临时诊断（D-89）：给每块描 2px 红线，便于肉眼分辨块范围。
@@ -194,6 +204,7 @@ impl PdfReaderApp {
                 preview,
             };
             let previous = self
+                .render
                 .last_plan
                 .insert(page, stamp)
                 .filter(|prev| *prev != stamp);
@@ -261,7 +272,7 @@ impl PdfReaderApp {
         // 链接热区诊断（PDF_READER_DIAGNOSE=1）：热区越界 = 坐标空间不一致
         if self.runtime.diag.enabled() {
             if let Some(navigation) = &self.navigation {
-                for page in self.visible.clone() {
+                for page in self.render.visible.clone() {
                     let Some(placement) = session.placement(page).copied() else {
                         continue;
                     };
@@ -293,7 +304,7 @@ impl PdfReaderApp {
             && link_overlay_visible(self.show_links, session.state().zoom, LINK_OVERLAY_MIN_ZOOM)
         {
             if let Some(navigation) = &self.navigation {
-                for page in self.visible.clone() {
+                for page in self.render.visible.clone() {
                     let Some(placement) = session.placement(page).copied() else {
                         continue;
                     };
@@ -338,7 +349,7 @@ impl PdfReaderApp {
             let pointer = ui.ctx().pointer_hover_pos().filter(|position| {
                 self.canvas_hover_allowed(ui.ctx(), canvas, *position, using_pointer)
             });
-            for page in self.visible.clone() {
+            for page in self.render.visible.clone() {
                 let Some(placement) = session.placement(page).copied() else {
                     continue;
                 };
@@ -534,7 +545,7 @@ impl PdfReaderApp {
             )
         {
             let mut clicked: Option<(PageIndex, usize)> = None;
-            for page in self.visible.clone() {
+            for page in self.render.visible.clone() {
                 let Some(placement) = session.placement(page).copied() else {
                     continue;
                 };

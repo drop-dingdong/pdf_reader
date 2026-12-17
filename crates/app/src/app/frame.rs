@@ -225,37 +225,6 @@ impl PdfReaderApp {
     }
 
     /// 是否正处于"缩放/旋转预览窗口"内（此刻只显示旧图，不提交渲染）。
-    /// 返回"该页当前波段**第一块就绪**以来"的毫秒数（0 = 还没有任何块就绪）。
-    ///
-    /// 计时起点刻意选在"第一块就绪"而不是"波段变化"：
-    /// * 慢手势（滚轮按住 1 秒以上）期间不断改波段，若从波段变化开始计时，
-    ///   等渲染真正开始时早已超时 —— 第一块一到就触发兜底，白块又回来了；
-    /// * 从"第一块"开始计时，语义正好是"用户已经看到半张图多久了"。
-    ///
-    /// 波段不变就不重置：同波段内滚动时新块本来就要现渲染，
-    /// 等过 [`view::READY_TIMEOUT_MS`] 后应显示"已就绪 + 补白"，而不是一直糊着（D-96）。
-    pub(super) fn note_band_wait(
-        &mut self,
-        page: PageIndex,
-        scale_milli: u32,
-        ready: usize,
-    ) -> u64 {
-        let now = self.runtime.clock.now();
-        if ready == 0 {
-            self.band_since.remove(&page);
-            return 0;
-        }
-        match self.band_since.get(&page) {
-            Some((milli, since)) if *milli == scale_milli => {
-                now.saturating_duration_since(*since).as_millis() as u64
-            }
-            _ => {
-                self.band_since.insert(page, (scale_milli, now));
-                0
-            }
-        }
-    }
-
     pub(super) fn previewing(&self) -> bool {
         self.runtime
             .preview_until
@@ -324,7 +293,6 @@ impl PdfReaderApp {
         } else {
             egui::Theme::Light
         });
-        self.ensure_image_loaders(&ctx);
         self.apply_pending_window_size(&ctx);
         if ctx.input(|input| input.viewport().close_requested()) {
             if self.save_flow.closing_after_decision {
@@ -366,6 +334,7 @@ impl PdfReaderApp {
             self.open(&path, None);
             ctx.request_repaint();
         }
+        self.ensure_image_loaders(&ctx);
         self.apply_pending_view_restore(&ctx);
         // 把会话临时取出，避免与 `self` 的其它字段发生借用冲突
         let Some(mut session) = self.session.take() else {
@@ -464,9 +433,9 @@ impl PdfReaderApp {
                     self.runtime.last_convert_ms,
                     self.runtime.last_upload_ms,
                     (after_draw - after_textures).as_secs_f64() * 1000.0,
-                    self.textures.len(),
+                    self.render.textures.len(),
                     self.hits.len(),
-                    self.visible.len(),
+                    self.render.visible.len(),
                     self.navigation
                         .as_ref()
                         .map(|navigation| outline_node_count(&navigation.outline))

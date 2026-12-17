@@ -995,7 +995,7 @@ impl CoverageTracker {
             return Vec::new();
         };
         let mut violations = Vec::new();
-        for page in app.last_plan.keys() {
+        for page in app.render.last_plan.keys() {
             let Some(placement) = session.placement(*page) else {
                 continue;
             };
@@ -1645,8 +1645,8 @@ impl Harness {
             frame: self.frame_index,
             cpu_ms,
             upload_bytes,
-            textures: app.textures.len(),
-            texture_bytes: app.textures.bytes(),
+            textures: app.render.textures.len(),
+            texture_bytes: app.render.textures.bytes(),
             pending: app
                 .session
                 .as_ref()
@@ -1659,18 +1659,16 @@ impl Harness {
             previewing: app.previewing(),
             // 由结算循环按"和上一帧比有没有变化"回填（见 `busy`）
             busy: false,
-            // 只收**当前可见**的页：`last_plan` 是"最近一次绘制时的画法"，页滚出视口后它会变陈旧，
-            // 拿它做断言会误报（例如"页 1 仍停在白底页框"，其实页 1 早就不在屏幕上了）
             plans: app
+                .render
                 .last_plan
                 .iter()
-                .filter(|(page, _)| app.visible.contains(page))
                 .map(|(page, stamp)| (page.get(), *stamp))
                 .collect(),
             ranges: app
+                .render
                 .last_plan
                 .keys()
-                .filter(|page| app.visible.contains(page))
                 .filter_map(|page| {
                     app.session
                         .as_ref()?
@@ -1694,7 +1692,7 @@ impl Harness {
         };
         // TextureId → RenderKey
         let mut by_id: HashMap<egui::TextureId, (PageIndex, u32, bool)> = HashMap::new();
-        for (key, handle) in app.textures.iter() {
+        for (key, handle) in app.render.textures.iter() {
             let current =
                 RenderKey::new(key.page, session.render_scale(key.page), key.rotation).scale_milli;
             by_id.insert(

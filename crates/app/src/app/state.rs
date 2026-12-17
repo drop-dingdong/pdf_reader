@@ -44,10 +44,6 @@ pub(super) struct RuntimeState {
     pub(super) last_pan_at: Option<std::time::Instant>,
     /// 上一次记录的可见页集。
     pub(super) last_visible: Vec<PageIndex>,
-    /// 是否已经提示过“当前视口纹理需求超出预算”。
-    pub(super) budget_warned: bool,
-    /// 上一帧的保留统计（A/B/C 各占多少字节）。
-    pub(super) last_retain: Desired,
 }
 
 impl RuntimeState {
@@ -70,8 +66,6 @@ impl RuntimeState {
             drag_started_at: None,
             last_pan_at: None,
             last_visible: Vec::new(),
-            budget_warned: false,
-            last_retain: Desired::default(),
         }
     }
 }
@@ -194,8 +188,6 @@ impl RuntimeState {
         self.drag_started_at = None;
         self.last_pan_at = None;
         self.last_visible.clear();
-        self.last_retain = Desired::default();
-        self.budget_warned = false;
     }
 }
 

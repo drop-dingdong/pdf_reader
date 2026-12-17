@@ -119,7 +119,11 @@ impl PdfReaderApp {
                 self.markdown.math_cache.borrow_mut().clear();
             }
             AppEdit::DeletePreview { key, .. } => {
-                self.custom_previews.shift_remove(key);
+                if let Some(preview) = self.custom_previews.shift_remove(key) {
+                    if preview.kind == CustomKind::Image {
+                        self.markdown.images.remove_record(&preview.image_id);
+                    }
+                }
                 self.remove_owner_floats(FloatOwner::Custom(*key));
                 if self.custom_hover.is_some_and(|(target, _)| target == *key) {
                     self.custom_hover = None;
@@ -169,6 +173,7 @@ impl PdfReaderApp {
             }
             AppEdit::ReplacePreview { key, after, .. } => {
                 if let Some(preview) = self.custom_previews.get_mut(key) {
+                    self.markdown.images.remove_record(&preview.image_id);
                     debug_assert_eq!(*key, after.key());
                     *preview = (**after).clone();
                     if let Some(snapshot) = &after.snapshot {
@@ -201,6 +206,7 @@ impl PdfReaderApp {
                     .get_mut(page.get() as usize)
                     .and_then(|marks| marks.get_mut(*index))
                 {
+                    self.markdown.images.remove_record(&slot.image_id);
                     *slot = (**after).clone();
                     for window in &mut self.floats {
                         if window.origin == Some((*page, *index)) {

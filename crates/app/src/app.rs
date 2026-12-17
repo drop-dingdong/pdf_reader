@@ -48,7 +48,7 @@ mod state;
 mod textures;
 mod toolbar;
 
-use crate::view::{commands_for_destination, outline_node_count, Desired, KeyedStore, PlanStamp};
+use crate::view::{commands_for_destination, outline_node_count, KeyedStore};
 use interaction::{Drag, InkMove, InteractionState};
 pub(super) use model::*;
 use paint::*;
@@ -59,17 +59,12 @@ use state::{AnnotationPdfState, MarkdownState, RuntimeState, SaveFlowState};
 pub struct PdfReaderApp {
     session: Option<DocumentSession>,
     navigation: Option<Arc<NavigationIndex>>,
-    textures: KeyedStore<egui::TextureHandle>,
-    /// D-96：每页"当前波段从何时开始"（`(scale_milli, 起始时刻)`），用于就绪门槛的超时兜底。
-    band_since: std::collections::HashMap<PageIndex, (u32, std::time::Instant)>,
-    /// 每页上一帧的画法（结构化）。既用于 `[画法]` 的边沿触发输出，也供回放器读取。
-    last_plan: std::collections::HashMap<PageIndex, PlanStamp>,
+    render: textures::PageRenderState,
     /// 打开或保存时的 JSON 原文。不存在、可读、禁止覆盖三种状态必须分开。
     sidecar_base: std::result::Result<Option<String>, String>,
     /// 每帧临时持有的命令与事件缓冲（避免反复分配）。
     commands: Vec<ViewerCommand>,
     events: Vec<SessionEvent>,
-    visible: Vec<PageIndex>,
     interaction: InteractionState,
     /// 是否画出链接热区框（工具栏 checkbox，默认关闭）。
     show_links: bool,
@@ -310,8 +305,7 @@ impl PdfReaderApp {
 
     /// 设置纹理层字节预算（0 = 不限制）。给回放/调参用；正常路径由构造时读取。
     pub fn set_texture_budget(&mut self, bytes: u64) {
-        self.textures.set_max_bytes(bytes);
-        self.runtime.budget_warned = false;
+        self.render.set_budget(bytes);
     }
 
     /// **无窗口**构造：自己提供时钟与诊断去处（回放器 / 集成测试用）。
@@ -351,18 +345,10 @@ impl PdfReaderApp {
         let mut app = Self {
             session: None,
             navigation: None,
-            textures: {
-                let mut textures =
-                    KeyedStore::with_bytes(TEXTURE_CAPACITY, crate::view::texture_bytes);
-                textures.set_max_bytes(texture_budget_bytes());
-                textures
-            },
-            band_since: std::collections::HashMap::new(),
-            last_plan: std::collections::HashMap::new(),
+            render: textures::PageRenderState::new(texture_budget_bytes()),
             sidecar_base: Ok(None),
             commands: Vec::new(),
             events: Vec::new(),
-            visible: Vec::new(),
             interaction: InteractionState::default(),
             show_links: ui_settings.show_links,
             show_annotations: ui_settings.show_annotations,

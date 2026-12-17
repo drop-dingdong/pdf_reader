@@ -63,7 +63,7 @@ impl PdfReaderApp {
         let mut found: Option<((PageIndex, usize), egui::Pos2)> = None;
 
         if let (Some(pointer), Some(navigation)) = (pointer, self.navigation.clone()) {
-            'outer: for page in self.visible.clone() {
+            'outer: for page in self.render.visible.clone() {
                 let Some(placement) = session.placement(page).copied() else {
                     continue;
                 };

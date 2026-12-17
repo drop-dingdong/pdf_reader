@@ -63,6 +63,8 @@
   `AnnotationPdfState`（对象号/读回/内外注释簿记）。四组都不持久化。
 - [`app/interaction.rs`](../crates/app/src/app/interaction.rs) 管理阅读工具、互斥的临时模式和一次画布拖动。
   打开新文档时重置。保存重开保留阅读工具、墨迹或文本标记工具，清理手势和取点目标。
+- [`app/textures.rs`](../crates/app/src/app/textures.rs) 中的 `PageRenderState` 管理页面纹理、预算、可见页、绘制决策和等待计时。
+  纹理按渲染键复用，绘制决策仅跨连续可见帧复用。打开其他文档或保存后重开都会重置这组状态，保留配置的字节预算。
 - `app/frame.rs`（~0.5k）：每帧编排（命令采集、pump、布局切换、纹理上传、绘制顺序）。
 - `app/canvas/`：`mod.rs` 编排与输入；`paint.rs` 页面/选区/链接/标注/引用点；
   `interact.rs` 点击/滚轮/右键/帧尾浮窗，`drag.rs` 拖动起点、预览与松手提交。画布内容的原始命中先按 canvas 裁剪。
@@ -251,16 +253,17 @@ app::compact::run_child → app --compact <in> <out>
 | INV-36 | 对话框和输入框持有键盘时，文档不得响应撤销、删除或标记。删除必须命中本帧画布上的可见注释 | `note_dialog_keeps_the_draft_and_blocks_document_shortcuts`、`delete_uses_the_current_frames_canvas_hit` |
 | INV-37 | 浮窗、截图和草稿按会话键关联预览。删除、移动和撤销不得把目标转移给另一行。重新打开后按存档记录 ID 解析链接 | `preview_link_follows_edited_record_through_history_save_and_reopen`、`preview_move_interface_keeps_stable_key` |
 | INV-38 | 有修改的正文草稿阻止删除其来源。提交失败时保留草稿，停止待执行的关闭或切换操作。被拒绝的撤销或重做保持历史位置 | `app::body_editor::tests` |
+| INV-39 | 每个渲染键只计费一次。条目数和字节预算都要为可见内容预留空间，上传不得挤掉仍必需的键 | `render_budget_charges_each_key_once_even_when_classes_overlap`、`render_budget_does_not_evict_visible_tiles_during_upload` |
+| INV-40 | 页面离开视口后清除其等待时间与绘制决策。换文档清理页面纹理和旧文档所有已加载的内部图片 URI，包括 PNG 字节已被淘汰的图片 | `app::textures::tests`、`switching_documents_forgets_decoded_internal_images_in_the_same_context` |
 
 ## 9. 架构层面的已知限制
 
-- 纹理层按条目数限额，没有显存字节预算；上传/像素转换没有字节预算。
+- 页面纹理的预算基于像素尺寸估算。每帧上传按张数限流，尚未按字节限流。
 - 本地 pdf.js 测试集扫描（不随仓库分发）见 [pdfjs-corpus.md](pdfjs-corpus.md)；
   问题文件清单见 [pdfjs-bug-list.md](pdfjs-bug-list.md)。
 - 各 PDF 版本（1.4–2.0）的注释字段差异与版本策略见
   [annotation-versions.md](annotation-versions.md)。
-- `app.rs` 已拆成 `app/` 子模块（~0.6k 行只剩状态/构造/入口）；`PdfReaderApp` 仍有
-  约 118 个字段，Runtime/SaveFlow/Markdown/AnnotationPdf 四组已分组；Phase 3 评估见
+- `app.rs` 已拆成 `app/` 子模块（~0.6k 行只剩状态/构造/入口）；`PdfReaderApp` 仍保留多个顶层状态组。状态分组评估见
   [state-grouping-evaluation.md](state-grouping-evaluation.md)；`view.rs` 生产 2008 行，
   测试已拆到 `view/tests.rs`；生产模块拆分评估见
   [view-split-evaluation.md](view-split-evaluation.md)。

@@ -158,10 +158,7 @@ impl PdfReaderApp {
     fn clear_session_interactions(&mut self) {
         self.commands.clear();
         self.events.clear();
-        self.visible.clear();
-        self.textures.clear();
-        self.band_since.clear();
-        self.last_plan.clear();
+        self.render.reset();
         self.note_dialog = None;
         self.custom_dialog = None;
         self.custom_hover = None;

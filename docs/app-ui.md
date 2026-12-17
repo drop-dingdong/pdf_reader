@@ -62,7 +62,7 @@
 4. pending_layout → session.set_layout  仅在用户切换布局时执行，初始布局在提交会话时设置
 5. apply_and_pump            session.handle(命令) + pump 事件
 6. 预览窗口判定（previewing）       缩放/旋转后 160ms 内不请求渲染
-7. ensure_textures            上传整页/块纹理；裁剪到"当前+两档底料"
+7. ensure_textures            按预算裁剪并上传缺失的可见内容和整页底图
 8. draw_toolbar             顶栏（三行；全屏时为悬浮 Area）
 9. draw_sidebar(ui, &mut session)    侧栏（目录 / 自定义preview 两个标签页）
 10. draw_status             底部状态栏
@@ -281,7 +281,9 @@
 * 内部图片用 `pd-img` 伪协议：图片 preview 的固定浮窗点 @，引用点标记右键「复制图片引用」；
   正文编辑窗口也可从「插入内部图片」列表追加。临时预览本身可点击或拖动固定。
   导出 Markdown 摘要时，已缓存的内部图片替换成 `data:image/png;base64,...`；内部存档仍保留引用。
-  只有打开的文字浮窗会解析/渲染引用；关闭后不再检测图片变化。sidecar v4/v5 保存
+  正文浮窗和启用 Markdown 的悬浮预览按记录 ID 共用图片。最后一个使用者关闭或关闭 Markdown 后，
+  下一次绘制释放相应的解码缓存和纹理。成功打开其他文档时清除旧文档的内部图片，打开失败保留原图。
+  sidecar v4/v5 保存
   `image_id`/`revision`，PNG 字节按需缓存（32 张/64MB 上限）。不加载本地/网络图片。
 * 滚轮/缩放在指针位于任意 Window（如正文编辑、帮助窗口）上时不驱动 PDF；
  多个浮窗重叠时，滚轮只归 z 轴最高的那个浮窗；画布拖动/点击仍可按原方式操作（编辑器窗口不是模态）。
@@ -324,15 +326,13 @@
 
 ## 7. 纹理上传与裁剪
 
-```text
-ensure_textures(allow_upload)
- targets = view::texture_pages(可见页 ±1 + 当前页)   // 上传与裁剪用同一集合
- for page in targets（最多 MAX_UPLOADS_PER_FRAME=2 页）:
-   upload_page(page)                // 整页图 + 该页所有已缓存块
- textures.retain_preview_scales(&pages, 当前渲染比例) // 每页三档
-```
+`PageRenderState` 跟踪可见页和页面纹理。目标范围含可见页、相邻页和当前页。
+`KeyedStore::retain_for_view` 优先保留可见内容，再安排整页底图和最近旧波段。
+同一张图只计一次，预取页的整页图也受预算约束。常规容量为 128 张，默认字节预算为 256 MiB，
+超过这两项限制时仍保留当前可见内容。调整方法和估算范围见 [渲染说明](rendering.md)。
 
-`allow_upload = false`（拖动期间）只做裁剪，松手后补齐。
+拖动期间只裁剪，松手后每帧最多上传 40 张。页面滚出视口后清除该页的等待时间和绘制决策。
+旋转角度或设备纹理单边限制改变时，清空旧网格的页面纹理。
 
 ## 8. 与核心的接口（只在会话上）
 
@@ -352,7 +352,7 @@ ensure_textures(allow_upload)
 | `PdfReaderApp::new_headless(clock, diag, initial)` | 无 `CreationContext` 也能构造（回放/测试） |
 | `Clock`（`clock.rs`） | 行为性截止时间（160ms 预览窗口、400ms 兜底、250ms 静默、高亮消退）统一读它；测试注入可推进的手动时钟。**耗时测量**仍用真实 `Instant::now()` |
 | `Diagnostics`（`diag.rs`） | 诊断去处：stderr 或内存缓冲（按动作分组） |
-| `last_plan: HashMap<PageIndex, PlanStamp>` | 每帧每页的画法快照（无条件记录），`[画法]` 边沿触发与回放断言共用 |
+| `render.last_plan: HashMap<PageIndex, PlanStamp>` | 每帧每页的画法快照（无条件记录），`[画法]` 边沿触发与回放断言共用 |
 | `KeyedStore::iter()` | 把 egui 的 `TextureId` 反查成 `RenderKey`（回放器据此判断"哪些格子是清晰层"） |
 | `view::region_device_rect` | 预览区域的像素矩形（唯一来源：拼图与断言共用） |
 
@@ -360,6 +360,4 @@ ensure_textures(allow_upload)
 
 * `app.rs` 已拆成 `app/` 子模块（~0.6k 行只剩状态/构造/入口）；`view.rs` 仍有 ~4.2k 行，拆分可行性见 [roadmap.md](roadmap.md)。
  新逻辑优先落 `view.rs`；`app.rs` 拆分见 [roadmap.md](roadmap.md)。
-* 上传与像素转换没有字节预算：`MAX_UPLOADS_PER_FRAME` 按**页**计，一页可能一次传几十块。
-* 纹理层按条目数限额（128），没有显存预算。
-* "决策 → 绘制"没有自动化测试（见 [`testing.md`](testing.md) §5）。
+* 每帧上传和像素转换的字节数仍随纹理尺寸变化。真实 GPU 上的延迟与显存占用需要真机观察。

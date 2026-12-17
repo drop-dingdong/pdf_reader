@@ -234,7 +234,7 @@ pub(super) fn texture_budget_bytes() -> u64 {
     std::env::var("PDF_READER_TEXTURE_BUDGET_MB")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
-        .map_or(TEXTURE_BUDGET_BYTES, |mb| mb * 1024 * 1024)
+        .map_or(TEXTURE_BUDGET_BYTES, |mb| mb.saturating_mul(1024 * 1024))
 }
 
 /// 纹理缓存容量（条目数）。真正的淘汰依据是"是否可见 + 波段"（`retain_for_view`），

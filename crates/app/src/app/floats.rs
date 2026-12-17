@@ -57,201 +57,88 @@ impl PdfReaderApp {
         ui: &mut egui::Ui,
         session: &mut DocumentSession,
     ) {
-        if !self.markdown_floats {
-            return;
-        }
-        let mut refs = Vec::new();
-        for window in &self.floats {
-            if let FloatContent::Text(text) = &window.content {
-                if !text.is_empty() {
-                    let cached = self
+        let mut active = std::collections::HashSet::new();
+        if self.markdown_floats {
+            for window in &self.floats {
+                if let FloatContent::Text(text) = &window.content {
+                    if let Some(prepared) = self
                         .markdown
                         .prepared
                         .get(&window.id)
-                        .filter(|prepared| prepared.source_hash == markdown_source_hash(text));
-                    let image_refs = cached
-                        .map(|prepared| prepared.image_refs.clone())
-                        .unwrap_or_else(|| crate::image_store::markdown_refs(text));
-                    for reference in image_refs {
-                        if !refs.contains(&reference) {
-                            refs.push(reference);
-                        }
+                        .filter(|prepared| prepared.source_hash == markdown_source_hash(text))
+                    {
+                        active.extend(prepared.image_refs.iter().map(|r| r.record_id.clone()));
+                    } else {
+                        active.extend(
+                            crate::image_store::markdown_refs(text)
+                                .into_iter()
+                                .map(|r| r.record_id),
+                        );
                     }
                 }
             }
-        }
-        // hover Markdown 也按用户开关参与图片解析；这是明确的 opt-in 路径。
-        if self.hover_preview_markdown {
-            if let Some((key, _)) = self.custom_hover {
-                if let Some(preview) = self.custom_previews.get(&key) {
-                    if let Some(text) = &preview.text {
-                        for reference in crate::image_store::markdown_refs(text) {
-                            if !refs.contains(&reference) {
-                                refs.push(reference);
-                            }
-                        }
-                    }
+            if self.hover_preview_markdown {
+                if let Some(text) = self
+                    .custom_hover
+                    .and_then(|(key, _)| self.custom_previews.get(&key))
+                    .and_then(|preview| preview.text.as_deref())
+                {
+                    active.extend(
+                        crate::image_store::markdown_refs(text)
+                            .into_iter()
+                            .map(|r| r.record_id),
+                    );
                 }
             }
         }
-        for reference in refs {
-            // 每次 owner 扫描都重新判定“这张图还能不能获取”。如果来源 preview 被删除、
-            // 或 dest mark 已不存在，就不能继续用 ImageStore 里的旧缓存（否则文字浮窗
-            // 仍显示已删除的图，且不会重新检测）。
-            let has_owner = self.custom_previews.values().any(|preview| {
-                preview.kind == CustomKind::Image && preview.image_id == reference.record_id
-            }) || self.dest_marks.iter().any(|marks| {
-                marks
-                    .iter()
-                    .any(|mark| mark.image_id == reference.record_id)
-            });
-            if !has_owner {
-                for revision in self.markdown.images.remove_record(&reference.record_id) {
-                    ui.ctx().forget_image(&crate::image_store::image_uri(
-                        &reference.record_id,
-                        revision,
-                    ));
-                }
-                ui.ctx().forget_image(&crate::image_store::image_uri(
-                    &reference.record_id,
-                    reference.revision,
-                ));
-                continue;
-            }
-            // 自定义图片 preview
-            if let Some((&key, preview)) = self
-                .custom_previews
-                .iter()
-                .find(|(_, preview)| preview.image_id == reference.record_id)
-            {
-                if preview.kind != CustomKind::Image {
-                    continue;
-                }
+        self.markdown.images.retain_displayed(&active);
+        for record_id in active {
+            // 一个来源只做一次查找和登记。旧 URI 由 loader 按记录 ID 解析，
+            // 无需为每个旧版本复制缓存条目或反复释放纹理。
+            if let Some((&key, preview)) = self.custom_previews.iter().find(|(_, preview)| {
+                preview.kind == CustomKind::Image && preview.image_id == record_id
+            }) {
                 let current = crate::image_store::ImageRef {
-                    record_id: preview.image_id.clone(),
+                    record_id,
                     revision: preview.image_revision,
                 };
                 self.markdown
                     .images
                     .set_revision(&current.record_id, current.revision);
-                if current == reference && self.markdown.images.get(&reference).is_some() {
-                    continue;
-                }
-                if current != reference {
-                    if let Some(png) = self.markdown.images.get(&current) {
-                        self.markdown.images.insert(&reference, png);
-                        ui.ctx().forget_image(&crate::image_store::image_uri(
-                            &reference.record_id,
-                            reference.revision,
-                        ));
-                        continue;
-                    }
-                }
-                if preview.snapshot.is_some() {
-                    // 字节被 LRU 淘汰：丢弃显示纹理，重新生成并登记。
-                    if let Some(preview) = self.custom_previews.get_mut(&key) {
-                        preview.snapshot = None;
-                    }
-                }
-                self.ensure_custom_snapshot(ui, session, key);
-                // 旧 Markdown 引用可能还带旧 revision：把当前图作为别名登记，
-                // 避免改正文；下次编辑/导出时可再迁移 URI。
-                if current != reference {
-                    if let Some(png) = self.markdown.images.get(&current) {
-                        self.markdown.images.insert(&reference, png);
-                        ui.ctx().forget_image(&crate::image_store::image_uri(
-                            &reference.record_id,
-                            reference.revision,
-                        ));
-                    }
+                if !self.markdown.images.available(&current) {
+                    self.custom_previews[&key].snapshot = None;
+                    self.ensure_custom_snapshot(ui, session, key);
                 }
                 continue;
             }
-            // 被引用点
-            let found = self
+            let target = self
                 .dest_marks
                 .iter()
                 .enumerate()
                 .find_map(|(page, marks)| {
                     marks
                         .iter()
-                        .position(|mark| mark.image_id == reference.record_id)
+                        .position(|mark| mark.image_id == record_id)
                         .map(|index| (page, index))
                 });
-            if let Some((page_index, index)) = found {
-                let Some(mark) = self
-                    .dest_marks
-                    .get(page_index)
-                    .and_then(|marks| marks.get(index))
-                else {
-                    continue;
-                };
-                let (rect, scale, image_id, revision) = (
-                    mark.rect,
-                    mark.scale,
-                    mark.image_id.clone(),
-                    mark.image_revision,
-                );
+            if let Some((page, index)) = target {
+                let mark = &mut self.dest_marks[page][index];
                 let current = crate::image_store::ImageRef {
-                    record_id: image_id.clone(),
-                    revision,
+                    record_id,
+                    revision: mark.image_revision,
                 };
                 self.markdown
                     .images
                     .set_revision(&current.record_id, current.revision);
-                if current == reference && self.markdown.images.get(&reference).is_some() {
-                    continue;
+                if !self.markdown.images.available(&current) {
+                    mark.snapshot = None;
+                    self.ensure_dest_snapshot(ui, session, PageIndex::new(page as u32), index);
                 }
-                if current != reference {
-                    if let Some(png) = self.markdown.images.get(&current) {
-                        self.markdown.images.insert(&reference, png);
-                        ui.ctx().forget_image(&crate::image_store::image_uri(
-                            &reference.record_id,
-                            reference.revision,
-                        ));
-                        continue;
-                    }
-                }
-                if mark.snapshot.is_some() {
-                    if let Some(mark) = self
-                        .dest_marks
-                        .get_mut(page_index)
-                        .and_then(|marks| marks.get_mut(index))
-                    {
-                        mark.snapshot = None;
-                    }
-                }
-                let register = current.clone();
-                let texture = self.preview_texture(
-                    ui,
-                    session,
-                    PageIndex::new(page_index as u32),
-                    rect,
-                    scale,
-                    format!("dest-ref-{page_index}-{index}"),
-                    "被引用点",
-                    Some(register.clone()),
-                );
-                if let Some(texture) = texture {
-                    if let Some(mark) = self
-                        .dest_marks
-                        .get_mut(page_index)
-                        .and_then(|marks| marks.get_mut(index))
-                    {
-                        mark.snapshot = Some(texture);
-                    }
-                }
-                if current != reference {
-                    if let Some(png) = self.markdown.images.get(&register) {
-                        self.markdown.images.insert(&reference, png);
-                        ui.ctx().forget_image(&crate::image_store::image_uri(
-                            &reference.record_id,
-                            reference.revision,
-                        ));
-                    }
-                }
+            } else {
+                self.markdown.images.remove_record(&record_id);
             }
         }
+        self.markdown.images.flush_invalidated(ui.ctx());
     }
 
     /// 为"**正在显示**、但还缺预览图"的自定义图片 preview 重试生成。
@@ -1136,6 +1023,7 @@ impl PdfReaderApp {
             ));
         }
         egui_extras::install_image_loaders(ctx);
+        self.markdown.images.flush_invalidated(ctx);
     }
 
     /// 取走公式后端的首次失败错误，写入状态栏（短暂提示，后续消息可顶替）。
@@ -1191,7 +1079,7 @@ impl PdfReaderApp {
     /// 这里只负责"把内容空间的点交给它"，以及把结果翻译成命令
     /// （[`crate::view::commands_for_destination`]：有落点 → 居中，无落点 → 顶部对齐）。
     pub(super) fn follow_link(&mut self, session: &DocumentSession, content: Point) -> bool {
-        for page in self.visible.clone() {
+        for page in self.render.visible.clone() {
             let Some(placement) = session.placement(page).copied() else {
                 continue;
             };

@@ -68,7 +68,7 @@ impl PdfReaderApp {
         session: &DocumentSession,
         content: Point,
     ) -> Option<(PageIndex, Point)> {
-        for &page in &self.visible {
+        for &page in &self.render.visible {
             let Some(placement) = session.placement(page) else {
                 continue;
             };
@@ -454,7 +454,7 @@ impl PdfReaderApp {
         }
         let zoom = session.state().zoom.max(0.01);
         let tolerance = ANNOTATION_HIT_TOLERANCE_PX / zoom;
-        for page in self.visible.clone() {
+        for page in self.render.visible.clone() {
             let Some(placement) = session.placement(page) else {
                 continue;
             };

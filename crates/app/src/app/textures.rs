@@ -1,16 +1,101 @@
-//! `app::textures`：从 `app.rs` 拆出的 egui 胶水（Phase 1 纯移动，无行为变化）。
+//! 页面纹理、可见页和绘制状态随文档会话一起释放。
 
 use super::*;
 
 use crate::view::{
-    color_image, compose_region_snapshot, desired_textures, texture_pages, tile_view_rect,
-    PageFacts, PageShape,
+    color_image, compose_region_snapshot, texture_pages, tile_view_rect, Desired, PageFacts,
+    PageShape, PlanStamp,
 };
 use eframe::egui;
+use std::collections::HashMap;
 use std::sync::Arc;
 
+/// 页面渲染资源。纹理可保留相邻页，等待时间与绘制决策只属于连续可见的页。
+pub(super) struct PageRenderState {
+    pub(super) textures: KeyedStore<egui::TextureHandle>,
+    pub(super) visible: Vec<PageIndex>,
+    pub(super) last_plan: HashMap<PageIndex, PlanStamp>,
+    pub(super) band_since: HashMap<PageIndex, (u32, std::time::Instant)>,
+    pub(super) last_retain: Desired,
+    budget_warned: bool,
+    rotation: Rotation,
+    max_side: u32,
+}
+
+impl PageRenderState {
+    pub(super) fn new(bytes: u64) -> Self {
+        let mut textures = KeyedStore::with_bytes(TEXTURE_CAPACITY, crate::view::texture_bytes);
+        textures.set_max_bytes(bytes);
+        Self {
+            textures,
+            visible: Vec::new(),
+            last_plan: HashMap::new(),
+            band_since: HashMap::new(),
+            last_retain: Desired::default(),
+            budget_warned: false,
+            rotation: Rotation::None,
+            max_side: 0,
+        }
+    }
+
+    pub(super) fn set_budget(&mut self, bytes: u64) {
+        self.textures.set_max_bytes(bytes);
+        self.budget_warned = false;
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::new(self.textures.max_bytes());
+    }
+
+    fn begin_frame(&mut self, rotation: Rotation, max_side: u32) {
+        // 单边限制改变时，相同的行列号可能对应不同的块边界。
+        if self.max_side != max_side || self.rotation != rotation {
+            self.max_side = max_side;
+            self.rotation = rotation;
+            self.textures.clear();
+            self.last_plan.clear();
+            self.band_since.clear();
+        } else {
+            self.last_plan.retain(|page, _| self.visible.contains(page));
+            self.band_since
+                .retain(|page, _| self.visible.contains(page));
+        }
+    }
+
+    /// 返回"该页当前波段**第一块就绪**以来"的毫秒数（0 = 还没有任何块就绪）。
+    ///
+    /// 计时起点刻意选在"第一块就绪"而不是"波段变化"：
+    /// * 慢手势（滚轮按住 1 秒以上）期间不断改波段，若从波段变化开始计时，
+    ///   等渲染真正开始时早已超时 —— 第一块一到就触发兜底，白块又回来了；
+    /// * 从"第一块"开始计时，语义正好是"用户已经看到半张图多久了"。
+    ///
+    /// 波段不变就不重置：同波段内滚动时新块本来就要现渲染，
+    /// 等过 [`view::READY_TIMEOUT_MS`] 后应显示"已就绪 + 补白"，而不是一直糊着（D-96）。
+    pub(super) fn note_band_wait(
+        &mut self,
+        page: PageIndex,
+        scale_milli: u32,
+        ready: usize,
+        now: std::time::Instant,
+    ) -> u64 {
+        if ready == 0 {
+            self.band_since.remove(&page);
+            return 0;
+        }
+        match self.band_since.get(&page) {
+            Some((milli, since)) if *milli == scale_milli => {
+                now.saturating_duration_since(*since).as_millis() as u64
+            }
+            _ => {
+                self.band_since.insert(page, (scale_milli, now));
+                0
+            }
+        }
+    }
+}
+
 impl PdfReaderApp {
-    /// 让纹理层与"这一帧该有的纹理"（[`desired_textures`]）对账（D-112）。
+    /// 让纹理层与"这一帧该有的纹理"（[`KeyedStore::retain_for_view`]）对账（D-112）。
     ///
     /// 三个步骤，顺序固定：
     /// 1. **算** `desired`：唯一决定"GPU 里该有哪些键"的地方（纯函数，每帧算，成本几微秒）；
@@ -30,10 +115,12 @@ impl PdfReaderApp {
         if session.max_texture_side() != max_side {
             session.set_max_texture_side(max_side);
         }
-        self.visible.clear();
-        session.visible_pages(&mut self.visible);
+        self.render.visible.clear();
+        session.visible_pages(&mut self.render.visible);
+        self.render
+            .begin_frame(session.state().user_rotation, max_side);
         let targets = texture_pages(
-            &self.visible,
+            &self.render.visible,
             session.state().current_page,
             session.page_count(),
         );
@@ -55,6 +142,8 @@ impl PdfReaderApp {
                     RenderKey::new(*page, session.render_scale(*page), placement.rotation)
                         .scale_milli;
                 let shape = match session.tile_grid(*page) {
+                    // 邻页只预取，整页图可作为底料，不能挤占当前画面的预算。
+                    None if !self.render.visible.contains(page) => PageShape::TilesHidden,
                     None => PageShape::Whole,
                     Some(_) => match session.visible_tiles(*page) {
                         Some((col0, row0, col1, row1)) => PageShape::Tiles(col0, row0, col1, row1),
@@ -77,8 +166,8 @@ impl PdfReaderApp {
                 Some((fact.page, fact.rotation, placement.page_size))
             })
             .collect();
-        let existing = self.textures.keys_newest_first();
-        let desired = desired_textures(&facts, &existing, self.textures.max_bytes(), |key| {
+        // ---- 2. 保留集合和上传列表共用一次预算计算 ----
+        let desired = self.render.textures.retain_for_view(&facts, |key| {
             let Some((_, _, page_size)) = page_sizes
                 .iter()
                 .find(|(page, rotation, _)| *page == key.page && *rotation == key.rotation)
@@ -87,9 +176,6 @@ impl PdfReaderApp {
             };
             texture_key_bytes(*page_size, key.rotation, max_side, key)
         });
-
-        // ---- 2. 删 ----
-        self.textures.keep_only(&desired.keep);
 
         // ---- 3. 传 ----
         let mut uploaded = 0usize;
@@ -108,17 +194,17 @@ impl PdfReaderApp {
         }
 
         // 软上限：当前视口自身就超预算时只报告一次（这台机器的显示需求超出预算）
-        if desired.over_budget && !self.runtime.budget_warned {
-            self.runtime.budget_warned = true;
+        if desired.over_budget && !self.render.budget_warned {
+            self.render.budget_warned = true;
             if self.runtime.diag.enabled() {
                 self.runtime.diag.line(format!(
                     "[贴图] 纹理超出预算：当前视口需要 {:.1}MB > 预算 {:.0}MB（不淘汰当前视口，只提示）",
                     desired.must_bytes as f64 / (1024.0 * 1024.0),
-                    self.textures.max_bytes() as f64 / (1024.0 * 1024.0)
+                    self.render.textures.max_bytes() as f64 / (1024.0 * 1024.0)
                 ));
             }
         }
-        self.runtime.last_retain = desired;
+        self.render.last_retain = desired;
         uploaded
     }
 
@@ -176,7 +262,7 @@ impl PdfReaderApp {
     }
 
     pub(super) fn upload(&mut self, ctx: &egui::Context, key: RenderKey, image: &Arc<RasterImage>) {
-        if self.textures.contains(&key) {
+        if self.render.textures.contains(&key) {
             return;
         }
         // 全项目唯一的像素格式转换点：**一遍**完成（见 view::color_image 的说明）
@@ -191,7 +277,7 @@ impl PdfReaderApp {
             egui::TextureOptions::LINEAR,
         );
         self.runtime.last_upload_ms += started.elapsed().as_secs_f64() * 1000.0;
-        self.textures.insert(key, texture);
+        self.render.textures.insert(key, texture);
     }
 
     /// 按**记录的分辨率**取得某页某区域的预览图；缺像素就**提交渲染**并返回 `None`（D-101）。
@@ -338,15 +424,77 @@ impl PdfReaderApp {
         if let Some(image_ref) = image_ref {
             if let Some(png) = crate::image_store::encode_png(&image) {
                 self.markdown.images.insert(&image_ref, png);
-                ui.ctx().forget_image(&crate::image_store::image_uri(
-                    &image_ref.record_id,
-                    image_ref.revision,
-                ));
             }
         }
         Some(
             ui.ctx()
                 .load_texture(texture_name, image, egui::TextureOptions::LINEAR),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::{PageDraw, Preview};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn page_history_only_survives_continuous_visibility() {
+        let mut render = PageRenderState::new(1024);
+        let start = Instant::now();
+        for index in 0..1_000 {
+            let page = PageIndex::new(index);
+            render.visible = vec![page];
+            render.begin_frame(Rotation::None, 4096);
+            assert!(render.last_plan.is_empty() && render.band_since.is_empty());
+            assert_eq!(render.note_band_wait(page, 4000, 1, start), 0);
+            render.last_plan.insert(
+                page,
+                PlanStamp {
+                    plan: PageDraw::Tiles,
+                    band: 4000,
+                    partial: false,
+                    ready: 1,
+                    total: 1,
+                    waited_ms: 0,
+                    preview: Preview::None,
+                },
+            );
+            render.begin_frame(Rotation::None, 4096);
+            assert_eq!(render.last_plan.len(), 1);
+            assert_eq!(
+                render.note_band_wait(page, 4000, 1, start + Duration::from_millis(450)),
+                450
+            );
+        }
+        render.begin_frame(Rotation::Clockwise90, 4096);
+        assert!(render.last_plan.is_empty() && render.band_since.is_empty());
+    }
+
+    #[test]
+    fn session_reset_releases_egui_textures_and_preserves_configured_budget() {
+        let mut render = PageRenderState::new(1024);
+        let ctx = egui::Context::default();
+        render.begin_frame(Rotation::None, 4096);
+        let key = RenderKey::new(PageIndex::FIRST, Scale::IDENTITY, Rotation::None);
+        let texture = ctx.load_texture(
+            "page",
+            egui::ColorImage::filled([3, 4], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let id = texture.id();
+        render.textures.insert(key, texture);
+        render.visible.push(key.page);
+        render.budget_warned = true;
+        render.last_retain.keep.insert(key);
+        assert_eq!(render.textures.bytes(), 48);
+        assert!(ctx.tex_manager().read().meta(id).is_some());
+        render.reset();
+        assert_eq!(render.textures.max_bytes(), 1024);
+        assert!(render.visible.is_empty() && render.last_retain.keep.is_empty());
+        assert_eq!(render.textures.bytes(), 0);
+        assert!(!render.budget_warned);
+        assert!(ctx.tex_manager().read().meta(id).is_none());
     }
 }

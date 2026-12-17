@@ -1329,7 +1329,7 @@ pub enum PageShape {
     Whole,
     /// 分块且可见：这些块。
     Tiles(u32, u32, u32, u32),
-    /// 分块但不可见（预取页）：A 类为空。
+    /// 不可见的预取页，没有必需瓦片或整页图，仍可保留整页底料。
     TilesHidden,
 }
 
@@ -1394,11 +1394,22 @@ impl Desired {
 /// * C 旧内容 —— 对每页取"现有键里与当前比例最近的那一档"（只留不上传）。
 ///
 /// 预算语义：A 永不淘汰（软上限，`over_budget` 报告）；其余按 **B 优先、C 其后**，
-/// 类内按 `existing` 的顺序（**最新在前**）保留，放不下的整批丢弃并计入 `dropped_bytes`。
+/// 类内按 `existing` 的顺序（**最新在前**）保留，放不下的键计入 `dropped_bytes`。
 pub fn desired_textures(
     pages: &[PageFacts],
     existing: &[RenderKey],
     budget: u64,
+    size_of: impl Fn(&RenderKey) -> u64,
+) -> Desired {
+    plan_textures(pages, existing, budget, usize::MAX, size_of)
+}
+
+/// 同时约束字节与条目数。当前视口即使超过两项预算也必须能完整上传。
+fn plan_textures(
+    pages: &[PageFacts],
+    existing: &[RenderKey],
+    budget: u64,
+    capacity: usize,
     size_of: impl Fn(&RenderKey) -> u64,
 ) -> Desired {
     let mut desired = Desired::default();
@@ -1449,7 +1460,7 @@ pub fn desired_textures(
     bed.dedup();
 
     // ---- C：每页"最近一个旧波段"里现有的键（只留，不上传）----
-    let mut old: Vec<RenderKey> = Vec::new();
+    let mut old = HashSet::new();
     for fact in pages {
         let mut nearest: Option<u32> = None;
         for key in existing {
@@ -1470,102 +1481,55 @@ pub fn desired_textures(
                     && key.rotation == fact.rotation
                     && key.scale_milli == scale
                 {
-                    old.push(*key);
+                    old.insert(*key);
                 }
             }
         }
     }
 
-    // ---- 组装 keep 与"该上传的" ----
-    let add = |key: RenderKey, class: TextureClass, desired: &mut Desired| {
-        if desired.keep.insert(key) {
-            let bytes = size_of(&key);
-            match class {
-                // A 是"让画面变清楚"的那一类：缺了必须传，否则永远停在糊的预览上
-                TextureClass::Must => {
-                    desired.must_bytes += bytes;
-                    if !present.contains(&key) {
-                        desired.upload.push(key);
-                    }
-                }
-                TextureClass::Bed => {
-                    desired.bed_bytes += bytes;
-                    if !present.contains(&key) {
-                        desired.upload.push(key);
-                    }
-                }
-                // C 只保留、永不上传（它只是缩放过场的顶替，缺了不影响正确性）
-                TextureClass::Old => desired.old_bytes += bytes,
-            }
+    // 同一个整页键可能同时出现在当前页、底料和旧档中。按优先级只计一次，
+    // 连被拒绝的键也记下，避免重复扣减预算或重复统计裁剪量。
+    let mut seen = HashSet::new();
+    let mut admit = |key: RenderKey, class: TextureClass| {
+        if !seen.insert(key) {
+            return;
+        }
+        let bytes = size_of(&key);
+        let full = desired.keep.len() >= capacity
+            || (budget != 0 && bytes > budget.saturating_sub(desired.keep_bytes()));
+        if class != TextureClass::Must && full {
+            desired.dropped_bytes += bytes;
+            return;
+        }
+        desired.keep.insert(key);
+        match class {
+            TextureClass::Must => desired.must_bytes += bytes,
+            TextureClass::Bed => desired.bed_bytes += bytes,
+            TextureClass::Old => desired.old_bytes += bytes,
+        }
+        if class != TextureClass::Old && !present.contains(&key) {
+            desired.upload.push(key);
         }
     };
-    for key in &must {
-        add(*key, TextureClass::Must, &mut desired);
+    for key in must {
+        admit(key, TextureClass::Must);
     }
-    for key in &bed {
-        add(*key, TextureClass::Bed, &mut desired);
-    }
-    let old_keys = old;
-    for key in &old_keys {
-        add(*key, TextureClass::Old, &mut desired);
-    }
-
-    // ---- 预算 ----
-    if budget == 0 {
-        return desired;
-    }
-    if desired.must_bytes >= budget {
-        // 软上限：A 本身放不下 —— 只留 A，B/C 全让位，只报告
-        desired.over_budget = true;
-        let before = desired.keep_bytes();
-        desired.keep.retain(|key| must.contains(key));
-        desired.bed_bytes = 0;
-        desired.old_bytes = 0;
-        // 只允许上传 A：否则连"当前视口"都传不上去，画面永远是白的
-        desired.upload.retain(|key| must.contains(key));
-        desired.dropped_bytes = before.saturating_sub(desired.must_bytes);
-        return desired;
-    }
-    let mut remaining = budget - desired.must_bytes;
-    // B 优先：现有纹理（"最新在前"）先保，其次是还没上传的底料（也要给它留额度）
-    let mut kept_bed: HashSet<RenderKey> = HashSet::new();
-    for key in existing.iter().chain(bed.iter()) {
-        if !bed.contains(key) {
-            continue;
-        }
-        let bytes = size_of(key);
-        if bytes <= remaining {
-            remaining -= bytes;
-            kept_bed.insert(*key);
+    // 已有底料优先，尚未上传的底料按页号和比例补齐，最后才保留旧档。
+    let beds: HashSet<_> = bed.iter().copied().collect();
+    for &key in existing {
+        if beds.contains(&key) {
+            admit(key, TextureClass::Bed);
         }
     }
-    let mut kept_old: HashSet<RenderKey> = HashSet::new();
-    for key in existing {
-        if !old_keys.contains(key) {
-            continue;
-        }
-        let bytes = size_of(key);
-        if bytes <= remaining {
-            remaining -= bytes;
-            kept_old.insert(*key);
+    for key in bed {
+        admit(key, TextureClass::Bed);
+    }
+    for &key in existing {
+        if old.contains(&key) {
+            admit(key, TextureClass::Old);
         }
     }
-    let before = desired.keep_bytes();
-    desired
-        .keep
-        .retain(|key| must.contains(key) || kept_bed.contains(key) || kept_old.contains(key));
-    desired.bed_bytes = bed
-        .iter()
-        .filter(|key| desired.keep.contains(*key))
-        .map(&size_of)
-        .sum();
-    desired.old_bytes = old_keys
-        .iter()
-        .filter(|key| desired.keep.contains(*key))
-        .map(size_of)
-        .sum();
-    desired.upload.retain(|key| desired.keep.contains(key));
-    desired.dropped_bytes = before.saturating_sub(desired.keep_bytes());
+    desired.over_budget = budget != 0 && desired.must_bytes > budget;
     desired
 }
 
@@ -1574,6 +1538,8 @@ pub struct KeyedStore<V> {
     entries: HashMap<RenderKey, V>,
     order: VecDeque<RenderKey>,
     capacity: usize,
+    /// 本帧计划的条目数。大视口的必需项可临时突破常规容量。
+    planned: usize,
     /// 当前占用的字节数（由构造时给的 `bytes_of` 算出）。诊断与预算用（D-109）。
     bytes: u64,
     /// 单个值占多少字节（测试替身恒为 0）。
@@ -1603,6 +1569,7 @@ impl<V> KeyedStore<V> {
             entries: HashMap::new(),
             order: VecDeque::new(),
             capacity: capacity.max(1),
+            planned: 0,
             bytes: 0,
             bytes_of,
             max_bytes: 0,
@@ -1692,7 +1659,7 @@ impl<V> KeyedStore<V> {
         }
         self.bytes += cost;
         self.touch(key);
-        while self.entries.len() > self.capacity {
+        while self.entries.len() > self.capacity.max(self.planned) {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
@@ -1930,10 +1897,10 @@ impl<V> KeyedStore<V> {
         size_of: impl Fn(&RenderKey) -> u64,
     ) -> Desired {
         // LRU 顺序里"最新在前"：预算裁剪时先保新的
-        let existing: Vec<RenderKey> = self.order.iter().rev().copied().collect();
-        let desired = desired_textures(pages, &existing, self.max_bytes, &size_of);
-        self.retain(|key| desired.keep.contains(key));
-        self.refresh_bytes();
+        let existing = self.keys_newest_first();
+        let desired = plan_textures(pages, &existing, self.max_bytes, self.capacity, size_of);
+        self.planned = desired.keep.len();
+        self.keep_only(&desired.keep);
         desired
     }
 
@@ -1941,6 +1908,7 @@ impl<V> KeyedStore<V> {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+        self.planned = 0;
         self.bytes = 0;
     }
 

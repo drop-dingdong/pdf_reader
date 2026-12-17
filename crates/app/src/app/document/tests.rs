@@ -58,7 +58,8 @@ fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
         page: PageIndex::FIRST,
         id: 0,
     });
-    app.band_since
+    app.render
+        .band_since
         .insert(PageIndex::FIRST, (1000, app.runtime.clock.now()));
     app.page_edit = Some("3".into());
     app.save_flow.pending_save = true;
@@ -73,7 +74,7 @@ fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
     assert!(app.search_input.is_empty() && app.annotation_search.is_empty());
     assert!(app.runtime.last_visible.is_empty() && app.runtime.preview_until.is_none());
     assert!(app.markdown.hover_key.is_none() && app.markdown.images.is_empty());
-    assert!(app.band_since.is_empty() && !app.save_flow.pending_save);
+    assert!(app.render.band_since.is_empty() && !app.save_flow.pending_save);
     assert_eq!(app.session.as_ref().unwrap().page_count(), 1);
     // A 的恢复还没执行，立即切回也不能把第 1 页覆盖到阅读记录里。
     app.open(&a, None);
@@ -287,4 +288,73 @@ fn frame_switch_replaces_queued_view_commands_before_dispatch() {
     assert_eq!(session.state().current_page, PageIndex::new(2));
     assert_eq!(session.state().zoom, 1.5);
     assert!(session.viewport().scroll.x > 0.0);
+}
+
+#[test]
+fn switching_documents_forgets_decoded_internal_images_in_the_same_context() {
+    use crate::image_store::{encode_png, ImageRef};
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let b = Sample::Many.write(&dir.0).unwrap();
+    let mut app = reader();
+    let ctx = egui::Context::default();
+    let uri = "pd-img://shared?rev=1";
+    let image = ImageRef {
+        record_id: "shared".into(),
+        revision: 1,
+    };
+    let load = || {
+        let start = std::time::Instant::now();
+        loop {
+            let poll = ctx.try_load_texture(
+                uri,
+                egui::TextureOptions::LINEAR,
+                egui::load::SizeHint::Width(2),
+            );
+            if !matches!(poll, Ok(egui::load::TexturePoll::Pending { .. })) {
+                break poll;
+            }
+            assert!(start.elapsed().as_secs() < 5, "PNG 解码超时");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    app.open(&a, None);
+    app.ensure_image_loaders(&ctx);
+    let png = encode_png(&egui::ColorImage::filled([2, 2], egui::Color32::RED)).unwrap();
+    app.markdown.images.insert(&image, png);
+    assert!(matches!(load(), Ok(egui::load::TexturePoll::Ready { .. })));
+    // PNG 淘汰后，egui 仍持有已解码的纹理，不能靠遍历 PNG 缓存清理它。
+    for revision in 0..40 {
+        app.markdown.images.insert(
+            &ImageRef {
+                record_id: "other".into(),
+                revision,
+            },
+            Arc::from([1, 2, 3]),
+        );
+    }
+    assert!(app.markdown.images.get(&image).is_none());
+    assert!(app.markdown.images.available(&image));
+    app.open(&dir.0.join("missing.pdf"), None);
+    app.ensure_image_loaders(&ctx);
+    assert!(matches!(load(), Ok(egui::load::TexturePoll::Ready { .. })));
+    app.open(&b, None);
+    assert!(app.error.is_none());
+    app.ensure_image_loaders(&ctx);
+    assert!(app.markdown.images.is_empty());
+    assert!(load().is_err(), "新文档不能命中上一文档相同 URI 的纹理");
+    let png = encode_png(&egui::ColorImage::filled([3, 4], egui::Color32::BLUE)).unwrap();
+    app.markdown.images.insert(&image, png);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = load() else {
+        panic!("新文档未加载自己的图片")
+    };
+    assert_eq!(texture.size, egui::vec2(3.0, 4.0));
+    app.markdown.images.retain_displayed(&Default::default());
+    app.markdown.images.flush_invalidated(&ctx);
+    assert!(ctx.tex_manager().read().meta(texture.id).is_none());
+    assert!(app.markdown.images.get(&image).is_some());
 }
