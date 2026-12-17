@@ -374,7 +374,13 @@ fn closing_after_copy_without_notes_waits_for_save_and_preserves_backup() {
     let mut reopened = reader();
     reopened.open(&copy, None);
     assert_eq!(
-        reopened.custom_previews.last().unwrap().text.as_deref(),
+        reopened
+            .custom_previews
+            .values()
+            .last()
+            .unwrap()
+            .text
+            .as_deref(),
         Some("关闭前的笔记")
     );
 }

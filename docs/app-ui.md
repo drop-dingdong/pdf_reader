@@ -19,6 +19,7 @@
 | `app/canvas/` | `mod.rs` 编排、`paint.rs` 绘制、`interact.rs` 点击和滚轮、[`drag.rs`](../crates/app/src/app/canvas/drag.rs) 拖动 | 回放 + 人工 |
 | [`app/toolbar.rs`](../crates/app/src/app/toolbar.rs) (~0.6k) | 顶栏三行（文件菜单 / 视图开关 / 页与缩放） | 人工 |
 | [`app/sidebar.rs`](../crates/app/src/app/sidebar.rs) (~0.6k) | 搜索栏、目录、自定义 preview 列表 | 人工 |
+| [`app/previews.rs`](../crates/app/src/app/previews.rs) | 自定义预览的会话键、链接、顺序及浮窗唤出 | `float_link_tests` + 人工 |
 | [`app/floats.rs`](../crates/app/src/app/floats.rs) (~1.1k) | 浮窗绘制/打开/关闭/正文内容；指针归属（`topmost_float_at`/`canvas_hover_allowed`） | 无窗口测试 + 人工 |
 | [`app/hover.rs`](../crates/app/src/app/hover.rs) (~0.4k) | 悬停预览（含 hover MD） | 人工 |
 | [`app/body_editor.rs`](../crates/app/src/app/body_editor.rs) (~0.5k) | 正文编辑器与未保存确认 | 无窗口测试 + 人工 |
@@ -241,8 +242,9 @@
 
 ## 5. 浮窗（`Float`）
 
-* 内容：`FloatContent::{Text, Image}`；`custom: Option<usize>` 记录来源（侧栏 Pin 条目）；
- `origin: Option<(PageIndex, usize)>` 记录来源（链接目的地）。
+* 浮窗用 `FloatContent::{Text, Image}` 表示内容，`FloatOwner` 标明注释 ID 或自定义预览键。
+  引用点浮窗另用 `origin` 保存页码和页内下标。删除一条预览只清理它的浮窗、缓存和截图目标。
+  删除前面的条目时，已打开的浮窗、题目和正文编辑器仍指向原记录。
 * **尺寸权威来自浮窗自身**（`Float.body`）：只在创建与拖右下角改大小时写入，
  回写到记录（`body_size`），**不从矩形反算**（避免亚像素误差逐帧漂移）。
 * 标题栏按钮（SVG 图标）：关闭、编辑文字、复制引用链接、跳到来源；
@@ -262,7 +264,12 @@
  写回 `/Contents` 全部不变；`Float.body` 不因开关变化。
  正文默认允许选词/复制，因此双击文字可能先选中词；**标题栏编辑图标** 是稳定入口，打开统一的正式编辑窗口。
  编辑器高度跟随窗口、按钮固定在底部；每次打开换一个滚动会话（不同文本不继承滚动位置），
- 窗口大小仍由 egui 记忆。编辑草稿与已保存内容不同时，关闭浮窗/切换文件会先确认。
+ 窗口大小仍由 egui 记忆。
+* 正文窗口的「保存」或 `Ctrl+Enter` 将修改提交到文档，`Ctrl+S` 再写入磁盘。正文编辑期间暂停文档撤销和重做。
+  有修改时删除当前来源会被拒绝，编辑器保留草稿并提示先保存或取消。仍可删除其他条目。
+  点编辑器或所属浮窗的关闭按钮、切换文件或退出软件时，先确认有修改的草稿。
+  在确认框中点「取消」或按 `Esc` 会返回编辑。选择「保存并继续」后若提交失败，保留草稿并停止后续操作。
+  在正文编辑器直接点「取消」或按 `Esc` 会放弃草稿。
 * 正文内是独立的 `ScrollArea`，且**填满 body 高度**：短内容也把横向滚动条放在浮窗底部；
  改变浮窗大小只需重新排版（正文每帧渲染，不依赖旧尺寸缓存）。
  标题栏拖动窗口，正文滚动/点链接；右下角缩放手柄与滚动条错开。

@@ -180,8 +180,6 @@ impl PdfReaderApp {
         self.next_float_id = 1;
         self.editing_title = None;
         self.editing_body = None;
-        self.body_edit_cursor = None;
-        self.focus_body_edit = false;
         self.markdown.reset_for_session();
         self.password_for = None;
         self.password_input.clear();

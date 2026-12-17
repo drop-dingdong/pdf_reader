@@ -1,9 +1,17 @@
-//! `app::body_editor`：从 `app.rs` 拆出的 egui 胶水（Phase 1 纯移动，无行为变化）。
+//! 正文草稿始终绑定原记录。只有成功提交或明确放弃后才执行挂起操作。
 
 use super::*;
 
 use eframe::egui;
 use egui::{Color32, Id};
+
+pub(super) struct BodyDraft {
+    owner: FloatOwner,
+    text: String,
+    focus: bool,
+    initial_cursor: Option<usize>,
+    error: Option<String>,
+}
 
 impl PdfReaderApp {
     /// 打开正文编辑窗口；每次换一个会话号，使编辑区滚动位置从顶部开始。
@@ -14,10 +22,17 @@ impl PdfReaderApp {
         cursor: Option<usize>,
         ctx: &egui::Context,
     ) {
+        if self.editing_body.is_some() || self.body_source(owner).is_none() {
+            return;
+        }
         self.body_edit_session = self.body_edit_session.wrapping_add(1).max(1);
-        self.body_edit_cursor = Some(cursor.unwrap_or(0));
-        self.editing_body = Some((owner, text));
-        self.focus_body_edit = true;
+        self.editing_body = Some(BodyDraft {
+            owner,
+            text,
+            focus: true,
+            initial_cursor: Some(cursor.unwrap_or(0)),
+            error: None,
+        });
         ctx.request_repaint();
     }
 
@@ -27,39 +42,31 @@ impl PdfReaderApp {
     /// 长文本会被截断且无法滚动。这里用可调整大小的 `Window` + 内部
     /// `ScrollArea`，编辑区独立于浮窗尺寸；保存仍走 `SetBody`/`SetPreviewBody`。
     pub(super) fn draw_body_editor(&mut self, ctx: &egui::Context) {
-        let Some((owner, _)) = self.editing_body.clone() else {
+        let Some(draft) = self.editing_body.take() else {
             return;
         };
+        let BodyDraft {
+            owner,
+            mut text,
+            mut focus,
+            mut initial_cursor,
+            error,
+        } = draft;
         let title = match owner {
-            FloatOwner::Custom(index) => match self.custom_previews.get(index) {
-                Some(preview) if preview.title.is_empty() => "自定义preview".to_string(),
-                Some(preview) => preview.title.clone(),
-                None => {
-                    self.editing_body = None;
-                    return;
-                }
-            },
-            FloatOwner::Annotation(id) => match self.annotations.get(id) {
-                Some(_) => format!("标注 #{}", id.get()),
-                None => {
-                    self.editing_body = None;
-                    return;
-                }
-            },
-            FloatOwner::None => {
-                self.editing_body = None;
-                return;
-            }
+            FloatOwner::Custom(key) => self
+                .custom_previews
+                .get(&key)
+                .map(|p| p.title.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("自定义preview")
+                .to_owned(),
+            FloatOwner::Annotation(id) => format!("标注 #{}", id.get()),
+            FloatOwner::None => "来源不可用".into(),
         };
-        let Some((_, draft)) = self.editing_body.take() else {
-            return;
-        };
-        let mut text = draft;
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
-        let mut focus = self.focus_body_edit;
-        let mut initial_cursor = self.body_edit_cursor.take();
+        let suspended = self.modal_owns_keyboard(ctx);
         let image_choices = self.image_choices();
         let session = self.body_edit_session;
         let text_edit_id = Id::unique(("edit-body-text", session));
@@ -73,6 +80,12 @@ impl PdfReaderApp {
             .min_height(240.0)
             .open(&mut open)
             .show(ctx, |ui| {
+                if suspended {
+                    ui.disable();
+                }
+                if let Some(message) = &error {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                }
                 ui.label("原始 Markdown；保存后按现有路径写回注释或 preview。");
                 ui.collapsing("插入内部图片", |ui| {
                     if image_choices.is_empty() {
@@ -152,13 +165,15 @@ impl PdfReaderApp {
                             ui.scroll_to_rect(cursor_rect, Some(egui::Align::Center));
                         }
                     });
-                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                if !suspended && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                     cancel = true;
                 }
-                if ui.input(|input| {
-                    (input.modifiers.command || input.modifiers.ctrl)
-                        && input.key_pressed(egui::Key::Enter)
-                }) {
+                if !suspended
+                    && ui.input(|input| {
+                        (input.modifiers.command || input.modifiers.ctrl)
+                            && input.key_pressed(egui::Key::Enter)
+                    })
+                {
                     save = true;
                 }
                 ui.separator();
@@ -171,106 +186,107 @@ impl PdfReaderApp {
                     }
                 });
             });
-        self.focus_body_edit = focus;
-        if save {
-            self.commit_body_edit(owner, text);
-            self.editing_body = None;
-            self.markdown.math_recheck_pending = true;
-            self.message = "已更新内容".to_string();
+        self.editing_body = Some(BodyDraft {
+            owner,
+            text,
+            focus,
+            initial_cursor,
+            error,
+        });
+        if suspended {
             return;
         }
-        // 点窗口右上角 X：如果草稿有改动，先确认，不静默丢弃。
-        // Esc/「取消」按钮是明确的放弃操作，不弹二次确认。
-        if !open {
-            if self.body_text_dirty(owner, &text) {
-                self.save_flow.pending_edit_action = Some(EditDiscardAction::CloseEditor);
-                self.editing_body = Some((owner, text));
-                return;
-            }
-            cancel = true;
-        }
-        if cancel {
+        if save {
+            self.save_body_draft();
+        } else if !open && self.body_edit_dirty() {
+            self.save_flow.pending_edit_action = Some(EditDiscardAction::CloseEditor);
+        } else if cancel || !open {
             self.editing_body = None;
             self.message = "已取消编辑".to_string();
-        } else {
-            self.editing_body = Some((owner, text));
         }
     }
 
-    /// 提交正文编辑；注释走 `SetBody`（可撤销），preview 走 `SetPreviewBody`。
-    pub(super) fn commit_body_edit(&mut self, owner: FloatOwner, text: String) {
+    /// 缺失来源与空正文不同。图片加载期间可能显示空文本占位，不能当作文字预览编辑。
+    pub(super) fn body_source(&self, owner: FloatOwner) -> Option<&str> {
         match owner {
-            FloatOwner::Custom(index) => {
-                if let Some(preview) = self.custom_previews.get(index) {
-                    let before = preview.text.clone();
-                    let after = Some(text);
-                    if before != after {
-                        self.apply_edit(
-                            AppEdit::SetPreviewBody {
-                                key: PreviewKey {
-                                    page: preview.page,
-                                    id: preview.id,
-                                },
-                                before,
-                                after,
-                            },
-                            true,
-                        );
-                    }
-                }
-            }
-            FloatOwner::Annotation(id) => {
-                let before = self.annotations.get(id).and_then(|a| a.body.clone());
-                let after = if text.is_empty() { None } else { Some(text) };
-                if before != after {
-                    let page = self
-                        .annotations
-                        .get(id)
-                        .map(|a| a.page)
-                        .unwrap_or(PageIndex::FIRST);
-                    self.apply_edit(
-                        AppEdit::SetBody {
-                            id,
-                            page,
-                            before,
-                            after,
-                        },
-                        true,
-                    );
-                }
-            }
-            FloatOwner::None => {}
-        }
-    }
-
-    pub(super) fn body_edit_owner(&self) -> Option<FloatOwner> {
-        self.editing_body.as_ref().map(|(owner, _)| *owner)
-    }
-
-    /// 给定草稿是否与已保存正文不同。
-    pub(super) fn body_text_dirty(&self, owner: FloatOwner, draft: &str) -> bool {
-        let saved = match owner {
-            FloatOwner::Custom(index) => self
+            FloatOwner::Custom(key) => self
                 .custom_previews
-                .get(index)
-                .and_then(|preview| preview.text.clone())
-                .unwrap_or_default(),
+                .get(&key)
+                .filter(|preview| preview.kind == CustomKind::Text)
+                .map(|preview| preview.text.as_deref().unwrap_or_default()),
             FloatOwner::Annotation(id) => self
                 .annotations
                 .get(id)
-                .and_then(|annotation| annotation.body.clone())
-                .unwrap_or_default(),
-            FloatOwner::None => return false,
-        };
-        draft != saved
+                .map(|annotation| annotation.body.as_deref().unwrap_or_default()),
+            FloatOwner::None => None,
+        }
     }
 
-    /// 编辑草稿是否与已保存正文不同。
-    pub(super) fn body_edit_dirty(&self) -> bool {
-        let Some((owner, draft)) = self.editing_body.as_ref() else {
+    fn save_body_draft(&mut self) -> bool {
+        let Some(mut draft) = self.editing_body.take() else {
             return false;
         };
-        self.body_text_dirty(*owner, draft)
+        if !self.commit_body_edit(draft.owner, &draft.text) {
+            draft.error = Some(self.message.clone());
+            draft.focus = true;
+            self.editing_body = Some(draft);
+            return false;
+        }
+        self.markdown.math_recheck_pending = true;
+        self.message = "已更新内容".into();
+        true
+    }
+
+    pub(super) fn commit_body_edit(&mut self, owner: FloatOwner, text: &str) -> bool {
+        let Some(current) = self.body_source(owner) else {
+            self.message = "正文来源不可用，未提交。请复制草稿后再关闭编辑器".into();
+            return false;
+        };
+        if current == text {
+            return true;
+        }
+        let edit = match owner {
+            FloatOwner::Custom(key) => AppEdit::SetPreviewBody {
+                key,
+                before: self.custom_previews[&key].text.clone(),
+                after: Some(text.to_owned()),
+            },
+            FloatOwner::Annotation(id) => {
+                let Some(annotation) = self.annotations.get(id) else {
+                    return false;
+                };
+                AppEdit::SetBody {
+                    id,
+                    page: annotation.page,
+                    before: annotation.body.clone(),
+                    after: (!text.is_empty()).then(|| text.to_owned()),
+                }
+            }
+            FloatOwner::None => return false,
+        };
+        self.apply_edit(edit, true)
+    }
+
+    pub(super) fn body_edit_owner(&self) -> Option<FloatOwner> {
+        self.editing_body.as_ref().map(|draft| draft.owner)
+    }
+
+    pub(super) fn body_edit_dirty(&self) -> bool {
+        self.editing_body
+            .as_ref()
+            .is_some_and(|draft| self.body_source(draft.owner) != Some(draft.text.as_str()))
+    }
+
+    /// 侧栏和画布菜单均可在非模态编辑器打开时删除来源。
+    pub(super) fn protect_body_draft(&mut self, owner: FloatOwner) -> bool {
+        if self.body_edit_owner() != Some(owner) || !self.body_edit_dirty() {
+            return false;
+        }
+        self.message = "正文尚未提交，请先保存或取消编辑，再删除该条目".into();
+        if let Some(draft) = &mut self.editing_body {
+            draft.error = Some(self.message.clone());
+        }
+        true
     }
 
     /// 正文草稿未保存时，关闭浮窗/切换文件前的确认框。
@@ -309,24 +325,28 @@ impl PdfReaderApp {
                 }
             });
         });
-        if cancel {
+        if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.save_flow.pending_edit_action = None;
             return;
         }
-        if save {
-            if let Some((owner, text)) = self.editing_body.take() {
-                self.commit_body_edit(owner, text);
-                self.markdown.math_recheck_pending = true;
-                self.message = "已更新内容".to_string();
-            }
-        } else if discard {
-            self.editing_body = None;
-            self.message = "已放弃正文修改".to_string();
-        }
         if save || discard {
-            self.save_flow.pending_edit_action = None;
-            self.run_edit_action(action, ctx);
+            self.resolve_edit_action(save, ctx);
         }
+    }
+
+    fn resolve_edit_action(&mut self, save: bool, ctx: &egui::Context) {
+        let Some(action) = self.save_flow.pending_edit_action.take() else {
+            return;
+        };
+        if save {
+            if !self.save_body_draft() {
+                return;
+            }
+        } else {
+            self.editing_body = None;
+            self.message = "已放弃正文修改".into();
+        }
+        self.run_edit_action(action, ctx);
     }
 
     /// 双击浮窗正文 → 进入原位编辑（自定义文字 preview 或注释正文）。
@@ -367,29 +387,8 @@ impl PdfReaderApp {
             return;
         }
         let owner = self.floats[index].owner;
-        let editable = match owner {
-            FloatOwner::Custom(index) => self
-                .custom_previews
-                .get(index)
-                .is_some_and(|preview| preview.kind == CustomKind::Text),
-            FloatOwner::Annotation(_) => true,
-            FloatOwner::None => false,
-        };
-        if !editable {
+        let Some(text) = self.body_source(owner).map(str::to_owned) else {
             return;
-        }
-        let text = match owner {
-            FloatOwner::Custom(index) => self
-                .custom_previews
-                .get(index)
-                .and_then(|preview| preview.text.clone())
-                .unwrap_or_default(),
-            FloatOwner::Annotation(id) => self
-                .annotations
-                .get(id)
-                .and_then(|annotation| annotation.body.clone())
-                .unwrap_or_default(),
-            FloatOwner::None => String::new(),
         };
         let body_rect = crate::app::floats::float_body_rect(rect);
         let cursor = Some(body_cursor_from_pointer(
@@ -412,48 +411,35 @@ impl PdfReaderApp {
         self.draw_math_help(ctx);
 
         // ---- 题目 ----
-        if let Some((index, draft)) = self.editing_title.clone() {
-            let mut text = draft;
-            let mut close = false;
+        if let Some((key, mut text)) = self.editing_title.take() {
+            let mut save = false;
+            let mut cancel = false;
             egui::Modal::new(Id::unique("edit-title")).show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.heading("修改题目");
                 ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("save").clicked() || ui.button("关闭").clicked() {
-                        close = true;
-                    }
-                    if ui.button("cancel").clicked() {
-                        text = self
-                            .custom_previews
-                            .get(index)
-                            .map(|preview| preview.title.clone())
-                            .unwrap_or_default();
-                        close = true;
-                    }
+                    save = ui.button("save").clicked() || ui.button("关闭").clicked();
+                    cancel = ui.button("cancel").clicked();
                 });
             });
-            self.editing_title = Some((index, text.clone()));
-            if close {
-                if let Some(preview) = self.custom_previews.get(index) {
-                    let before = preview.title.clone();
-                    if before != text {
+            if save {
+                if let Some(preview) = self.custom_previews.get(&key) {
+                    if preview.title != text {
                         self.apply_edit(
                             AppEdit::SetPreviewTitle {
-                                key: PreviewKey {
-                                    page: preview.page,
-                                    id: preview.id,
-                                },
-                                before,
+                                key,
+                                before: preview.title.clone(),
                                 after: text,
                             },
                             true,
                         );
                     }
+                    self.message = "已更新题目".into();
                 }
-                self.editing_title = None;
-                self.message = "已更新题目".to_string();
+            } else if !cancel {
+                self.editing_title = Some((key, text));
             }
         }
     }
@@ -478,3 +464,6 @@ impl PdfReaderApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

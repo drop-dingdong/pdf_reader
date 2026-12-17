@@ -67,6 +67,10 @@ pd-float://preview/<page>/<id>        preview 旧写法（兼容；id 是每页�
 
 ## 4. 自定义 preview
 
+- 同一次打开期间，浮窗、正文草稿、截图目标按 `PreviewKey { page, id }` 关联预览。
+  页内编号在删除后不回收，重新打开时可以重新分配。跨会话链接使用存档中的记录 ID。
+- 记录 ID 重复或旧式纯数字编号对应多页时，提示「链接不明确」，不会打开任意一条。
+
 - `CustomPreview.image_id` 在语义上作为**preview 记录 id**（图片 preview 本来就用它，
   文字 preview 复用它，不新增字段）；`image_revision` 对文字 preview 固定为 0。
 - 记录 id 在创建时生成；sidecar v5 迁移为旧的文字 preview 补 id 并置脏（提示保存）。
@@ -98,7 +102,7 @@ pd-float://preview/<page>/<id>        preview 旧写法（兼容；id 是每页�
 - 断链/歧义：只在状态栏提示，不打开、不崩溃。
 - `→`：注释跳 `annotation.page` + `bounds` 中心并给定位轮廓；
   preview 跳 `preview.page` / `preview.point`；截图/引用点浮窗不显示。
-- 多个链接指向同一 dest/preview：打开/置顶的是同一个浮窗（按 `origin` / `custom` 查找）。
+- 多个链接指向同一 dest/preview：打开/置顶的是同一个浮窗（按 `origin` / `FloatOwner::Custom` 查找）。
 
 ## 7. 指针归属（与链接/浮窗相关的不变量）
 

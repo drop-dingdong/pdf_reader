@@ -575,9 +575,7 @@ pub(super) struct CustomPreview {
     /// 会话内稳定 id：按页从 0 开始，删除不回收；不写进 sidecar。
     pub(super) id: u64,
     pub(super) page: PageIndex,
-    /// 记录时的页内坐标。**只写不读**：当前只用于写回存档（D-49 的"位置类字段"），
-    /// 后续"自定义 preview 与链接/被引用点挂接"会读它。
-    #[allow(dead_code)]
+    /// 创建时的页内坐标，供「跳到来源」和存档使用。
     pub(super) point: Point,
     /// 以 `point` 为中心、**零尺寸**的矩形（与链接对应用）
     pub(super) rect: Rect,
@@ -592,7 +590,7 @@ pub(super) struct CustomPreview {
     /// ▲v2 截图时的**显示比例**（`1.0` = 100%）：预览图按它请求渲染，
     /// 因此预览分辨率与"当前缩放"解耦（D-100）。文字预览用不到，填 1.0。
     pub(super) scale: f32,
-    /// ▲v4 稳定图片记录 id；文字 preview 为空。
+    /// 跨会话记录 ID，文字与图片预览的链接都使用它。
     pub(super) image_id: String,
     /// ▲v4 图片内容版本。
     pub(super) image_revision: u64,
@@ -606,8 +604,8 @@ pub(super) enum CaptureTarget {
     Plain,
     /// 回写到某个被引用点
     DestMark(PageIndex, usize),
-    /// 回写到某个自定义 preview（下标）
-    Custom(usize),
+    /// 回写到选中的自定义图片预览
+    Custom(PreviewKey),
 }
 
 /// 悬停预览浮窗：鼠标在页内链接上时出现，显示该链接目标的被引用点截图。
@@ -692,6 +690,18 @@ pub(super) type ReadAnnotationEntry<'a> = (
     Option<pdfcore::annotation::PdfObjectRef>,
     Option<(PageIndex, usize)>,
 );
+
+/// 列表下标只用于显示顺序和回放输入。跨帧引用一律持有 PreviewKey。
+pub(super) type PreviewList = indexmap::IndexMap<PreviewKey, CustomPreview>;
+
+impl CustomPreview {
+    pub(super) fn key(&self) -> PreviewKey {
+        PreviewKey {
+            page: self.page,
+            id: self.id,
+        }
+    }
+}
 
 /// 自定义 preview 的会话内稳定键。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -928,7 +938,7 @@ pub(super) enum FloatOwner {
     /// 注释的正文浮窗。
     Annotation(AnnotationId),
     /// 自定义文字/图片 preview 的正式浮窗。
-    Custom(usize),
+    Custom(PreviewKey),
     /// 测试浮窗、链接预览、截图等。
     None,
 }
@@ -957,9 +967,9 @@ pub(super) struct Float {
 }
 
 impl Float {
-    pub(super) fn custom_index(&self) -> Option<usize> {
+    pub(super) fn custom_key(&self) -> Option<PreviewKey> {
         match self.owner {
-            FloatOwner::Custom(index) => Some(index),
+            FloatOwner::Custom(key) => Some(key),
             _ => None,
         }
     }

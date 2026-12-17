@@ -37,6 +37,7 @@ mod interaction;
 mod model;
 mod modes;
 mod paint;
+mod previews;
 /// 无窗口回放器（脚本驱动真实 `App::ui`，用于回归断言与性能基线，见 D-103）。
 pub mod replay;
 mod save;
@@ -124,7 +125,7 @@ pub struct PdfReaderApp {
     /// 自定义 preview 的输入对话框。
     custom_dialog: Option<CustomDialog>,
     /// 已保存的自定义 preview。
-    custom_previews: Vec<CustomPreview>,
+    custom_previews: PreviewList,
     /// 每页下一个可用的 custom preview id（会话内）。
     next_preview_id: Vec<u64>,
     /// 连续的 preview resize 合并窗口。
@@ -139,8 +140,6 @@ pub struct PdfReaderApp {
     zoom_mode: ZoomMode,
     /// 哪个原位编辑框需要在**下一帧**获得焦点（双击后直接进入真编辑）。
     focus_edit: Option<EditField>,
-    /// 正文原位编辑是否需要在当帧获得焦点（与 `focus_edit` 同理，但目标在浮窗里）。
-    focus_body_edit: bool,
     /// 搜索框是否需要在当帧获得焦点（Ctrl+F 直接可输入）。
     focus_search: bool,
     /// 是否处于全屏模式（窗口最大化、去标题栏、顶栏改为悬浮显示）。
@@ -155,10 +154,10 @@ pub struct PdfReaderApp {
     pending_layout: Option<bool>,
     /// 底部搜索框是否显示（Ctrl+F 切换）。
     search_open: bool,
-    /// 正在编辑题目 `(下标, 草稿)`。
-    editing_title: Option<(usize, String)>,
-    /// 正在编辑正文 `(下标, 草稿)`（文字预览：固定浮窗内双击正文进入）。
-    editing_body: Option<(FloatOwner, String)>,
+    /// 正在编辑题目 `(稳定键, 草稿)`。
+    editing_title: Option<(PreviewKey, String)>,
+    /// 正文编辑器的目标、输入和光标随草稿一起创建和释放。
+    editing_body: Option<body_editor::BodyDraft>,
     /// **链接 → 被引用点** 的登记表（与 `navigation.links_by_page` 同构）：
     /// 下标与 `links_on(page)` 一一对应。打开文档时解析一次，
     /// 之后悬停与跳转都直接用它（用户建议：记住索引，而不是每次按位置查）。
@@ -240,10 +239,8 @@ pub struct PdfReaderApp {
     math_help: bool,
     /// 正文编辑会话号：每次打开换一个 ScrollArea id，避免不同文本继承滚动位置。
     body_edit_session: u64,
-    /// 首次打开编辑器时要放置的字符光标（双击位置映射；✎ 为 0）。
-    body_edit_cursor: Option<usize>,
-    /// 侧栏 Pin 列表里正在被悬浮的条目（下标 + 该行的屏幕矩形，用于定位临时浮窗）。
-    custom_hover: Option<(usize, egui::Rect)>,
+    /// 侧栏 Pin 列表里正在被悬浮的条目（稳定键 + 该行的屏幕矩形，用于定位临时浮窗）。
+    custom_hover: Option<(PreviewKey, egui::Rect)>,
     /// 上一帧主视图（画布）的矩形：侧栏先于画布绘制，用它给浮窗定位。
     canvas_rect: egui::Rect,
     /// 画布所在图层；用于区分画布本层和盖在上面的编辑窗口/弹层。
@@ -399,7 +396,7 @@ impl PdfReaderApp {
             pdf_file_stamp: None,
             note_dialog: None,
             custom_dialog: None,
-            custom_previews: Vec::new(),
+            custom_previews: PreviewList::new(),
             next_preview_id: Vec::new(),
             last_preview_resize: None,
             last_dest_resize: None,
@@ -407,7 +404,6 @@ impl PdfReaderApp {
             zoom_edit: None,
             zoom_mode: ZoomMode::Custom,
             focus_edit: None,
-            focus_body_edit: false,
             focus_search: false,
             fullscreen: false,
             reveal_toolbar: false,
@@ -450,7 +446,6 @@ impl PdfReaderApp {
             drag_hover_logged: false,
             math_help: false,
             body_edit_session: 1,
-            body_edit_cursor: None,
             custom_hover: None,
             canvas_rect: egui::Rect::NOTHING,
             canvas_layer: egui::LayerId::background(),

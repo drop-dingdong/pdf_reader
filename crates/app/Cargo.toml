@@ -19,6 +19,8 @@ math-ratex = [
 ]
 
 [dependencies]
+# 有序预览列表同时按稳定键查询和按侧栏顺序遍历。
+indexmap = "2"
 pdfcore = { path = "../pdfcore" }
 # 时间显示：把 Unix 秒按系统时区格式化（注释 tooltip 用）。
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

@@ -101,6 +101,7 @@ dependencies = [
  "egui_commonmark",
  "egui_extras",
  "image",
+ "indexmap",
  "latex-rust",
  "pdfcore",
  "pulldown-cmark",

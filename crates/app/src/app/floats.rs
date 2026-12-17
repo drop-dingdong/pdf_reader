@@ -3,9 +3,9 @@
 use super::*;
 
 use crate::view::{
-    body_size_of, clamp_float_rect, drag_float_rect, find_float_for_custom, fit_inside,
-    float_rect_at_row, float_size_for_body, move_to_last, overflow_layout, parse_float_link,
-    FloatLinkTarget, FLOAT_HANDLE_SIZE, FLOAT_MIN_SIZE, FLOAT_TITLE_HEIGHT,
+    body_size_of, clamp_float_rect, drag_float_rect, fit_inside, float_rect_at_row, move_to_last,
+    overflow_layout, parse_float_link, FloatLinkTarget, FLOAT_HANDLE_SIZE, FLOAT_MIN_SIZE,
+    FLOAT_TITLE_HEIGHT,
 };
 use eframe::egui;
 use egui::{Color32, CornerRadius, Id, Sense, Stroke, StrokeKind, Vec2 as EVec2};
@@ -82,8 +82,8 @@ impl PdfReaderApp {
         }
         // hover Markdown 也按用户开关参与图片解析；这是明确的 opt-in 路径。
         if self.hover_preview_markdown {
-            if let Some((index, _)) = self.custom_hover {
-                if let Some(preview) = self.custom_previews.get(index) {
+            if let Some((key, _)) = self.custom_hover {
+                if let Some(preview) = self.custom_previews.get(&key) {
                     if let Some(text) = &preview.text {
                         for reference in crate::image_store::markdown_refs(text) {
                             if !refs.contains(&reference) {
@@ -98,7 +98,7 @@ impl PdfReaderApp {
             // 每次 owner 扫描都重新判定“这张图还能不能获取”。如果来源 preview 被删除、
             // 或 dest mark 已不存在，就不能继续用 ImageStore 里的旧缓存（否则文字浮窗
             // 仍显示已删除的图，且不会重新检测）。
-            let has_owner = self.custom_previews.iter().any(|preview| {
+            let has_owner = self.custom_previews.values().any(|preview| {
                 preview.kind == CustomKind::Image && preview.image_id == reference.record_id
             }) || self.dest_marks.iter().any(|marks| {
                 marks
@@ -119,14 +119,11 @@ impl PdfReaderApp {
                 continue;
             }
             // 自定义图片 preview
-            if let Some(index) = self
+            if let Some((&key, preview)) = self
                 .custom_previews
                 .iter()
-                .position(|preview| preview.image_id == reference.record_id)
+                .find(|(_, preview)| preview.image_id == reference.record_id)
             {
-                let Some(preview) = self.custom_previews.get(index) else {
-                    continue;
-                };
                 if preview.kind != CustomKind::Image {
                     continue;
                 }
@@ -152,11 +149,11 @@ impl PdfReaderApp {
                 }
                 if preview.snapshot.is_some() {
                     // 字节被 LRU 淘汰：丢弃显示纹理，重新生成并登记。
-                    if let Some(preview) = self.custom_previews.get_mut(index) {
+                    if let Some(preview) = self.custom_previews.get_mut(&key) {
                         preview.snapshot = None;
                     }
                 }
-                self.ensure_custom_snapshot(ui, session, index);
+                self.ensure_custom_snapshot(ui, session, key);
                 // 旧 Markdown 引用可能还带旧 revision：把当前图作为别名登记，
                 // 避免改正文；下次编辑/导出时可再迁移 URI。
                 if current != reference {
@@ -266,20 +263,9 @@ impl PdfReaderApp {
         ui: &mut egui::Ui,
         session: &mut DocumentSession,
     ) {
-        let mut shown: Vec<usize> = self
-            .floats
-            .iter()
-            .filter_map(|window| window.custom_index())
-            .collect();
-        shown.sort_unstable();
-        shown.dedup();
-        for index in shown {
-            let missing = self.custom_previews.get(index).is_some_and(|preview| {
-                preview.kind == CustomKind::Image && preview.snapshot.is_none()
-            });
-            if missing {
-                self.ensure_custom_snapshot(ui, session, index);
-            }
+        let shown: Vec<_> = self.floats.iter().filter_map(Float::custom_key).collect();
+        for key in shown {
+            self.ensure_custom_snapshot(ui, session, key);
         }
     }
 
@@ -358,16 +344,15 @@ impl PdfReaderApp {
         &mut self,
         ui: &mut egui::Ui,
         session: &mut DocumentSession,
-        index: usize,
+        key: PreviewKey,
     ) {
-        let Some(preview) = self.custom_previews.get(index) else {
+        let Some(preview) = self.custom_previews.get(&key) else {
             return;
         };
         if preview.kind != CustomKind::Image || preview.snapshot.is_some() {
             return;
         }
         let (page, page_rect, scale) = (preview.page, preview.rect, preview.scale);
-        let preview_id = preview.id;
         let image_ref = (!preview.image_id.is_empty()).then(|| crate::image_store::ImageRef {
             record_id: preview.image_id.clone(),
             revision: preview.image_revision,
@@ -378,13 +363,13 @@ impl PdfReaderApp {
             page,
             page_rect,
             scale,
-            format!("custom-image-{preview_id}"),
+            format!("custom-image-{}-{}", key.page.get(), key.id),
             "自定义图片",
             image_ref,
         ) else {
             return;
         };
-        if let Some(preview) = self.custom_previews.get_mut(index) {
+        if let Some(preview) = self.custom_previews.get_mut(&key) {
             preview.snapshot = Some(texture);
         }
     }
@@ -497,135 +482,6 @@ impl PdfReaderApp {
         self.last_dest_resize = Some((target, now));
     }
 
-    /// 预留的顺序调整接口：当前侧栏还没有拖拽 UI。
-    #[allow(dead_code)]
-    pub(super) fn move_custom_preview(&mut self, key: PreviewKey, to: usize) {
-        if let Some(from) = self.preview_index(key) {
-            self.apply_edit(AppEdit::MovePreview { key, from, to }, true);
-        }
-    }
-
-    /// 按稳定键查找 preview 的全局下标。
-    pub(super) fn preview_index(&self, key: PreviewKey) -> Option<usize> {
-        self.custom_previews
-            .iter()
-            .position(|preview| preview.id == key.id && preview.page == key.page)
-    }
-
-    /// 删除 `custom_previews[index]` 之后，把浮窗里的下标引用左移并移除指向它的浮窗。
-    pub(super) fn shift_float_custom_indices(&mut self, index: usize) {
-        // 先移除被删 preview 自己的浮窗，再给后面的下标前移。
-        // 顺序反了会把“前移后恰好变成 index”的其它 preview 浮窗一起删掉
-        // （用户实测：删除 preview a 会关掉 preview b 的浮窗）。
-        self.floats
-            .retain(|window| window.owner != FloatOwner::Custom(index));
-        for window in &mut self.floats {
-            if let FloatOwner::Custom(custom) = window.owner {
-                if custom > index {
-                    window.owner = FloatOwner::Custom(custom - 1);
-                }
-            }
-        }
-    }
-
-    pub(super) fn spawn_custom_float(&mut self, index: usize, rect: egui::Rect) {
-        let Some(preview) = self.custom_previews.get(index) else {
-            return;
-        };
-        // 权威尺寸直接取记录值：与记录完全一致，天然不会误判"已修改"
-        let body = preview.body_size;
-        let id = self.next_float_id;
-        self.next_float_id += 1;
-        let content = match (preview.kind, preview.snapshot.clone()) {
-            (CustomKind::Image, Some(texture)) => FloatContent::Image(texture),
-            _ => FloatContent::Text(preview.text.clone().unwrap_or_default()),
-        };
-        let title = if preview.title.is_empty() {
-            "自定义preview".to_string()
-        } else {
-            preview.title.clone()
-        };
-        self.floats.push(Float {
-            id,
-            title,
-            content,
-            rect,
-            owner: FloatOwner::Custom(index),
-            body,
-            origin: None,
-        });
-        self.highlight_float = Some(id);
-    }
-
-    /// 分配本页新的 preview id；删除不回收，保证会话内 `(page, id)` 唯一。
-    pub(super) fn allocate_preview_id(&mut self, page: PageIndex) -> u64 {
-        let index = page.get() as usize;
-        if self.next_preview_id.len() <= index {
-            self.next_preview_id.resize(index + 1, 0);
-        }
-        let id = self.next_preview_id[index];
-        self.next_preview_id[index] += 1;
-        id
-    }
-
-    /// 删除某个自定义 preview：同时清掉它的浮窗，并把后续条目的 `custom` 下标左移。
-    pub(super) fn delete_custom_preview(&mut self, index: usize) {
-        if index >= self.custom_previews.len() {
-            return;
-        }
-        let preview = self.custom_previews[index].clone();
-        let key = PreviewKey {
-            page: preview.page,
-            id: preview.id,
-        };
-        self.apply_edit(
-            AppEdit::DeletePreview {
-                key,
-                position: index,
-                preview: std::sync::Arc::new(preview),
-            },
-            true,
-        );
-        self.message = "已删除该自定义preview（Ctrl+Z 可撤销）".to_string();
-    }
-
-    /// 若某个自定义 preview 已有**正式浮窗**，把它高亮并置顶（侧栏悬浮/点击共用）。
-    pub(super) fn highlight_existing_custom_float(&mut self, index: usize) -> Option<u64> {
-        let customs: Vec<Option<usize>> = self.floats.iter().map(|f| f.custom_index()).collect();
-        let position = find_float_for_custom(&customs, index)?;
-        let window = self.floats.remove(position);
-        let id = window.id;
-        self.floats.push(window);
-        self.highlight_float = Some(id);
-        Some(id)
-    }
-
-    /// 侧栏条目被点击：生成正式浮窗；若已存在则高亮 + 置顶（一次性高亮有时限）。
-    pub(super) fn activate_custom_preview(&mut self, index: usize, row: egui::Rect) {
-        let customs: Vec<Option<usize>> = self.floats.iter().map(|f| f.custom_index()).collect();
-        if let Some(position) = find_float_for_custom(&customs, index) {
-            let window = self.floats.remove(position);
-            let id = window.id;
-            self.floats.push(window);
-            // 一次性高亮（点击动作需要有限时长）+ 当帧也置为高亮
-            self.click_highlight = Some((id, self.runtime.clock.now() + CLICK_HIGHLIGHT));
-            self.highlight_float = Some(id);
-            self.message = "已唤出该自定义preview浮窗".to_string();
-            return;
-        }
-        let Some(preview) = self.custom_previews.get(index) else {
-            return;
-        };
-        let id = self.next_float_id;
-        self.next_float_id += 1;
-        // 正文尺寸使用该条目**储存的 body_size**（用户要求）
-        let size = float_size_for_body(preview.body_size, FLOAT_TITLE_HEIGHT);
-        let rect = self.float_rect_at_row(row, size);
-        self.spawn_custom_float(index, rect);
-        self.click_highlight = Some((id, self.runtime.clock.now() + CLICK_HIGHLIGHT));
-        self.message = "已生成该自定义preview浮窗".to_string();
-    }
-
     /// 新浮窗的级联落点（没有行列上下文时使用，例如从 `pd-float://` 链接打开）。
     pub(super) fn next_float_position(&self) -> egui::Pos2 {
         let cascade = (self.floats.len() % 6) as f32 * 24.0;
@@ -662,23 +518,11 @@ impl PdfReaderApp {
         Some(uri)
     }
 
-    /// 自定义 preview 的 `pd-float://` URI。
-    pub(super) fn preview_link_uri(&self, index: usize) -> Option<String> {
-        let preview = self.custom_previews.get(index)?;
-        let record = if preview.image_id.is_empty() {
-            // 极旧的运行时数据：退回页号 + 每页内序号（仅唯一时可用）。
-            format!("{}/{}", preview.page.get(), preview.id)
-        } else {
-            preview.image_id.clone()
-        };
-        Some(format!("pd-float://preview/{record}"))
-    }
-
     /// 这条浮窗可被 `pd-float://` 引用的 URI（只有注释/自定义 preview 有稳定目标）。
     pub(super) fn float_link_uri(&self, index: usize) -> Option<String> {
         match self.floats.get(index)?.owner {
             FloatOwner::Annotation(id) => self.annotation_link_uri(id),
-            FloatOwner::Custom(index) => self.preview_link_uri(index),
+            FloatOwner::Custom(key) => self.preview_link_uri(key),
             FloatOwner::None => None,
         }
     }
@@ -695,8 +539,8 @@ impl PdfReaderApp {
                     .unwrap_or(Point::new(0.0, 0.0));
                 Some((annotation.page, point))
             }
-            FloatOwner::Custom(index) => {
-                let preview = self.custom_previews.get(index)?;
+            FloatOwner::Custom(key) => {
+                let preview = self.custom_previews.get(&key)?;
                 Some((preview.page, preview.point))
             }
             FloatOwner::None => {
@@ -781,75 +625,38 @@ impl PdfReaderApp {
                 self.open_annotation_note(id, at);
                 self.message = format!("已跳转到注释 #{}", id.get());
             }
-            FloatLinkTarget::PreviewRecord(record) => {
-                let mut index = self
-                    .custom_previews
-                    .iter()
-                    .position(|preview| preview.image_id == record);
-                if index.is_none() {
-                    // 旧写法：preview/<id>，id 是每页内序号；仅唯一时可用。
-                    if let Ok(legacy) = record.parse::<u64>() {
-                        let matches: Vec<usize> = self
-                            .custom_previews
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(index, preview)| (preview.id == legacy).then_some(index))
-                            .collect();
-                        match matches.as_slice() {
-                            [only] => index = Some(*only),
-                            [] => {}
-                            _ => {
-                                self.message = format!(
-                                    "链接不明确：id={legacy} 在多页都存在，请改用 pd-float://preview/<页>/<id>"
-                                );
-                                return;
-                            }
-                        }
-                    }
-                }
-                match index {
-                    Some(index) => self.open_custom_float_by_link(index),
-                    None => {
-                        self.message = format!("断链：没有记录 id={record} 的自定义preview");
-                    }
-                }
-            }
+            FloatLinkTarget::PreviewRecord(record) => match self.resolve_preview_record(&record) {
+                Ok(key) => self.activate_custom_preview(key, None),
+                Err(message) => self.message = message,
+            },
             FloatLinkTarget::PreviewLegacy { page, id } => {
-                match self
-                    .custom_previews
-                    .iter()
-                    .position(|preview| preview.page == page && preview.id == id)
-                {
-                    Some(index) => self.open_custom_float_by_link(index),
-                    None => {
-                        self.message = format!(
-                            "断链：第 {} 页没有 id={} 的自定义preview",
-                            page.display_number(),
-                            id
-                        );
-                    }
+                let key = PreviewKey { page, id };
+                if self.custom_previews.contains_key(&key) {
+                    self.activate_custom_preview(key, None);
+                } else {
+                    self.message = format!(
+                        "断链：第 {} 页没有 id={} 的自定义preview",
+                        page.display_number(),
+                        id
+                    );
                 }
             }
         }
     }
 
-    /// 从链接打开/置顶一条自定义 preview 浮窗。
-    fn open_custom_float_by_link(&mut self, index: usize) {
-        if let Some(id) = self.highlight_existing_custom_float(index) {
-            self.click_highlight = Some((id, self.runtime.clock.now() + CLICK_HIGHLIGHT));
-            self.message = "已置顶该自定义preview浮窗".to_string();
-            return;
+    /// 删除来源或回到图片占位状态时，释放相关浮窗及其独立的 Markdown 缓存。
+    pub(super) fn remove_owner_floats(&mut self, owner: FloatOwner) {
+        self.floats.retain(|window| {
+            if window.owner != owner {
+                return true;
+            }
+            self.markdown.forget_float(window.id);
+            false
+        });
+        if self.body_edit_owner() == Some(owner) {
+            self.editing_body = None;
+            self.save_flow.pending_edit_action = None;
         }
-        let Some(preview) = self.custom_previews.get(index) else {
-            return;
-        };
-        let size = float_size_for_body(preview.body_size, FLOAT_TITLE_HEIGHT);
-        let rect = egui::Rect::from_min_size(self.next_float_position(), size);
-        self.spawn_custom_float(index, rect);
-        if let Some(window) = self.floats.last() {
-            self.click_highlight = Some((window.id, self.runtime.clock.now() + CLICK_HIGHLIGHT));
-        }
-        self.message = "已打开该自定义preview浮窗".to_string();
     }
 
     /// 关闭浮窗并清理正文编辑状态（如果编辑的正是这个浮窗）。
@@ -859,10 +666,12 @@ impl PdfReaderApp {
             .iter()
             .find(|window| window.id == id)
             .map(|w| w.owner);
+        if self.body_edit_owner() == owner && self.body_edit_dirty() {
+            self.save_flow.pending_edit_action = Some(EditDiscardAction::CloseFloat(id));
+            return;
+        }
         self.floats.retain(|window| window.id != id);
-        self.markdown.caches.remove(&id);
-        self.markdown.viewports.remove(&id);
-        self.markdown.prepared.remove(&id);
+        self.markdown.forget_float(id);
         if owner.is_some() && self.body_edit_owner() == owner {
             self.editing_body = None;
         }
@@ -1006,12 +815,7 @@ impl PdfReaderApp {
                 palette.muted
             };
             if interactive && close_response.on_hover_text("关闭浮窗").clicked() {
-                let owner = self.floats[index].owner;
-                if self.body_edit_owner() == Some(owner) && self.body_edit_dirty() {
-                    self.save_flow.pending_edit_action = Some(EditDiscardAction::CloseFloat(id));
-                } else {
-                    close = Some(id);
-                }
+                close = Some(id);
             }
 
             // ---- 绘制 ----
@@ -1046,10 +850,11 @@ impl PdfReaderApp {
             // 主按钮是 edit（文字浮窗）或 @（图片 preview）；dest 浮窗没有主按钮，
             // 只有 close + goto，因此 goto 直接占第一槽，不留空洞。
             let owner = self.floats[index].owner;
-            let editable = text_float_is_editable(owner, &self.floats[index].content);
+            let editable = text_float_is_editable(owner, &self.floats[index].content)
+                && self.body_source(owner).is_some();
             let image_at = self.floats[index]
-                .custom_index()
-                .and_then(|index| self.custom_previews.get(index))
+                .custom_key()
+                .and_then(|key| self.custom_previews.get(&key))
                 .is_some_and(|preview| {
                     preview.kind == CustomKind::Image && !preview.image_id.is_empty()
                 });
@@ -1123,8 +928,8 @@ impl PdfReaderApp {
             // 缩放手柄示意
             painter.rect_filled(handle_rect.shrink(5.0), CornerRadius::ZERO, palette.handle);
             // 自定义 preview 的浮窗：内容从记录里**每帧刷新**，这样"快照迟到"也能自动补上
-            if let Some(custom_index) = self.floats[index].custom_index() {
-                if let Some(preview) = self.custom_previews.get(custom_index) {
+            if let Some(key) = self.floats[index].custom_key() {
+                if let Some(preview) = self.custom_previews.get(&key) {
                     let fresh = match (preview.kind, preview.snapshot.clone()) {
                         (CustomKind::Image, Some(texture)) => Some(FloatContent::Image(texture)),
                         (CustomKind::Text, _) => {
@@ -1254,9 +1059,9 @@ impl PdfReaderApp {
                 }
             }
             // 图片 preview 浮窗：@ 复制内部图片引用，便于粘进注释正文。
-            if let FloatOwner::Custom(custom_index) = self.floats[index].owner {
+            if let FloatOwner::Custom(key) = self.floats[index].owner {
                 if matches!(&self.floats[index].content, FloatContent::Image(_)) {
-                    if let Some(preview) = self.custom_previews.get(custom_index) {
+                    if let Some(preview) = self.custom_previews.get(&key) {
                         if !preview.image_id.is_empty() {
                             let uri = crate::image_store::image_uri(
                                 &preview.image_id,

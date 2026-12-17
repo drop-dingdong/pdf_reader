@@ -202,7 +202,7 @@ mod annotation_body_tests {
         let mut app = app();
         app.markdown_floats = true;
         app.hover_preview_markdown = true;
-        app.custom_previews.push(CustomPreview {
+        let preview = CustomPreview {
             id: 1,
             page: PageIndex::FIRST,
             point: Point::new(0.0, 0.0),
@@ -215,9 +215,10 @@ mod annotation_body_tests {
             scale: 1.0,
             image_id: String::new(),
             image_revision: 0,
-        });
+        };
+        app.custom_previews.insert(preview.key(), preview);
         app.custom_hover = Some((
-            0,
+            app.custom_previews[0].key(),
             egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(160.0, 20.0)),
         ));
         let canvas = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
@@ -237,7 +238,7 @@ mod annotation_body_tests {
     #[test]
     fn image_choices_include_previews_and_dest_marks() {
         let mut app = app();
-        app.custom_previews.push(CustomPreview {
+        let preview = CustomPreview {
             id: 1,
             page: PageIndex::FIRST,
             point: Point::new(0.0, 0.0),
@@ -250,7 +251,8 @@ mod annotation_body_tests {
             scale: 1.0,
             image_id: "custom-1".to_string(),
             image_revision: 2,
-        });
+        };
+        app.custom_previews.insert(preview.key(), preview);
         app.dest_marks = vec![vec![DestMark {
             point: Point::new(10.0, 10.0),
             rect: Rect::new(5.0, 5.0, 10.0, 10.0),
@@ -278,7 +280,7 @@ mod annotation_body_tests {
         );
         let mut app = app();
         for index in 0..5 {
-            app.custom_previews.push(CustomPreview {
+            let preview = CustomPreview {
                 id: index as u64,
                 page: PageIndex::FIRST,
                 point: Point::new(0.0, 0.0),
@@ -291,7 +293,8 @@ mod annotation_body_tests {
                 scale: 1.0,
                 image_id: format!("custom-{index}"),
                 image_revision: 0,
-            });
+            };
+            app.custom_previews.insert(preview.key(), preview);
         }
         let canvas = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         let rect = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(320.0, 240.0));
@@ -300,7 +303,7 @@ mod annotation_body_tests {
             title: "图片".to_string(),
             content: FloatContent::Image(texture),
             rect,
-            owner: FloatOwner::Custom(4),
+            owner: FloatOwner::Custom(app.custom_previews[4].key()),
             body: body_size_of(rect, FLOAT_TITLE_HEIGHT),
             origin: None,
         });
@@ -345,7 +348,10 @@ mod annotation_body_tests {
     #[test]
     fn empty_text_float_still_has_an_edit_affordance() {
         assert!(text_float_is_editable(
-            FloatOwner::Custom(0),
+            FloatOwner::Custom(PreviewKey {
+                page: PageIndex::FIRST,
+                id: 0
+            }),
             &FloatContent::Text(String::new())
         ));
         assert!(text_float_is_editable(
@@ -502,7 +508,7 @@ mod annotation_body_tests {
             },
         ));
         let id = app.annotations.iter().next().expect("一条").id;
-        app.commit_body_edit(FloatOwner::Annotation(id), "正式窗口内容".to_string());
+        assert!(app.commit_body_edit(FloatOwner::Annotation(id), "正式窗口内容"));
         assert_eq!(
             app.annotations.get(id).and_then(|a| a.body.as_deref()),
             Some("正式窗口内容")
@@ -524,7 +530,12 @@ mod annotation_body_tests {
             },
         ));
         let id = app.annotations.iter().next().expect("一条").id;
-        app.editing_body = Some((FloatOwner::Annotation(id), "未保存".to_string()));
+        app.open_body_editor(
+            FloatOwner::Annotation(id),
+            "未保存".into(),
+            None,
+            &egui::Context::default(),
+        );
         assert!(app.body_edit_dirty());
         app.request_open(PathBuf::from("/tmp/another.pdf"));
         assert!(
@@ -1372,7 +1383,7 @@ mod annotation_body_tests {
                 egui::pos2(10.0, 10.0),
                 crate::view::float_size_for_body(EVec2::new(500.0, 250.0), FLOAT_TITLE_HEIGHT),
             ),
-            owner: FloatOwner::Custom(0),
+            owner: FloatOwner::Custom(app.custom_previews[0].key()),
             body: EVec2::new(500.0, 250.0),
             origin: None,
         });
@@ -1415,9 +1426,17 @@ mod annotation_body_tests {
             page: PageIndex::FIRST,
             id: 0,
         };
+        app.activate_custom_preview(key, None);
         app.move_custom_preview(key, 1);
         assert_eq!(app.custom_previews[0].id, 1);
         assert_eq!(app.custom_previews[1].id, 0);
+        let size = egui::vec2(540.0, 360.0);
+        app.apply_preview_resize(key, DEFAULT_CUSTOM_TEXT_BODY, size);
+        assert_eq!(app.custom_previews[0].body_size, DEFAULT_CUSTOM_TEXT_BODY);
+        assert_eq!(app.custom_previews[1].body_size, size);
+        assert_eq!(app.floats[0].body, size);
+        app.undo_edit();
+        assert_eq!(app.floats[0].body, DEFAULT_CUSTOM_TEXT_BODY);
         app.undo_edit();
         assert_eq!(app.custom_previews[0].id, 0);
     }
@@ -1570,7 +1589,7 @@ mod annotation_body_tests {
         app.markdown_floats = true;
         let canvas = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         let rect = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(320.0, 240.0));
-        app.custom_previews.push(CustomPreview {
+        let preview = CustomPreview {
             id: 1,
             page: PageIndex::FIRST,
             point: Point::new(0.0, 0.0),
@@ -1583,13 +1602,14 @@ mod annotation_body_tests {
             scale: 1.0,
             image_id: String::new(),
             image_revision: 0,
-        });
+        };
+        app.custom_previews.insert(preview.key(), preview);
         app.floats.push(Float {
             id: 1,
             title: "空正文".to_string(),
             content: FloatContent::Text(String::new()),
             rect,
-            owner: FloatOwner::Custom(0),
+            owner: FloatOwner::Custom(app.custom_previews[0].key()),
             body: body_size_of(rect, FLOAT_TITLE_HEIGHT),
             origin: None,
         });
@@ -1764,13 +1784,24 @@ mod annotation_body_tests {
         let lower = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(400.0, 300.0));
         // 高浮窗：标题栏 y=130..148，压在低浮窗正文上
         let upper = egui::Rect::from_min_size(egui::pos2(150.0, 130.0), egui::vec2(300.0, 200.0));
-        for (id, rect, annotation) in [(1, lower, 1), (2, upper, 2)] {
+        let mut add_note = |x| {
+            app.insert_internal_annotation(
+                PageIndex::FIRST,
+                AnnotationKind::Note {
+                    rect: Rect::new(x, 0.0, 18.0, 18.0),
+                },
+            )
+            .unwrap()
+        };
+        let lower_id = add_note(0.0);
+        let upper_id = add_note(20.0);
+        for (id, rect, annotation) in [(1, lower, lower_id), (2, upper, upper_id)] {
             app.floats.push(Float {
                 id,
-                title: format!("标注 #{annotation}"),
+                title: format!("标注 #{}", annotation.get()),
                 content: FloatContent::Text(String::new()),
                 rect,
-                owner: FloatOwner::Annotation(AnnotationId(annotation)),
+                owner: FloatOwner::Annotation(annotation),
                 body: body_size_of(rect, FLOAT_TITLE_HEIGHT),
                 origin: None,
             });
@@ -1804,7 +1835,7 @@ mod annotation_body_tests {
         }
         assert_eq!(
             app.body_edit_owner(),
-            Some(FloatOwner::Annotation(AnnotationId(2))),
+            Some(FloatOwner::Annotation(upper_id)),
             "应打开高浮窗的编辑器，而不是被压住的低浮窗"
         );
     }
@@ -2612,11 +2643,15 @@ mod float_link_tests {
         let mut app = app();
         let mut preview = text_preview(PageIndex::new(2), 7);
         preview.image_id = "preview-abc-1".to_string();
-        app.custom_previews.push(preview);
-        app.floats
-            .push(text_float(1, FloatOwner::Custom(0), "preview"));
+        app.custom_previews.insert(preview.key(), preview);
+        app.floats.push(text_float(
+            1,
+            FloatOwner::Custom(app.custom_previews[0].key()),
+            "preview",
+        ));
         assert_eq!(
-            app.preview_link_uri(0).as_deref(),
+            app.preview_link_uri(app.custom_previews[0].key())
+                .as_deref(),
             Some("pd-float://preview/preview-abc-1")
         );
         assert_eq!(
@@ -2626,16 +2661,82 @@ mod float_link_tests {
     }
 
     #[test]
+    fn ambiguous_record_and_legacy_links_do_not_guess_a_page() {
+        let mut app = app();
+        for page in [PageIndex::FIRST, PageIndex::new(1)] {
+            let mut preview = text_preview(page, 7);
+            preview.image_id = "preview-duplicate".into();
+            app.custom_previews.insert(preview.key(), preview);
+        }
+        for uri in [
+            "pd-float://preview/preview-duplicate",
+            "pd-float://preview/7",
+        ] {
+            app.follow_float_link(uri);
+            assert!(app.message.contains("链接不明确"));
+            assert!(app.floats.is_empty());
+        }
+        app.follow_float_link("pd-float://preview/1/7");
+        assert_eq!(
+            app.floats[0].custom_key(),
+            Some(app.custom_previews[1].key())
+        );
+    }
+
+    #[test]
+    fn capture_tracks_its_page_and_is_cancelled_only_when_its_target_is_deleted() {
+        let mut app = app();
+        let other = text_preview(PageIndex::FIRST, 0);
+        let mut image = text_preview(PageIndex::new(1), 0);
+        image.kind = CustomKind::Image;
+        image.text = None;
+        let key = image.key();
+        let first = other.key();
+        app.custom_previews.insert(first, other);
+        app.custom_previews.insert(key, image);
+        let target = CaptureTarget::Custom(key);
+        app.enter_capture(CaptureState {
+            target,
+            anchor: None,
+            rect: None,
+        });
+        app.delete_custom_preview(first);
+        assert_eq!(app.interaction.capture_mut().unwrap().target, target);
+        assert_eq!(app.custom_previews[0].key(), key);
+        assert_eq!(app.body_source(FloatOwner::Custom(key)), None);
+        app.delete_custom_preview(key);
+        assert!(!app.interaction.capturing());
+        app.undo_edit();
+        assert!(app.custom_previews.contains_key(&key));
+        assert!(!app.interaction.capturing());
+    }
+
+    #[test]
     fn deleting_a_preview_keeps_other_preview_floats() {
         let mut app = app();
-        app.custom_previews.push(text_preview(PageIndex::FIRST, 1));
-        app.custom_previews.push(text_preview(PageIndex::FIRST, 2));
-        app.floats.push(text_float(1, FloatOwner::Custom(0), "a"));
-        app.floats.push(text_float(2, FloatOwner::Custom(1), "b"));
-        app.delete_custom_preview(0);
+        let preview = text_preview(PageIndex::FIRST, 1);
+        app.custom_previews.insert(preview.key(), preview);
+        let preview = text_preview(PageIndex::FIRST, 2);
+        app.custom_previews.insert(preview.key(), preview);
+        app.floats.push(text_float(
+            1,
+            FloatOwner::Custom(app.custom_previews[0].key()),
+            "a",
+        ));
+        app.floats.push(text_float(
+            2,
+            FloatOwner::Custom(app.custom_previews[1].key()),
+            "b",
+        ));
+        let kept = app.custom_previews[1].key();
+        app.markdown.caches.entry(1).or_default();
+        app.markdown.caches.entry(2).or_default();
+        app.delete_custom_preview(app.custom_previews[0].key());
         assert_eq!(app.custom_previews.len(), 1);
         assert_eq!(app.floats.len(), 1, "只应关闭被删 preview 的浮窗");
-        assert_eq!(app.floats[0].owner, FloatOwner::Custom(0));
+        assert_eq!(app.floats[0].owner, FloatOwner::Custom(kept));
+        assert!(!app.markdown.caches.contains_key(&1));
+        assert!(app.markdown.caches.contains_key(&2));
         assert_eq!(app.floats[0].title, "b");
     }
 
@@ -2874,9 +2975,13 @@ mod float_link_tests {
     #[test]
     fn preview_links_support_page_id_and_legacy_unique_id() {
         let mut app = app();
-        app.custom_previews.push(text_preview(PageIndex::new(2), 7));
-        app.floats
-            .push(text_float(1, FloatOwner::Custom(0), "preview"));
+        let preview = text_preview(PageIndex::new(2), 7);
+        app.custom_previews.insert(preview.key(), preview);
+        app.floats.push(text_float(
+            1,
+            FloatOwner::Custom(app.custom_previews[0].key()),
+            "preview",
+        ));
         assert_eq!(
             app.float_link_uri(0).as_deref(),
             Some("pd-float://preview/2/7")
@@ -2886,13 +2991,19 @@ mod float_link_tests {
         app.floats.clear();
         app.follow_float_link("pd-float://preview/2/7");
         assert_eq!(app.floats.len(), 1);
-        assert_eq!(app.floats[0].owner, FloatOwner::Custom(0));
+        assert_eq!(
+            app.floats[0].owner,
+            FloatOwner::Custom(app.custom_previews[0].key())
+        );
 
         // 旧写法：id 唯一时可解析
         app.floats.clear();
         app.follow_float_link("pd-float://preview/7");
         assert_eq!(app.floats.len(), 1);
-        assert_eq!(app.floats[0].owner, FloatOwner::Custom(0));
+        assert_eq!(
+            app.floats[0].owner,
+            FloatOwner::Custom(app.custom_previews[0].key())
+        );
     }
 
     #[test]
@@ -2946,8 +3057,10 @@ mod float_link_tests {
         assert!(app.message.contains("断链"), "{}", app.message);
 
         // 同一个 id 出现在两页 → 旧写法必须提示歧义，不打开错误的浮窗
-        app.custom_previews.push(text_preview(PageIndex::new(0), 5));
-        app.custom_previews.push(text_preview(PageIndex::new(1), 5));
+        let preview = text_preview(PageIndex::new(0), 5);
+        app.custom_previews.insert(preview.key(), preview);
+        let preview = text_preview(PageIndex::new(1), 5);
+        app.custom_previews.insert(preview.key(), preview);
         app.follow_float_link("pd-float://preview/5");
         assert!(app.message.contains("不明确"), "{}", app.message);
         assert!(app.floats.is_empty());

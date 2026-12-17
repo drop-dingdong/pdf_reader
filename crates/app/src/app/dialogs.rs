@@ -699,10 +699,7 @@ impl PdfReaderApp {
                 let position = self.custom_previews.len();
                 self.apply_edit(
                     AppEdit::AddPreview {
-                        key: PreviewKey {
-                            page: preview.page,
-                            id,
-                        },
+                        key: preview.key(),
                         position,
                         preview: std::sync::Arc::new(preview),
                     },
@@ -731,12 +728,10 @@ impl PdfReaderApp {
                     image_id: new_image_id("custom"),
                     image_revision: 0,
                 };
+                let key = preview.key();
                 self.apply_edit(
                     AppEdit::AddPreview {
-                        key: PreviewKey {
-                            page: preview.page,
-                            id,
-                        },
+                        key,
                         position: index,
                         preview: std::sync::Arc::new(preview),
                     },
@@ -746,7 +741,7 @@ impl PdfReaderApp {
                 self.enter_capture(CaptureState {
                     rect: None,
                     anchor: None,
-                    target: CaptureTarget::Custom(index),
+                    target: CaptureTarget::Custom(key),
                 });
                 self.message = "截图：拖动框选区域，Enter 保存，Esc 取消".to_string();
             }

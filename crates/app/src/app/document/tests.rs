@@ -54,7 +54,10 @@ fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
     app.annotation_search = "old".into();
     app.runtime.last_visible.push(PageIndex::new(2));
     app.runtime.preview_until = Some(app.runtime.clock.now());
-    app.markdown.hover_index = Some(0);
+    app.markdown.hover_key = Some(PreviewKey {
+        page: PageIndex::FIRST,
+        id: 0,
+    });
     app.band_since
         .insert(PageIndex::FIRST, (1000, app.runtime.clock.now()));
     app.page_edit = Some("3".into());
@@ -69,7 +72,7 @@ fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
     assert!(app.context_annotation.is_none() && app.page_edit.is_none());
     assert!(app.search_input.is_empty() && app.annotation_search.is_empty());
     assert!(app.runtime.last_visible.is_empty() && app.runtime.preview_until.is_none());
-    assert!(app.markdown.hover_index.is_none() && app.markdown.images.is_empty());
+    assert!(app.markdown.hover_key.is_none() && app.markdown.images.is_empty());
     assert!(app.band_since.is_empty() && !app.save_flow.pending_save);
     assert_eq!(app.session.as_ref().unwrap().page_count(), 1);
     // A 的恢复还没执行，立即切回也不能把第 1 页覆盖到阅读记录里。

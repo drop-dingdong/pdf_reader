@@ -274,10 +274,10 @@ impl PdfReaderApp {
 
     /// 侧栏 Pin 条目被悬浮时，在主视图**右侧**显示该条目的临时浮窗（离开条目即关闭）。
     pub(super) fn draw_sidebar_hover_float(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) {
-        let Some((index, row)) = self.custom_hover else {
+        let Some((key, row)) = self.custom_hover else {
             return;
         };
-        let Some(preview) = self.custom_previews.get(index) else {
+        let Some(preview) = self.custom_previews.get(&key) else {
             self.custom_hover = None;
             return;
         };
@@ -301,7 +301,11 @@ impl PdfReaderApp {
             FLOAT_MIN_SIZE,
         );
         // 临时预览也要能点击/拖动固定；之前只画不注册交互，点击会落回画布。
-        let response = ui.interact(rect, Id::unique("custom-hover"), Sense::click_and_drag());
+        let response = ui.interact(
+            rect,
+            Id::unique(("custom-hover", key)),
+            Sense::click_and_drag(),
+        );
         let painter = ui.painter().clone();
         painter.rect_filled(rect, CornerRadius::same(4), palette.bg);
         painter.rect_stroke(
@@ -344,7 +348,7 @@ impl PdfReaderApp {
             }
             (None, Some(text)) => {
                 if self.markdown_floats && self.hover_preview_markdown {
-                    self.show_hover_markdown(ui, body, index, &text);
+                    self.show_hover_markdown(ui, body, key, &text);
                 } else {
                     let row_height = 13.0 * 1.3;
                     let rows = ((body.height() / row_height).floor() as usize).max(1);
@@ -377,7 +381,7 @@ impl PdfReaderApp {
                 canvas,
                 FLOAT_MIN_SIZE,
             );
-            self.spawn_custom_float(index, target);
+            self.spawn_custom_float(key, target);
             self.custom_hover = None;
             ui.ctx().request_repaint();
         }
@@ -386,7 +390,7 @@ impl PdfReaderApp {
     /// 可插入 Markdown 的内部图片记录（来自 preview/被引用点，不要求已生成快照）。
     pub(super) fn image_choices(&self) -> Vec<(String, String)> {
         let mut choices = Vec::new();
-        for preview in &self.custom_previews {
+        for preview in self.custom_previews.values() {
             if preview.kind == CustomKind::Image && !preview.image_id.is_empty() {
                 choices.push((
                     if preview.title.is_empty() {
@@ -416,18 +420,18 @@ impl PdfReaderApp {
         &mut self,
         ui: &mut egui::Ui,
         body: egui::Rect,
-        index: usize,
+        key: PreviewKey,
         text: &str,
     ) {
-        if self.markdown.hover_index != Some(index) {
+        if self.markdown.hover_key != Some(key) {
             self.markdown.hover_cache = egui_commonmark::CommonMarkCache::default();
-            self.markdown.hover_index = Some(index);
+            self.markdown.hover_key = Some(key);
         }
         self.markdown.rendered = true;
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(body)
-                .id_salt(("hover-md", index)),
+                .id_salt(("hover-md", key)),
             |ui| {
                 ui.set_clip_rect(body.intersect(ui.clip_rect()));
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -446,7 +450,7 @@ impl PdfReaderApp {
                     crate::math::paint(ui, &math_cache, tex, inline, palette.text);
                 };
                 egui::ScrollArea::both()
-                    .id_salt(("hover-md-scroll", index))
+                    .id_salt(("hover-md-scroll", key))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui_commonmark::CommonMarkViewer::new()

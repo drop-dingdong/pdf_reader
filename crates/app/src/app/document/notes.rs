@@ -8,7 +8,7 @@ pub(super) struct DocumentNotes {
     pub outline_rows: Vec<crate::view::OutlineRow>,
     pub dest_marks: Vec<Vec<DestMark>>,
     pub link_marks: Vec<Vec<Option<(PageIndex, usize)>>>,
-    pub custom_previews: Vec<CustomPreview>,
+    pub custom_previews: PreviewList,
     pub next_preview_id: Vec<u64>,
     pub migrated: bool,
 }
@@ -134,7 +134,7 @@ impl DocumentNotes {
         };
         // prepare 已校验页号。页内 ID 用于撤销栈，image_id 用于跨会话链接。
         let next = &mut self.next_preview_id[item.page.get() as usize];
-        self.custom_previews.push(CustomPreview {
+        let preview = CustomPreview {
             id: *next,
             page: item.page,
             point: item.point,
@@ -147,7 +147,8 @@ impl DocumentNotes {
             scale: item.scale,
             image_id,
             image_revision: item.image_revision,
-        });
+        };
+        self.custom_previews.insert(preview.key(), preview);
         *next += 1;
     }
 }

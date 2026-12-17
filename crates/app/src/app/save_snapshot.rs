@@ -48,7 +48,7 @@ impl PdfReaderApp {
     pub(super) fn data_fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for preview in &self.custom_previews {
+        for preview in self.custom_previews.values() {
             preview.page.get().hash(&mut hasher);
             preview.point.x.to_bits().hash(&mut hasher);
             preview.point.y.to_bits().hash(&mut hasher);
@@ -157,7 +157,7 @@ impl PdfReaderApp {
             .collect();
         let custom_previews = self
             .custom_previews
-            .iter()
+            .values()
             .map(|preview| persist::SavedPreview {
                 kind: match preview.kind {
                     CustomKind::Image => persist::SavedCustomKind::Image,

@@ -257,17 +257,10 @@ impl PdfReaderApp {
                     }
                 }
             }
-            if let Some(index) = window.custom_index() {
-                if let Some(preview) = self.custom_previews.get(index) {
+            if let Some(key) = window.custom_key() {
+                if let Some(preview) = self.custom_previews.get(&key) {
                     if body_size_changed(preview.body_size, body) {
-                        preview_resizes.push((
-                            PreviewKey {
-                                page: preview.page,
-                                id: preview.id,
-                            },
-                            preview.body_size,
-                            body,
-                        ));
+                        preview_resizes.push((key, preview.body_size, body));
                     }
                 }
             }

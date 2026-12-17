@@ -82,9 +82,9 @@ impl PdfReaderApp {
                         CaptureTarget::DestMark(page, index) => {
                             self.commit_dest_mark(ui, session, page, index, selection_rect);
                         }
-                        // 1c) 自定义图片预览：把截图存进该记录，并以固定浮窗显示
-                        CaptureTarget::Custom(index) => {
-                            self.commit_custom_image(ui, session, index, selection_rect);
+                        // 1c) 自定义图片预览：把截图存进该记录，侧栏点击时显示
+                        CaptureTarget::Custom(key) => {
+                            self.commit_custom_image(ui, session, key, selection_rect);
                         }
                         // 1b) 普通截图：只放进一个新浮窗
                         CaptureTarget::Plain => {
@@ -122,11 +122,6 @@ impl PdfReaderApp {
                             format!(" | {}", parts.join(" | "))
                         }
                     ));
-                    self.message = format!(
-                        "截图区域已输出：{:.0}×{:.0}",
-                        selection.width(),
-                        selection.height()
-                    );
                 }
                 None => {
                     self.runtime.diag.line("[截图] 未框选任何区域".to_string());
@@ -332,28 +327,16 @@ impl PdfReaderApp {
         &mut self,
         ui: &mut egui::Ui,
         session: &DocumentSession,
-        index: usize,
+        key: PreviewKey,
         content_rect: Rect,
     ) {
-        // **只保留重叠面积最大的那一页**（用户要求：跨 a-b 两页时取交叠更多的页）
-        let all_pages: Vec<(usize, Rect)> = (0..session.page_count() as usize)
-            .filter_map(|page_index| {
-                let page = PageIndex::new(page_index as u32);
-                session
-                    .placement(page)
-                    .map(|placement| (page_index, placement.rect))
-            })
-            .collect();
-        // 必须与本 preview **自己所在的页**求交：否则 rect 与 page 不匹配，
-        // 重新加载后会去错误的页取图（用户要求强限制）
-        let Some(preview_page) = self.custom_previews.get(index).map(|preview| preview.page) else {
+        // 选区必须落在取点所在页。列表变动不能把截图写到相邻的记录。
+        if !self.custom_previews.contains_key(&key) {
+            self.message = "图片预览已删除，未保存截图".into();
             return;
-        };
-        let Some((_, page_rect)) = all_pages
-            .iter()
-            .find(|(page_index, _)| *page_index == preview_page.get() as usize)
-            .copied()
-        else {
+        }
+        let page = key.page;
+        let Some(page_rect) = session.placement(page).map(|p| p.rect) else {
             self.message = "找不到该 preview 所在页".to_string();
             return;
         };
@@ -365,7 +348,6 @@ impl PdfReaderApp {
             self.message = "截图区域与该 preview 所在页没有重叠，未保存".to_string();
             return;
         }
-        let page = preview_page;
         let Some(snapshot) = self.snapshot_for(ui, session, overlap) else {
             if self.runtime.diag.enabled() {
                 self.runtime.diag.line(format!(
@@ -381,7 +363,7 @@ impl PdfReaderApp {
         };
         let png = crate::image_store::encode_png(&snapshot);
         let texture = ui.ctx().load_texture(
-            format!("custom-image-{index}"),
+            format!("custom-image-{}-{}", key.page.get(), key.id),
             snapshot,
             egui::TextureOptions::LINEAR,
         );
@@ -398,12 +380,8 @@ impl PdfReaderApp {
                 )
             })
             .unwrap_or(overlap);
-        let Some(before) = self.custom_previews.get(index).cloned() else {
+        let Some(before) = self.custom_previews.get(&key).cloned() else {
             return;
-        };
-        let key = PreviewKey {
-            page: before.page,
-            id: before.id,
         };
         let mut after = before.clone();
         after.snapshot = Some(texture);

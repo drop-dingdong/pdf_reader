@@ -114,8 +114,8 @@ pub(super) struct SaveFlowState {
 pub(super) struct MarkdownState {
     /// hover Markdown 专用的解析/标题缓存。
     pub(super) hover_cache: egui_commonmark::CommonMarkCache,
-    /// 当前 hover Markdown 对应的 preview 下标；变化时清缓存。
-    pub(super) hover_index: Option<usize>,
+    /// 当前 hover Markdown 对应的 preview 键；变化时清缓存。
+    pub(super) hover_key: Option<PreviewKey>,
     /// 每个浮窗独立的 `egui_commonmark` 排版/图片缓存。
     pub(super) caches: std::collections::HashMap<u64, egui_commonmark::CommonMarkCache>,
     /// 每个 Markdown 浮窗上一帧的滚动偏移/内容尺寸。
@@ -136,7 +136,7 @@ impl Default for MarkdownState {
     fn default() -> Self {
         Self {
             hover_cache: egui_commonmark::CommonMarkCache::default(),
-            hover_index: None,
+            hover_key: None,
             caches: std::collections::HashMap::new(),
             viewports: std::collections::HashMap::new(),
             prepared: std::collections::HashMap::new(),
@@ -200,9 +200,15 @@ impl RuntimeState {
 }
 
 impl MarkdownState {
+    pub(super) fn forget_float(&mut self, id: u64) {
+        self.caches.remove(&id);
+        self.viewports.remove(&id);
+        self.prepared.remove(&id);
+    }
+
     pub(super) fn reset_for_session(&mut self) {
         self.hover_cache = Default::default();
-        self.hover_index = None;
+        self.hover_key = None;
         self.caches.clear();
         self.viewports.clear();
         self.prepared.clear();

@@ -443,8 +443,8 @@ impl PdfReaderApp {
     }
 
     /// preview 行的 ⋯ / 右键菜单。
-    fn preview_row_menu(&mut self, ui: &mut egui::Ui, index: usize) {
-        let Some(preview) = self.custom_previews.get(index) else {
+    fn preview_row_menu(&mut self, ui: &mut egui::Ui, key: PreviewKey) {
+        let Some(preview) = self.custom_previews.get(&key) else {
             return;
         };
         let page = preview.page;
@@ -453,7 +453,7 @@ impl PdfReaderApp {
         let image_ref = (kind == CustomKind::Image && !preview.image_id.is_empty())
             .then(|| (preview.image_id.clone(), preview.image_revision));
         let title = preview.title.clone();
-        if let Some(uri) = self.preview_link_uri(index) {
+        if let Some(uri) = self.preview_link_uri(key) {
             if ui.button("复制引用链接").clicked() {
                 ui.ctx().copy_text(uri);
                 self.message = "已复制自定义preview引用链接，可粘到正文".to_string();
@@ -468,7 +468,7 @@ impl PdfReaderApp {
             ui.close();
         }
         if ui.button("编辑标题").clicked() {
-            self.editing_title = Some((index, title));
+            self.editing_title = Some((key, title));
             ui.close();
         }
         if let Some((record_id, revision)) = image_ref {
@@ -480,7 +480,7 @@ impl PdfReaderApp {
             }
         }
         if ui.button("删除条目（可撤销）").clicked() {
-            self.delete_custom_preview(index);
+            self.delete_custom_preview(key);
             ui.close();
         }
     }
@@ -494,12 +494,12 @@ impl PdfReaderApp {
             return;
         }
         let row_height = OUTLINE_ROW_HEIGHT;
-        let mut hovered: Option<(usize, egui::Rect)> = None;
+        let mut hovered: Option<(PreviewKey, egui::Rect)> = None;
         let count = self.custom_previews.len();
         egui::ScrollArea::vertical().show_rows(ui, row_height, count, |ui, range| {
             let row_width = ui.available_width();
             for index in range {
-                let Some(preview) = self.custom_previews.get(index) else {
+                let Some((&key, preview)) = self.custom_previews.get_index(index) else {
                     continue;
                 };
                 // 行首：类型符号 + 标题（长标题截断）+ 右侧页码
@@ -518,7 +518,7 @@ impl PdfReaderApp {
                 // 顺序很重要：交互最后注册才会盖在内容之上、稳定收到点击。
                 let (rect, _) =
                     ui.allocate_exact_size(EVec2::new(row_width, row_height), Sense::hover());
-                let response = ui.interact(rect, Id::unique(("pin-row", index)), Sense::click());
+                let response = ui.interact(rect, Id::unique(("pin-row", key)), Sense::click());
                 if response.hovered() {
                     ui.painter().rect_filled(
                         rect,
@@ -529,10 +529,10 @@ impl PdfReaderApp {
                     if self.pin_hover_enabled {
                         // 该条目已有正式浮窗 → **只**高亮并置顶那个浮窗，不再显示临时预览；
                         // 没有正式浮窗时才显示临时预览浮窗。
-                        if self.highlight_existing_custom_float(index).is_none() {
+                        if self.highlight_existing_custom_float(key).is_none() {
                             // 缺图（例如刚从存档恢复）→ 现在按当前缩放合成；未就绪则下帧自动重试
-                            self.ensure_custom_snapshot(ui, session, index);
-                            hovered = Some((index, rect));
+                            self.ensure_custom_snapshot(ui, session, key);
+                            hovered = Some((key, rect));
                         }
                     }
                 }
@@ -575,19 +575,16 @@ impl PdfReaderApp {
 
                 if response.clicked() {
                     // 单击立即生成/唤出浮窗；跳转/编辑/删除/复制链接都收进 ⋯ 菜单。
-                    self.ensure_custom_snapshot(ui, session, index);
-                    self.activate_custom_preview(index, rect);
+                    self.ensure_custom_snapshot(ui, session, key);
+                    self.activate_custom_preview(key, Some(rect));
                 }
 
                 let menu_rect = egui::Rect::from_center_size(
                     egui::pos2(rect.max.x - 10.0, rect.center().y),
                     EVec2::new(menu_width, row_height),
                 );
-                let menu_response = ui.interact(
-                    menu_rect,
-                    Id::unique(("preview-more", index)),
-                    Sense::click(),
-                );
+                let menu_response =
+                    ui.interact(menu_rect, Id::unique(("preview-more", key)), Sense::click());
                 let color = if menu_response.hovered() {
                     ui.visuals().strong_text_color()
                 } else {
@@ -596,10 +593,10 @@ impl PdfReaderApp {
                 self.paint_icon(ui, icons::Icon::More, menu_rect.center(), 16.0, color);
                 let menu_response = menu_response.on_hover_text("更多操作");
                 egui::Popup::menu(&menu_response).show(|ui| {
-                    self.preview_row_menu(ui, index);
+                    self.preview_row_menu(ui, key);
                 });
                 response.context_menu(|ui| {
-                    self.preview_row_menu(ui, index);
+                    self.preview_row_menu(ui, key);
                 });
             }
         });

@@ -30,7 +30,7 @@ impl PdfReaderApp {
     ///
     /// 只有这一处修改"标注 + 配对正文"，撤销/重做因此共用同一条代码路径 ——
     /// 否则"删除标注忘了删正文"这类不对称会从两个方向各犯一次。
-    pub(super) fn apply_edit(&mut self, edit: AppEdit, record: bool) {
+    pub(super) fn apply_edit(&mut self, edit: AppEdit, record: bool) -> bool {
         if self.annotation_pdf.annotations_disabled
             && matches!(
                 edit,
@@ -42,7 +42,7 @@ impl PdfReaderApp {
             )
         {
             self.message = "当前 PDF 版本低于 1.5，注释功能不启用".to_string();
-            return;
+            return false;
         }
         let blocked_page = match &edit {
             AppEdit::AddAnnotation { annotation } => {
@@ -59,7 +59,7 @@ impl PdfReaderApp {
         };
         if blocked_page {
             self.message = "该页注释索引不完整，只读；不能修改此页注释".to_string();
-            return;
+            return false;
         }
         let description = edit.describe();
         match &edit {
@@ -88,8 +88,7 @@ impl PdfReaderApp {
                     self.context_annotation = None;
                 }
                 // 关闭这条注释的正文浮窗（不会碰 CustomPreview）
-                self.floats
-                    .retain(|window| window.owner != FloatOwner::Annotation(annotation.id));
+                self.remove_owner_floats(FloatOwner::Annotation(annotation.id));
             }
             AppEdit::RestyleAnnotation { before, after } => {
                 self.annotations.remove(before.id);
@@ -120,9 +119,17 @@ impl PdfReaderApp {
                 self.markdown.math_cache.borrow_mut().clear();
             }
             AppEdit::DeletePreview { key, .. } => {
-                if let Some(index) = self.preview_index(*key) {
-                    self.custom_previews.remove(index);
-                    self.shift_float_custom_indices(index);
+                self.custom_previews.shift_remove(key);
+                self.remove_owner_floats(FloatOwner::Custom(*key));
+                if self.custom_hover.is_some_and(|(target, _)| target == *key) {
+                    self.custom_hover = None;
+                }
+                if self
+                    .interaction
+                    .capture_mut()
+                    .is_some_and(|state| state.target == CaptureTarget::Custom(*key))
+                {
+                    self.interaction.resume_reading();
                 }
             }
             AppEdit::AddPreview {
@@ -131,39 +138,26 @@ impl PdfReaderApp {
                 preview,
             } => {
                 let at = (*position).min(self.custom_previews.len());
-                let mut preview = (**preview).clone();
-                preview.id = key.id;
-                self.custom_previews.insert(at, preview);
-                for window in &mut self.floats {
-                    if let FloatOwner::Custom(index) = window.owner {
-                        if index >= at {
-                            window.owner = FloatOwner::Custom(index + 1);
-                        }
-                    }
-                }
+                debug_assert_eq!(*key, preview.key());
+                self.custom_previews
+                    .shift_insert(at, *key, (**preview).clone());
             }
             AppEdit::SetPreviewTitle { key, after, .. } => {
-                if let Some(index) = self.preview_index(*key) {
-                    if let Some(preview) = self.custom_previews.get_mut(index) {
-                        preview.title = after.clone();
-                    }
+                if let Some(preview) = self.custom_previews.get_mut(key) {
+                    preview.title = after.clone();
                 }
             }
             AppEdit::SetPreviewBody { key, after, .. } => {
-                if let Some(index) = self.preview_index(*key) {
-                    if let Some(preview) = self.custom_previews.get_mut(index) {
-                        preview.text = after.clone();
-                    }
+                if let Some(preview) = self.custom_previews.get_mut(key) {
+                    preview.text = after.clone();
                 }
                 self.markdown.math_cache.borrow_mut().clear();
             }
             AppEdit::ResizePreview { key, after, .. } => {
-                if let Some(index) = self.preview_index(*key) {
-                    if let Some(preview) = self.custom_previews.get_mut(index) {
-                        preview.body_size = *after;
-                    }
+                if let Some(preview) = self.custom_previews.get_mut(key) {
+                    preview.body_size = *after;
                     for window in &mut self.floats {
-                        if window.custom_index() == Some(index) {
+                        if window.custom_key() == Some(*key) {
                             window.body = *after;
                             window.rect = egui::Rect::from_min_size(
                                 window.rect.min,
@@ -174,38 +168,29 @@ impl PdfReaderApp {
                 }
             }
             AppEdit::ReplacePreview { key, after, .. } => {
-                if let Some(index) = self.preview_index(*key) {
-                    let mut replacement = (**after).clone();
-                    replacement.id = key.id;
-                    let body = replacement.body_size;
-                    let snapshot = replacement.snapshot.clone();
-                    self.custom_previews[index] = replacement;
-                    if let Some(snapshot) = snapshot {
+                if let Some(preview) = self.custom_previews.get_mut(key) {
+                    debug_assert_eq!(*key, after.key());
+                    *preview = (**after).clone();
+                    if let Some(snapshot) = &after.snapshot {
                         for window in &mut self.floats {
-                            if window.custom_index() == Some(index) {
+                            if window.custom_key() == Some(*key) {
                                 window.content = FloatContent::Image(snapshot.clone());
-                                window.body = body;
+                                window.body = after.body_size;
                                 window.rect = egui::Rect::from_min_size(
                                     window.rect.min,
-                                    float_size_for_body(body, FLOAT_TITLE_HEIGHT),
+                                    float_size_for_body(after.body_size, FLOAT_TITLE_HEIGHT),
                                 );
                             }
                         }
                     } else {
-                        // 回到“占位截图”状态：关掉仍显示旧图/新图的浮窗。
-                        self.floats
-                            .retain(|window| window.custom_index() != Some(index));
+                        self.remove_owner_floats(FloatOwner::Custom(*key));
                     }
                 }
             }
-            AppEdit::MovePreview { key, from, to } => {
-                if let Some(index) = self.preview_index(*key) {
-                    let target = (*to).min(self.custom_previews.len().saturating_sub(1));
-                    if index != target {
-                        let preview = self.custom_previews.remove(index);
-                        self.custom_previews.insert(target, preview);
-                    }
-                    let _ = (*from, index);
+            AppEdit::MovePreview { key, to, .. } => {
+                if let Some(index) = self.custom_previews.get_index_of(key) {
+                    let target = (*to).min(self.custom_previews.len() - 1);
+                    self.custom_previews.move_index(index, target);
                 }
             }
             AppEdit::EditDestMark {
@@ -258,10 +243,15 @@ impl PdfReaderApp {
         if !affects_pdf {
             self.refresh_data_fingerprint();
         }
+        true
     }
 
     /// 撤销一步（反向应用栈顶命令）。
     pub(super) fn undo_edit(&mut self) {
+        if self.editing_body.is_some() {
+            self.message = "请先保存或取消正文编辑，再操作文档历史".into();
+            return;
+        }
         self.interaction.cancel_drag_and_disarm();
         self.last_preview_resize = None;
         self.last_dest_resize = None;
@@ -357,13 +347,20 @@ impl PdfReaderApp {
                 after: before,
             },
         };
-        self.apply_edit(inverse, false);
+        if !self.apply_edit(inverse, false) {
+            self.history.redo();
+            return;
+        }
         self.message = format!("已撤销：{}", entry.description);
         self.show_history = true;
     }
 
     /// 重做一步。
     pub(super) fn redo_edit(&mut self) {
+        if self.editing_body.is_some() {
+            self.message = "请先保存或取消正文编辑，再操作文档历史".into();
+            return;
+        }
         self.interaction.cancel_drag_and_disarm();
         self.last_preview_resize = None;
         self.last_dest_resize = None;
@@ -371,7 +368,10 @@ impl PdfReaderApp {
             self.message = "没有可重做的编辑".to_string();
             return;
         };
-        self.apply_edit(entry.command, false);
+        if !self.apply_edit(entry.command, false) {
+            self.history.undo();
+            return;
+        }
         self.message = format!("已重做：{}", entry.description);
         self.show_history = true;
     }

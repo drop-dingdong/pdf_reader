@@ -1222,7 +1222,7 @@ pub fn run(
             .map(|rect| (rect.x, rect.y, rect.width, rect.height));
         action_report.previews = app
             .custom_previews
-            .iter()
+            .values()
             .enumerate()
             .filter_map(|(index, preview)| {
                 let texture = preview.snapshot.as_ref()?;
@@ -1382,13 +1382,10 @@ impl Harness {
             return;
         }
         if let Action::SetPreviewTitle { index, title } = action {
-            if let Some(preview) = app.custom_previews.get(*index) {
+            if let Some((&key, preview)) = app.custom_previews.get_index(*index) {
                 app.apply_edit(
                     super::AppEdit::SetPreviewTitle {
-                        key: super::PreviewKey {
-                            page: preview.page,
-                            id: preview.id,
-                        },
+                        key,
                         before: preview.title.clone(),
                         after: title.clone(),
                     },
@@ -1446,7 +1443,9 @@ impl Harness {
                     app.canvas_rect.min + egui::vec2(40.0, 40.0),
                     egui::vec2(320.0, 240.0),
                 );
-                app.spawn_custom_float(*index, rect);
+                if let Some((&key, _)) = app.custom_previews.get_index(*index) {
+                    app.spawn_custom_float(key, rect);
+                }
             }
             // 已在函数开头处理（不借用 session）
             Action::Click { .. }
@@ -1885,7 +1884,7 @@ impl Harness {
             return Vec::new();
         };
         let mut violations = Vec::new();
-        for preview in &app.custom_previews {
+        for preview in app.custom_previews.values() {
             if preview.kind != CustomKind::Image {
                 continue;
             }

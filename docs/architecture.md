@@ -66,6 +66,9 @@
 - `app/frame.rs`（~0.5k）：每帧编排（命令采集、pump、布局切换、纹理上传、绘制顺序）。
 - `app/canvas/`：`mod.rs` 编排与输入；`paint.rs` 页面/选区/链接/标注/引用点；
   `interact.rs` 点击/滚轮/右键/帧尾浮窗，`drag.rs` 拖动起点、预览与松手提交。画布内容的原始命中先按 canvas 裁剪。
+- [`app/previews.rs`](../crates/app/src/app/previews.rs) 管理自定义预览的编号、链接定位、删除和浮窗唤出。
+  `PreviewList` 用 `IndexMap` 保持侧栏顺序，按 `PreviewKey` 查找当前会话内的记录。
+  `app/body_editor.rs` 的 `BodyDraft` 一起保存正文来源、草稿、光标、焦点和错误。
 - `app/floats.rs` 还负责 `pd-float://` 的复制/解析/打开（契约见
   [float-links.md](float-links.md)）与指针归属：`topmost_float_at`（z 序最上层浮窗）与
   `canvas_hover_allowed`（面板/画布本层之外的窗口/弹层/拖拽/浮窗排除，画布层由
@@ -246,6 +249,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-34 | 切换成功后，待执行命令、交互和渲染缓存不得跨会话复用。保存重开保留笔记身份与历史，快速切换优先记录待恢复位置 | `app::document::tests` |
 | INV-35 | 一次拖动只产生一种手势。墨迹新建和移动在松手前不得修改注释、保存点或历史。取消后松手不得提交 | `ink_move_preview_cancel_and_commit_have_one_undo_boundary`、`cancelling_a_stroke_does_not_leave_ink_or_exit_the_tool` |
 | INV-36 | 对话框和输入框持有键盘时，文档不得响应撤销、删除或标记。删除必须命中本帧画布上的可见注释 | `note_dialog_keeps_the_draft_and_blocks_document_shortcuts`、`delete_uses_the_current_frames_canvas_hit` |
+| INV-37 | 浮窗、截图和草稿按会话键关联预览。删除、移动和撤销不得把目标转移给另一行。重新打开后按存档记录 ID 解析链接 | `preview_link_follows_edited_record_through_history_save_and_reopen`、`preview_move_interface_keeps_stable_key` |
+| INV-38 | 有修改的正文草稿阻止删除其来源。提交失败时保留草稿，停止待执行的关闭或切换操作。被拒绝的撤销或重做保持历史位置 | `app::body_editor::tests` |
 
 ## 9. 架构层面的已知限制
 

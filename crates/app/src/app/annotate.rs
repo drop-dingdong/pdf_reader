@@ -248,7 +248,11 @@ impl PdfReaderApp {
         let Some(annotation) = self.annotations.get(id).cloned() else {
             return false;
         };
-        self.apply_edit(AppEdit::DeleteAnnotation { annotation }, true);
+        if self.protect_body_draft(FloatOwner::Annotation(id))
+            || !self.apply_edit(AppEdit::DeleteAnnotation { annotation }, true)
+        {
+            return false;
+        }
         self.message = "已删除标注（Ctrl+Z 可撤销）".to_string();
         true
     }

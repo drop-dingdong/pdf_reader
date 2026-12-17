@@ -9,7 +9,11 @@ use egui::{Key, Modifiers};
 impl PdfReaderApp {
     /// egui 的模态层在帧末更新，直接检查本帧刚打开的对话框以覆盖第一帧。
     pub(super) fn dialog_owns_keyboard(&self, ctx: &egui::Context) -> bool {
-        self.editing_body.is_some()
+        self.editing_body.is_some() || self.modal_owns_keyboard(ctx)
+    }
+
+    pub(super) fn modal_owns_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.editing_title.is_some()
             || self.note_dialog.is_some()
             || self.custom_dialog.is_some()
             || self.password_for.is_some()
