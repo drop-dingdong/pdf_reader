@@ -99,8 +99,9 @@ pub mod prelude {
         ReadingDirection, ScrollAnchor, VerticalLayout, Viewport,
     };
     pub use crate::render::{
-        CacheStats, CancelToken, PageRaster, RenderCache, RenderEvent, RenderKey, RenderPriority,
-        RenderRegion, RenderRequest, RenderScheduler, Scale, TileSpec, TilingPolicy,
+        CacheStats, CancelToken, PageRaster, RenderCache, RenderCompletion, RenderEvent, RenderKey,
+        RenderPriority, RenderRegion, RenderRequest, RenderScheduler, Scale, TileSpec,
+        TilingPolicy,
     };
     pub use crate::scheduler::WorkerScheduler;
     pub use crate::session::{

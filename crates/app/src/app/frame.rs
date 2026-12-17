@@ -416,6 +416,7 @@ impl PdfReaderApp {
         if ctx.input(|input| input.key_pressed(Key::F11)) {
             self.toggle_fullscreen(&ctx);
         }
+        session.begin_preview_frame();
         self.draw_sidebar(ui, &mut session);
         self.draw_status(ui);
         self.draw_canvas(ui, &mut session, shortcuts);
@@ -447,7 +448,7 @@ impl PdfReaderApp {
 
         let pending = if previewing {
             // 预览窗口内**不请求渲染**：把这一串中间比例的钱省下来，只画最终那一次。
-            // 会话在 set_zoom 里已经 cancel_all，所以队列此刻是空的，不会白等。
+            // 同波段和独立预览任务可以继续，静默期结束时统一取回剩余结果。
             0
         } else {
             session.handle(ViewerCommand::RequestVisible, &mut self.events);

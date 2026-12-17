@@ -4,36 +4,31 @@
 //! ```text
 //!   UI 线程                        工作线程（数量 = concurrency）
 //!   submit ──▶ [优先级队列] ──▶ 取出 ──▶ 检查取消令牌 ──▶ PageRaster::render
-//!   drain_events ◀── [事件队列] ◀──────────── 结果 ─────────────┘
+//!   drain_completions ◀── [事件队列] ◀──────────── 结果 ─────────────┘
 //! ```
 //!
-//! ## 两条容易写错、但很关键的规则
-//! 1. **取消不能"静默丢弃"任务**：必须为每个被取消的任务补一条
-//!    [`RenderEvent::Cancelled`]，否则 `DocumentSession` 里"在飞集合"永远清不掉，
-//!    该页再也不会被重新请求。因此本实现只给任务**打取消标记**，
-//!    由工作线程取出时补发事件（不付出渲染代价）。
-//! 2. **已完成的结果不丢弃**：如果任务已进入 `render` 才发现被取消（PDFium 无法中断），
-//!    结果照常上报 —— 代价已经付出，进缓存反而对后续滚动有益。
-//!
+//! 取消排队任务时立即释放键并发布取消通知。PDFium 已进入后端的调用
+//! 可以自然完成，迟到结果由会话核对任务号。队列、结果和空闲状态共用同一把锁，
+//! 后端调用始终在锁外执行。
 //! ## 并发上限
 //! 工作线程数由构造参数决定，调用方应传入 [`Capabilities::max_concurrency`]
 //! （PDFium 为 1，即单线程串行）。
 
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use crate::document::Capabilities;
 use crate::ids::{JobId, PageIndex};
 use crate::render::{
-    CancelToken, PageRaster, RenderEvent, RenderKey, RenderPriority, RenderRequest, RenderScheduler,
+    CancelToken, PageRaster, RenderCompletion, RenderKey, RenderPriority, RenderRequest,
+    RenderScheduler,
 };
 
 /// 后台线程 + 优先级队列的调度器。
 pub struct WorkerScheduler {
     shared: Arc<Shared>,
-    workers: Mutex<Vec<JoinHandle<()>>>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 struct Shared {
@@ -41,33 +36,67 @@ struct Shared {
     state: Mutex<State>,
     wake: Condvar,
     idle: Condvar,
-    events: Mutex<VecDeque<RenderEvent>>,
-    shutting_down: AtomicBool,
-    next_job: AtomicU64,
 }
 
 #[derive(Default)]
 struct State {
     queue: BinaryHeap<QueuedJob>,
-    /// 排队中 + 正在渲染的键（用于去重）。
-    active: HashSet<RenderKey>,
-    /// `JobId` → 取消令牌（用于 `cancel(job)`）。
-    tokens: HashMap<JobId, CancelToken>,
-    /// 正在渲染的任务数（用于 `pending()`）。
-    in_flight: usize,
+    /// 取消后原键立即可重新提交，旧任务结束时必须核对任务号。
+    active: HashMap<RenderKey, JobId>,
+    running: HashMap<JobId, (RenderKey, CancelToken)>,
+    events: VecDeque<RenderCompletion>,
+    shutting_down: bool,
+    next_job: u64,
+}
+
+impl State {
+    fn pending(&self) -> usize {
+        self.queue.len() + self.running.len()
+    }
+
+    fn cancel_matching(&mut self, matches: impl Fn(JobId, RenderKey) -> bool) {
+        self.queue.retain(|entry| {
+            let key = entry.request.key();
+            if !matches(entry.job, key) {
+                return true;
+            }
+            entry.request.cancel.cancel();
+            self.active.remove(&key);
+            self.events
+                .push_back(RenderCompletion::cancelled(entry.job, key));
+            false
+        });
+        for (&job, (key, token)) in &self.running {
+            if matches(job, *key) {
+                token.cancel();
+                if self.active.get(key) == Some(&job) {
+                    self.active.remove(key);
+                }
+            }
+        }
+    }
+
+    fn promote(&mut self, job: JobId, priority: RenderPriority) {
+        if self.running.contains_key(&job) {
+            return;
+        }
+        let mut queued = std::mem::take(&mut self.queue).into_vec();
+        if let Some(entry) = queued.iter_mut().find(|entry| entry.job == job) {
+            entry.request.priority = entry.request.priority.min(priority);
+        }
+        self.queue = BinaryHeap::from(queued);
+    }
 }
 
 /// 队列中的任务。排序规则：**优先级小的先出**，同优先级按提交顺序 FIFO。
 struct QueuedJob {
-    priority: RenderPriority,
-    sequence: u64,
     job: JobId,
     request: RenderRequest,
 }
 
 impl PartialEq for QueuedJob {
     fn eq(&self, other: &Self) -> bool {
-        self.priority.rank() == other.priority.rank() && self.sequence == other.sequence
+        self.request.priority == other.request.priority && self.job == other.job
     }
 }
 impl Eq for QueuedJob {}
@@ -80,10 +109,10 @@ impl Ord for QueuedJob {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // BinaryHeap 是最大堆，因此把优先级反过来比较
         other
+            .request
             .priority
-            .rank()
-            .cmp(&self.priority.rank())
-            .then_with(|| other.sequence.cmp(&self.sequence))
+            .cmp(&self.request.priority)
+            .then_with(|| other.job.cmp(&self.job))
     }
 }
 
@@ -96,25 +125,23 @@ impl WorkerScheduler {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
             idle: Condvar::new(),
-            events: Mutex::new(VecDeque::new()),
-            shutting_down: AtomicBool::new(false),
-            next_job: AtomicU64::new(1),
         });
 
-        let workers = (0..concurrency)
-            .map(|index| {
-                let shared = shared.clone();
+        // 即使后续线程创建失败，已启动的线程也随 scheduler 一起关闭。
+        let mut scheduler = Self {
+            shared,
+            workers: Vec::with_capacity(concurrency),
+        };
+        for index in 0..concurrency {
+            let shared = scheduler.shared.clone();
+            scheduler.workers.push(
                 std::thread::Builder::new()
                     .name(format!("pdfcore-render-{index}"))
                     .spawn(move || worker_loop(shared))
-                    .expect("创建渲染线程")
-            })
-            .collect();
-
-        Self {
-            shared,
-            workers: Mutex::new(workers),
+                    .expect("创建渲染线程"),
+            );
         }
+        scheduler
     }
 
     /// 按后端声明的并发上限构造（**推荐用法**）。
@@ -124,16 +151,33 @@ impl WorkerScheduler {
 
     /// 当前事件队列长度（`drain_events` 尚未取走的条数）。
     pub fn queued_events(&self) -> usize {
-        self.shared.events.lock().unwrap().len()
+        self.shared.state.lock().unwrap().events.len()
+    }
+
+    fn cancel_matching(&self, matches: impl Fn(JobId, RenderKey) -> bool) {
+        let mut state = self.shared.state.lock().unwrap();
+        state.cancel_matching(matches);
+        if state.pending() == 0 {
+            self.shared.idle.notify_all();
+        }
     }
 }
 
 impl Drop for WorkerScheduler {
     fn drop(&mut self) {
-        self.shared.shutting_down.store(true, Ordering::SeqCst);
+        {
+            // 与 wait 的条件检查持同一把锁，避免在检查和入睡之间丢失关闭通知。
+            let mut state = self.shared.state.lock().unwrap();
+            state.shutting_down = true;
+            for entry in &state.queue {
+                entry.request.cancel.cancel();
+            }
+            for (_, token) in state.running.values() {
+                token.cancel();
+            }
+        }
         self.shared.wake.notify_all();
-        let workers = self.workers.get_mut().expect("工作线程句柄");
-        for worker in workers.drain(..) {
+        for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
@@ -141,47 +185,40 @@ impl Drop for WorkerScheduler {
 
 fn worker_loop(shared: Arc<Shared>) {
     loop {
-        // 取任务（没有则等待唤醒；关闭时退出）
-        let job = {
-            let mut state = shared.state.lock().unwrap();
-            loop {
-                if shared.shutting_down.load(Ordering::SeqCst) {
-                    return;
-                }
-                if let Some(job) = state.queue.pop() {
-                    state.in_flight += 1;
-                    break job;
-                }
-                state = shared.wake.wait(state).expect("等待渲染任务");
+        let entry = {
+            let state = shared.state.lock().unwrap();
+            let mut state = shared
+                .wake
+                .wait_while(state, |s| s.queue.is_empty() && !s.shutting_down)
+                .unwrap();
+            if state.shutting_down {
+                return;
             }
+            let entry = state.queue.pop().expect("已有待执行的渲染任务");
+            state.running.insert(
+                entry.job,
+                (entry.request.key(), entry.request.cancel.clone()),
+            );
+            entry
         };
-
-        let key = job.request.key();
-        let event = if job.request.cancel.is_cancelled() {
-            // 未付出渲染代价 → 直接补发取消事件（保证调用方的在飞集合能被清理）
-            RenderEvent::Cancelled {
-                page: job.request.page,
-            }
-        } else {
-            match shared.raster.render(&job.request) {
-                Ok(image) => RenderEvent::Rendered { key, image },
-                Err(error) => RenderEvent::Failed {
-                    page: job.request.page,
-                    error,
-                },
-            }
-        };
-
-        {
-            let mut state = shared.state.lock().unwrap();
-            state.in_flight = state.in_flight.saturating_sub(1);
-            state.active.remove(&key);
-            state.tokens.remove(&job.job);
-            if state.in_flight == 0 && state.queue.is_empty() {
-                shared.idle.notify_all();
-            }
+        let completion =
+            RenderCompletion::render(entry.job, &entry.request, shared.raster.as_ref());
+        let mut state = shared.state.lock().unwrap();
+        state.running.remove(&entry.job);
+        if state.active.get(&completion.key) == Some(&entry.job) {
+            state.active.remove(&completion.key);
         }
-        shared.events.lock().unwrap().push_back(event);
+        // 在发布前与取消操作同步。后端即使无法中断，也不保留已取消的位图。
+        if entry.request.cancel.is_cancelled() {
+            state
+                .events
+                .push_back(RenderCompletion::cancelled(entry.job, completion.key));
+        } else {
+            state.events.push_back(completion);
+        }
+        if state.pending() == 0 {
+            shared.idle.notify_all();
+        }
     }
 }
 
@@ -189,54 +226,39 @@ impl RenderScheduler for WorkerScheduler {
     fn submit(&self, request: RenderRequest) -> JobId {
         let key = request.key();
         let mut state = self.shared.state.lock().unwrap();
-
-        // 去重：同一键已在排队或正在渲染时不再入队（返回一个"立即可忽略"的任务号）
-        if state.active.contains(&key) {
+        if state.active.contains_key(&key) {
             return JobId(0);
         }
-
-        let job = JobId(self.shared.next_job.fetch_add(1, Ordering::Relaxed));
-        let sequence = job.0;
-        state.active.insert(key);
-        state.tokens.insert(job, request.cancel.clone());
-        state.queue.push(QueuedJob {
-            priority: request.priority,
-            sequence,
-            job,
-            request,
-        });
+        state.next_job += 1;
+        let job = JobId(state.next_job);
+        state.active.insert(key, job);
+        state.queue.push(QueuedJob { job, request });
         drop(state);
-
         self.shared.wake.notify_one();
         job
     }
 
     fn cancel(&self, job: JobId) {
-        let state = self.shared.state.lock().unwrap();
-        if let Some(token) = state.tokens.get(&job) {
-            // 只打标记：由工作线程取出时补发 Cancelled 事件（见模块文档第 1 条）
-            token.cancel();
+        self.cancel_matching(|id, _| id == job);
+    }
+
+    fn cancel_jobs(&self, jobs: &[JobId]) {
+        if !jobs.is_empty() {
+            let ids: HashSet<_> = jobs.iter().copied().collect();
+            self.cancel_matching(|id, _| ids.contains(&id));
         }
+    }
+
+    fn promote(&self, job: JobId, priority: RenderPriority) {
+        self.shared.state.lock().unwrap().promote(job, priority);
     }
 
     fn cancel_page(&self, page: PageIndex) {
-        let state = self.shared.state.lock().unwrap();
-        for (job, token) in &state.tokens {
-            let belongs_to_page = state
-                .queue
-                .iter()
-                .any(|queued| queued.job == *job && queued.request.page == page);
-            if belongs_to_page {
-                token.cancel();
-            }
-        }
+        self.cancel_matching(|_, key| key.page == page);
     }
 
     fn cancel_all(&self) {
-        let state = self.shared.state.lock().unwrap();
-        for token in state.tokens.values() {
-            token.cancel();
-        }
+        self.cancel_matching(|_, _| true);
     }
 
     fn wait_idle(&self) {
@@ -244,19 +266,23 @@ impl RenderScheduler for WorkerScheduler {
         let _idle = self
             .shared
             .idle
-            .wait_while(state, |s| s.in_flight != 0 || !s.queue.is_empty())
+            .wait_while(state, |s| s.pending() != 0)
             .unwrap();
     }
 
-    fn drain_events(&self, max: usize) -> Vec<RenderEvent> {
-        let mut events = self.shared.events.lock().unwrap();
-        let take = max.min(events.len());
-        events.drain(..take).collect()
+    fn drain_completions(&self, max: usize) -> Vec<RenderCompletion> {
+        let mut state = self.shared.state.lock().unwrap();
+        let take = max.min(state.events.len());
+        state.events.drain(..take).collect()
     }
 
     fn pending(&self) -> usize {
+        self.shared.state.lock().unwrap().pending()
+    }
+
+    fn outstanding(&self) -> usize {
         let state = self.shared.state.lock().unwrap();
-        state.queue.len() + state.in_flight
+        state.pending() + state.events.len()
     }
 }
 
@@ -264,10 +290,10 @@ impl std::fmt::Debug for WorkerScheduler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = self.shared.state.lock().unwrap();
         f.debug_struct("WorkerScheduler")
-            .field("workers", &self.workers.lock().unwrap().len())
+            .field("workers", &self.workers.len())
             .field("queued", &state.queue.len())
-            .field("in_flight", &state.in_flight)
-            .field("events", &self.shared.events.lock().unwrap().len())
+            .field("in_flight", &state.running.len())
+            .field("events", &state.events.len())
             .finish()
     }
 }
@@ -278,7 +304,7 @@ mod tests {
     use crate::error::Result;
     use crate::geometry::Rotation;
     use crate::image::{PixelFormat, RasterImage};
-    use crate::render::Scale;
+    use crate::render::{RenderEvent, Scale};
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
 
@@ -371,26 +397,8 @@ mod tests {
     }
 
     fn drain_all(scheduler: &WorkerScheduler) -> Vec<RenderEvent> {
-        let mut all = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut idle_streak = 0;
-        while Instant::now() < deadline {
-            let batch = scheduler.drain_events(16);
-            if batch.is_empty() {
-                // 工作线程是"先减 in_flight、再推事件"，因此需要连续观察到空闲才认为结束
-                if scheduler.pending() == 0 {
-                    idle_streak += 1;
-                    if idle_streak >= 3 {
-                        break;
-                    }
-                }
-            } else {
-                idle_streak = 0;
-                all.extend(batch);
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        all
+        scheduler.wait_idle();
+        scheduler.drain_events(usize::MAX)
     }
 
     #[test]
@@ -469,6 +477,92 @@ mod tests {
             ],
             "同优先级 FIFO，跨优先级按 rank 升序"
         );
+    }
+
+    #[test]
+    fn promotion_preserves_job_id_and_idle_publishes_all_completions() {
+        let gate = Arc::new(Gate::closed());
+        let raster = Arc::new(TestRaster::new(gate.clone()));
+        let scheduler = WorkerScheduler::new(raster.clone(), 1);
+        scheduler.submit(request(9, RenderPriority::Visible));
+        wait_until("占位任务已开始", Duration::from_secs(2), || {
+            raster.started_count() == 1
+        });
+
+        scheduler.submit(request(4, RenderPriority::Prefetch));
+        scheduler.submit(request(3, RenderPriority::Preview));
+        scheduler.submit(request(2, RenderPriority::Visible));
+        let promoted = scheduler.submit(request(1, RenderPriority::Prefetch));
+        scheduler.promote(promoted, RenderPriority::Interactive);
+        gate.open();
+        scheduler.wait_idle();
+
+        assert_eq!(raster.finished(), [9, 1, 2, 3, 4].map(PageIndex::new));
+        assert_eq!(scheduler.pending(), 0);
+        assert_eq!(scheduler.outstanding(), 5);
+        assert_eq!(scheduler.drain_completions(2)[1].job, promoted);
+        assert_eq!(scheduler.outstanding(), 3);
+        assert_eq!(scheduler.drain_events(8).len(), 3);
+        assert_eq!(scheduler.outstanding(), 0);
+    }
+
+    #[test]
+    fn running_cancel_allows_an_immediate_replacement_with_its_own_id() {
+        let gate = Arc::new(Gate::closed());
+        let raster = Arc::new(TestRaster::new(gate.clone()));
+        let scheduler = WorkerScheduler::new(raster.clone(), 1);
+        let first = request(1, RenderPriority::Visible);
+        let token = first.cancel.clone();
+        let original = scheduler.submit(first);
+        wait_until("旧任务已进入后端", Duration::from_secs(2), || {
+            raster.started_count() == 1
+        });
+        scheduler.cancel_page(PageIndex::new(1));
+        let replacement = scheduler.submit(request(1, RenderPriority::Visible));
+        gate.open();
+        scheduler.wait_idle();
+
+        assert!(token.is_cancelled());
+        assert_ne!(replacement, JobId(0));
+        assert_ne!(original, replacement);
+        let results = scheduler.drain_completions(8);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].job, original);
+        assert!(matches!(results[0].event, RenderEvent::Cancelled { .. }));
+        assert_eq!(results[1].job, replacement);
+        assert_eq!(results[0].key, results[1].key);
+        assert!(matches!(results[1].event, RenderEvent::Rendered { .. }));
+    }
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn raster_panic_reports_a_failure_and_worker_continues() {
+        struct BrokenPage;
+        impl PageRaster for BrokenPage {
+            fn render(&self, req: &RenderRequest) -> Result<Arc<RasterImage>> {
+                assert_ne!(req.page, PageIndex::FIRST, "模拟单页渲染异常");
+                Err(crate::error::CoreError::Cancelled)
+            }
+        }
+        let scheduler = WorkerScheduler::new(Arc::new(BrokenPage), 1);
+        let first = scheduler.submit(request(0, RenderPriority::Visible));
+        let next = scheduler.submit(request(1, RenderPriority::Visible));
+        wait_until(
+            "工作线程继续处理下一页",
+            Duration::from_secs(2),
+            || scheduler.queued_events() == 2,
+        );
+        let results = scheduler.drain_completions(2);
+        assert_eq!(results[0].job, first);
+        assert!(matches!(
+            results[0].event,
+            RenderEvent::Failed {
+                error: crate::error::CoreError::Internal(_),
+                ..
+            }
+        ));
+        assert_eq!(results[1].job, next);
+        assert!(matches!(results[1].event, RenderEvent::Cancelled { .. }));
     }
 
     #[test]
@@ -635,5 +729,26 @@ mod tests {
                 "排队中的任务被取消后不应渲染，实际完成：{finished:?}"
             );
         }
+    }
+
+    #[test]
+    fn cancelled_queued_key_can_be_replaced_before_worker_wakes() {
+        let gate = Arc::new(Gate::closed());
+        let raster = Arc::new(TestRaster::new(gate.clone()));
+        let scheduler = WorkerScheduler::new(raster.clone(), 1);
+        scheduler.submit(request(9, RenderPriority::Visible));
+        wait_until("占位任务", Duration::from_secs(2), || {
+            raster.started_count() == 1
+        });
+        let old = scheduler.submit(request(1, RenderPriority::Prefetch));
+        scheduler.cancel(old);
+        let pending = scheduler.pending();
+        let new = scheduler.submit(request(1, RenderPriority::Interactive));
+        gate.open();
+        scheduler.wait_idle();
+        assert_eq!(pending, 1, "取消的任务不应继续占队列");
+        assert_ne!(new, JobId(0));
+        assert_eq!(raster.finished(), [PageIndex::new(9), PageIndex::new(1)]);
+        assert_eq!(scheduler.queued_events(), 3);
     }
 }

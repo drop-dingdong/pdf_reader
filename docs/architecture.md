@@ -128,12 +128,16 @@ RequestVisible  → 提交可见页/预取页渲染任务
 ```text
 DocumentSession::request_page/request_tiles/request_region
  → RenderRequest{page, scale=渲染比例, rotation, tile, region, priority}
- → WorkerScheduler（PDFium 串行）
+ → RenderTasks（按 RenderKey 合并需求）→ WorkerScheduler（PDFium 串行）
  → PdfiumRaster::render
- → RenderEvent::Rendered{key,image} → pump → RenderCache.insert
+ → RenderCompletion{job,key,event} → pump 核对任务号与键 → 成功时写入 RenderCache
 ```
 
-取消只在出队前生效；**取消必须补发 `RenderEvent::Cancelled`**。
+调度器在同一把锁下维护队列、执行中任务和完成通知，调用后端时释放锁。
+取消排队任务立即发出通知，执行中任务要等 PDFium 返回。两者都立即允许同键重提。
+`wait_idle` 返回时结果均已发布，切换文档前还会清空旧通知，切换失败时旧会话可重新提交。
+自定义 `RenderScheduler` 需要实现 `drain_completions` 和 `outstanding`。只读事件的调用方仍可使用
+`drain_events`，它与会话共用一个结果队列。
 
 ### 4.4 注释编辑与撤销
 
@@ -225,7 +229,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-8 | 画法整页级降级，不逐块混比例 | `view::tests::plan_page_*` |
 | INV-9 | 预览图不存像素，只存元数据+分辨率 | `persist::tests`、`region_render…` |
 | INV-10 | UI 线程不直接调后端；渲染只经调度器 | 结构约束 |
-| INV-11 | 取消必须补发 `Cancelled` | `scheduler::tests` |
+| INV-11 | 每个已接收任务只发布一次结果。在结果发布前经调度器取消的任务返回 `Cancelled` | `scheduler::tests` |
 | INV-12 | 页面 `/Rotate` 只应用一次（减去 intrinsic） | `intrinsic_rotation_is_applied_exactly_once` |
 | INV-13 | `encrypted` 只在 security handler 非 Unprotected 时为真 | `unencrypted_documents…` |
 | INV-14 | 页面位图不含 PDF 注释（注释只由应用叠层绘制） | `annotations_are_not_baked…` |
@@ -255,6 +259,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-38 | 有修改的正文草稿阻止删除其来源。提交失败时保留草稿，停止待执行的关闭或切换操作。被拒绝的撤销或重做保持历史位置 | `app::body_editor::tests` |
 | INV-39 | 每个渲染键只计费一次。条目数和字节预算都要为可见内容预留空间，上传不得挤掉仍必需的键 | `render_budget_charges_each_key_once_even_when_classes_overlap`、`render_budget_does_not_evict_visible_tiles_during_upload` |
 | INV-40 | 页面离开视口后清除其等待时间与绘制决策。换文档清理页面纹理和旧文档所有已加载的内部图片 URI，包括 PNG 字节已被淘汰的图片 | `app::textures::tests`、`switching_documents_forgets_decoded_internal_images_in_the_same_context` |
+| INV-41 | 仅接收与当前任务号及渲染键均匹配的结果。旧任务不能清除同键新任务，单块失败不影响同页其他块 | `session::render_tasks::tests` |
+| INV-42 | 待取回的结果计入重绘判断。对持续需要的同一键至多自动重试一次 | `promotion_preserves_job_id_and_idle_publishes_all_completions`、`persistent_preview_failure_stops_retrying_and_can_recover` |
 
 ## 9. 架构层面的已知限制
 

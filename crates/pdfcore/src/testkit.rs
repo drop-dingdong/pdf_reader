@@ -24,7 +24,8 @@ use crate::ids::{JobId, PageIndex};
 use crate::image::{PixelFormat, RasterImage};
 use crate::layout::PageGeometry;
 use crate::render::{
-    CacheStats, PageRaster, RenderCache, RenderEvent, RenderKey, RenderRequest, RenderScheduler,
+    CacheStats, PageRaster, RenderCache, RenderCompletion, RenderEvent, RenderKey, RenderRequest,
+    RenderScheduler,
 };
 use crate::store::KeyValueStore;
 use crate::text::{PageText, SearchHit, SearchQuery, TextChar, TextLayer, TextRange, TextSpan};
@@ -136,7 +137,7 @@ impl RenderCache for MemoryCache {
 /// 真实实现（后台线程 + 优先级队列）与它在 [`RenderScheduler`] 契约上等价。
 pub struct ImmediateScheduler {
     raster: Arc<dyn PageRaster>,
-    events: Mutex<VecDeque<RenderEvent>>,
+    events: Mutex<VecDeque<RenderCompletion>>,
     next_job: AtomicU64,
 }
 
@@ -162,61 +163,51 @@ impl std::fmt::Debug for ImmediateScheduler {
 impl RenderScheduler for ImmediateScheduler {
     fn submit(&self, request: RenderRequest) -> JobId {
         let job = JobId(self.next_job.fetch_add(1, Ordering::Relaxed));
-        let event = if request.cancel.is_cancelled() {
-            RenderEvent::Cancelled { page: request.page }
-        } else {
-            let key = request.key();
-            match self.raster.render(&request) {
-                Ok(image) => RenderEvent::Rendered { key, image },
-                Err(error) => RenderEvent::Failed {
-                    page: request.page,
-                    error,
-                },
-            }
-        };
-        self.events.lock().unwrap().push_back(event);
+        let result = RenderCompletion::render(job, &request, self.raster.as_ref());
+        self.events.lock().unwrap().push_back(result);
         job
     }
 
-    fn cancel(&self, _job: JobId) {
-        // 同步实现没有队列，任务在 submit 时已经完成。
+    fn cancel(&self, job: JobId) {
+        for result in self.events.lock().unwrap().iter_mut() {
+            if result.job == job {
+                result.event = RenderEvent::Cancelled {
+                    page: result.key.page,
+                };
+            }
+        }
     }
 
     fn cancel_page(&self, page: PageIndex) {
-        // 契约要求：取消**必须补发 Cancelled 事件**，否则会话的"在飞集合"永远清不掉，
-        // 该页再也不会被重新请求。同步实现里任务在 submit 时就已完成，
-        // 因此这里把该页已产生的事件改写成 Cancelled（顺带释放位图）。
-        let mut events = self.events.lock().unwrap();
-        for event in events.iter_mut() {
-            if event_page(event) == Some(page) {
-                *event = RenderEvent::Cancelled { page };
+        for result in self.events.lock().unwrap().iter_mut() {
+            if result.key.page == page {
+                result.event = RenderEvent::Cancelled { page };
             }
         }
     }
 
     fn cancel_all(&self) {
-        self.events.lock().unwrap().clear();
+        for result in self.events.lock().unwrap().iter_mut() {
+            result.event = RenderEvent::Cancelled {
+                page: result.key.page,
+            };
+        }
     }
 
     fn wait_idle(&self) {} // 同步渲染
 
-    fn drain_events(&self, max: usize) -> Vec<RenderEvent> {
+    fn drain_completions(&self, max: usize) -> Vec<RenderCompletion> {
         let mut queue = self.events.lock().unwrap();
         let take = max.min(queue.len());
         queue.drain(..take).collect()
     }
 
     fn pending(&self) -> usize {
-        self.events.lock().unwrap().len()
+        0 // 同步提交返回时后端已完成
     }
-}
 
-/// 事件所属的页（用于取消）。
-fn event_page(event: &RenderEvent) -> Option<PageIndex> {
-    match event {
-        RenderEvent::Rendered { key, .. } => Some(key.page),
-        RenderEvent::Failed { page, .. } => Some(*page),
-        RenderEvent::Cancelled { page } => Some(*page),
+    fn outstanding(&self) -> usize {
+        self.events.lock().unwrap().len()
     }
 }
 

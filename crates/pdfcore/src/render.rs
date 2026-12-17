@@ -67,6 +67,8 @@ pub enum RenderPriority {
     Interactive,
     /// 视口内可见页。
     Visible,
+    /// 用户打开的预览区域。
+    Preview,
     /// 视口外预取（滚一屏之内）。
     Prefetch,
     /// 后台任务（缩略图、全文搜索用的低精度渲染）。
@@ -79,17 +81,17 @@ impl RenderPriority {
         match self {
             Self::Interactive => 0,
             Self::Visible => 1,
-            Self::Prefetch => 2,
-            Self::Background => 3,
+            Self::Preview => 2,
+            Self::Prefetch => 3,
+            Self::Background => 4,
         }
     }
 }
 
 /// 取消令牌。
 ///
-/// 重要契约：**PDFium 无法中断已经在执行的渲染**，因此取消只在任务出队前生效；
-/// 实现者应在开始渲染前与渲染结束后各检查一次。真正让"快速滚动不卡"的手段是
-/// 优先级队列 + 缩放量化 + 位图缓存，而不是指望能打断 PDFium。
+/// PDFium 无法中断已经在执行的渲染。后端可在调用前后检查令牌，
+/// 会话按任务号忽略取消后迟到的结果。
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken(Arc<AtomicBool>);
 
@@ -407,7 +409,7 @@ pub trait RenderCache: Send + Sync {
 /// 渲染完成后回传给 UI 的事件。
 #[derive(Debug, Clone)]
 pub enum RenderEvent {
-    /// 渲染成功。UI 通常只需记录（位图已由调度器写入缓存），必要时直接上传纹理。
+    /// 渲染成功。会话核对任务号后将位图写入缓存。
     Rendered {
         /// 缓存键。
         key: RenderKey,
@@ -428,26 +430,78 @@ pub enum RenderEvent {
     },
 }
 
+/// 一次实际提交对应一个完成通知。即使失败或取消，也能定位到同页的具体瓦片和任务。
+#[derive(Debug, Clone)]
+pub struct RenderCompletion {
+    /// 提交时分配的非零任务号。
+    pub job: JobId,
+    /// 该次请求的完整键。
+    pub key: RenderKey,
+    /// 供应用层使用的结果。
+    pub event: RenderEvent,
+}
+
+impl RenderCompletion {
+    pub(crate) fn cancelled(job: JobId, key: RenderKey) -> Self {
+        Self {
+            job,
+            key,
+            event: RenderEvent::Cancelled { page: key.page },
+        }
+    }
+
+    pub(crate) fn render(job: JobId, request: &RenderRequest, raster: &dyn PageRaster) -> Self {
+        let key = request.key();
+        if request.cancel.is_cancelled() {
+            return Self::cancelled(job, key);
+        }
+        // 后端运行期间不持有调度锁。仅在 panic=unwind 时可将 Rust panic 转为任务失败。
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| raster.render(request)))
+                .unwrap_or_else(|_| Err(CoreError::Internal("渲染后端异常退出".into())));
+        let event = match result {
+            Ok(image) => RenderEvent::Rendered { key, image },
+            Err(CoreError::Cancelled) => RenderEvent::Cancelled { page: key.page },
+            Err(error) => RenderEvent::Failed {
+                page: key.page,
+                error,
+            },
+        };
+        Self { job, key, event }
+    }
+}
+
 /// **渲染调度**：UI 面向的唯一渲染入口。
 ///
 /// ## 这个 trait 存在的目的
 /// 让 UI 完全不必知道"谁在渲染、有几个线程、PDFium 是否线程安全"：
 /// * `submit` 是**非阻塞**的，UI 每帧都可以放心调用；
-/// * 结果通过 `drain_events` 轮询取回，与 egui 的"每帧拉取"模型天然契合
+/// * 会话通过 `drain_completions` 轮询取回结果，与 egui 的"每帧拉取"模型天然契合
 ///   （不需要把 UI 状态塞进回调里，也不会出现回调跨帧持有 UI 引用的问题）；
 /// * 真实实现用后台线程 + 优先级队列，测试实现可以**直接同步渲染**，
 ///   于是「UI → 会话 → 调度 → 后端 → 缓存 → UI」整条链路可以在单测里跑通。
 ///
 /// ## 实现者义务
 /// * `submit` 必须立即返回，不得同步等待渲染完成（同步实现仅用于测试）。
-/// * 必须自行去重：同一 [`RenderKey`] 已在队列或已在飞行中时，重复提交应被忽略或合并。
+/// * 必须自行去重：同一 [`RenderKey`] 有未取消的排队或执行中任务时，重复提交返回零。
+/// * 每个非零任务号对应一条完成通知，取消后立即允许同键重新提交。
 /// * 必须遵守 [`crate::document::Capabilities::max_concurrency`]，尤其对 PDFium 只能是 1。
 pub trait RenderScheduler: Send + Sync {
-    /// 提交任务；返回任务号用于取消。若因去重而未真正入队，返回的任务号应立即可被忽略。
+    /// 提交任务；返回任务号用于取消。若因去重而未入队，返回 `JobId(0)`，不产生新的完成通知。
     fn submit(&self, request: RenderRequest) -> JobId;
 
     /// 取消指定任务。
     fn cancel(&self, job: JobId);
+
+    /// 批量取消指定任务。队列实现可以合并成一次扫描。
+    fn cancel_jobs(&self, jobs: &[JobId]) {
+        for &job in jobs {
+            self.cancel(job);
+        }
+    }
+
+    /// 提升仍在排队的任务优先级，已执行的任务无需调整。
+    fn promote(&self, _job: JobId, _priority: RenderPriority) {}
 
     /// 取消某一页的所有任务（该页滚出视口时调用）。
     fn cancel_page(&self, page: PageIndex);
@@ -455,11 +509,22 @@ pub trait RenderScheduler: Send + Sync {
     /// 取消全部任务（关闭文档、切换文档时调用）。
     fn cancel_all(&self);
 
-    /// 等待已提交的渲染全部退出后端。调用方须停止提交新任务。
+    /// 等待已提交的渲染全部退出后端并发布完成通知。调用方须停止提交新任务。
     fn wait_idle(&self);
 
-    /// 取出至多 `max` 条已完成事件（非阻塞）。UI 每帧调用一次。
-    fn drain_events(&self, max: usize) -> Vec<RenderEvent>;
+    /// 取回至多 `max` 条带任务身份的结果（非阻塞）。每个已接受的任务只交付一次。
+    fn drain_completions(&self, max: usize) -> Vec<RenderCompletion>;
+
+    /// 只关心事件的调用方可使用此入口。两个取回入口共用同一队列。
+    fn drain_events(&self, max: usize) -> Vec<RenderEvent> {
+        self.drain_completions(max)
+            .into_iter()
+            .map(|item| item.event)
+            .collect()
+    }
+
+    /// 包含尚未取回的结果，防止最后一批任务已完成但界面停止重绘。
+    fn outstanding(&self) -> usize;
 
     /// 排队中 + 正在执行的任务数（用于状态栏与背压判断）。
     fn pending(&self) -> usize;

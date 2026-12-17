@@ -13,13 +13,15 @@
 //! 2. **可测试**：单测里发一串命令、收一串事件即可断言行为，不需要窗口与 GPU；
 //! 3. **不依赖平台**：剪贴板、文件对话框这类平台能力通过事件交回 UI，会话本身保持纯粹。
 
-use std::collections::{HashMap, HashSet};
+mod render_tasks;
+use render_tasks::{Consumer, RenderTasks};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::document::{Capabilities, Destination, NavigationIndex, OpenedDocument};
 use crate::error::{CoreError, Result};
 use crate::geometry::{Insets, Point, Rect, Rotation, Size, Vec2};
-use crate::ids::{JobId, PageIndex};
+use crate::ids::PageIndex;
 use crate::image::RasterImage;
 use crate::layout::{
     DocumentLayout, LayoutParams, PageGeometry, PageLayout, PageLayoutMode, PagePlacement,
@@ -228,23 +230,12 @@ pub struct DocumentSession {
     viewport: Viewport,
     layout: DocumentLayout,
     cache: Arc<dyn RenderCache>,
-    scheduler: Arc<dyn RenderScheduler>,
+    renders: RenderTasks,
     layout_engine: Box<dyn PageLayout>,
     selection: Box<dyn TextSelection>,
     page_texts: HashMap<PageIndex, Arc<PageText>>,
-    submitted: HashSet<RenderKey>,
-    jobs: HashMap<RenderKey, JobId>,
-    /// D-101：为"预览截图"发起的区域渲染（按 `(页, 渲染比例, 旋转, 块)` 记账）。
-    ///
-    /// 与 `jobs` 分开是为了让 [`DocumentSession::cancel_stale_jobs`] **不碰**它们 ——
-    /// 那是为"用户正在看的页"服务的，预览区域的渲染与视口无关。
-    region_jobs: HashMap<RenderKey, JobId>,
-    /// 累计**真正提交**给调度器的渲染请求数（去重之后）。诊断与性能基线用（D-106）。
-    submitted_jobs: u64,
     /// 纹理**单边**上限（显卡能力；0 = 不限制）。超过它的页必须分块（D-108）。
     max_texture_side: u32,
-    /// "开场底料"的在飞任务：每页最多一个（D-110）。
-    thumbnail_jobs: HashMap<PageIndex, JobId>,
     visible_scratch: Vec<PageIndex>,
     /// D-02：分块策略（默认 `AbovePixels(4 MP)`，按**渲染**像素面积判断）。
     tiling: TilingPolicy,
@@ -276,16 +267,11 @@ impl DocumentSession {
             viewport: Viewport::default(),
             layout: DocumentLayout::default(),
             cache,
-            scheduler,
+            renders: RenderTasks::new(scheduler),
             layout_engine,
             selection,
             page_texts: HashMap::new(),
-            submitted: HashSet::new(),
-            jobs: HashMap::new(),
-            region_jobs: HashMap::new(),
-            submitted_jobs: 0,
             max_texture_side: 0,
-            thumbnail_jobs: HashMap::new(),
             visible_scratch: Vec::new(),
             tiling: TilingPolicy::default(),
             overscan: DEFAULT_OVERSCAN,
@@ -362,18 +348,17 @@ impl DocumentSession {
 
     /// 累计提交的渲染请求数（去重后）。两条相邻采样之差 = 这段期间"又渲染了多少块/页"。
     pub fn submitted_jobs(&self) -> u64 {
-        self.submitted_jobs
+        self.renders.submitted
     }
 
-    /// 仍在排队或渲染中的任务数（含区域任务）。
+    /// 排队、执行以及已完成但尚未交给 pump 的任务数（含区域任务）。
     pub fn pending_renders(&self) -> usize {
-        self.scheduler.pending()
+        self.renders.pending()
     }
 
     /// 文档切换期间暂停提交，并等待后端空闲。保留会话，以便切换失败后继续使用。
     pub fn cancel_and_wait_for_renders(&mut self) {
-        self.invalidate_render();
-        self.scheduler.wait_idle();
+        self.renders.stop_and_wait();
     }
 
     /// 该页当前**波段**的渲染比例（≥ 显示比例）。
@@ -463,7 +448,7 @@ impl DocumentSession {
     pub fn set_tiling_policy(&mut self, policy: TilingPolicy) {
         if self.tiling != policy {
             self.tiling = policy;
-            self.invalidate_render();
+            self.renders.invalidate();
         }
     }
 
@@ -479,7 +464,7 @@ impl DocumentSession {
     pub fn set_overscan(&mut self, overscan: f32) {
         if (self.overscan - overscan).abs() > f32::EPSILON {
             self.overscan = overscan;
-            self.invalidate_render();
+            self.renders.invalidate();
         }
     }
 
@@ -546,20 +531,10 @@ impl DocumentSession {
         let Some(scale) = self.thumbnail_scale(page) else {
             return false;
         };
-        let key = RenderKey::new(page, scale, placement.rotation);
-        if self.cache.get(&key).is_some()
-            || self.jobs.contains_key(&key)
-            || self.region_jobs.contains_key(&key)
-        {
-            return false;
-        }
         let request = RenderRequest::new(page, scale, placement.rotation)
             .with_priority(RenderPriority::Prefetch);
-        let job = self.scheduler.submit(request);
-        self.submitted_jobs += 1;
-        self.jobs.insert(key, job);
-        self.thumbnail_jobs.insert(page, job);
-        true
+        self.renders
+            .request(self.cache.as_ref(), request, Consumer::Thumbnail)
     }
 
     /// "开场底料"的键（已就绪或在飞时）。
@@ -567,7 +542,7 @@ impl DocumentSession {
         let placement = self.layout.placement(page)?;
         let scale = self.thumbnail_scale(page)?;
         let key = RenderKey::new(page, scale, placement.rotation);
-        (self.cache.get(&key).is_some() || self.jobs.contains_key(&key)).then_some(key)
+        (self.cache.get(&key).is_some() || self.renders.contains(&key)).then_some(key)
     }
 
     /// "开场底料"的位图（**已渲染完**才返回）。
@@ -645,6 +620,12 @@ impl DocumentSession {
         }
     }
 
+    /// 逐帧绘制预览的 UI 在收集区域请求前调用。到本帧 RequestVisible 时，
+    /// 未再次请求且主视图也用不到的旧预览任务会取消。一次性区域请求无需调用此方法。
+    pub fn begin_preview_frame(&mut self) {
+        self.renders.begin_preview_frame();
+    }
+
     /// 为"**非视口用途**"（预览截图）请求一块页面区域：只渲染覆盖它的块。
     ///
     /// 为什么需要它：预览图要按**记录的分辨率**重建（D-100），而那块区域往往不在当前视口
@@ -653,8 +634,7 @@ impl DocumentSession {
     ///
     /// 与 [`ViewerCommand::RequestVisible`] 的区别：
     /// * 不受视口限制，可为任意页 / 任意比例请求；
-    /// * 记在独立的在飞表里，**不会**被 [`DocumentSession::cancel_stale_jobs`] 取消
-    ///   （缩放/旋转仍会让它作废，届时会被重新请求）。
+    /// * 同键任务可与主视图共用。视口滚动和缩放不会取消预览仍需要的块。
     ///
     /// 返回覆盖该区域的块数（`0` = 区域在页外或页面无效）。已缓存/已在飞的块不重复提交。
     pub fn request_region(
@@ -680,13 +660,6 @@ impl DocumentSession {
                 }
                 count += 1;
                 let tile = TileSpec::new(col, row);
-                let key = RenderKey::tiled(page, render_scale, placement.rotation, tile);
-                if self.region_jobs.contains_key(&key) || self.jobs.contains_key(&key) {
-                    continue;
-                }
-                if self.cache.get(&key).is_some() {
-                    continue;
-                }
                 let region = RenderRegion {
                     page_rect: grid.tile_page_rect(
                         col,
@@ -698,10 +671,9 @@ impl DocumentSession {
                 };
                 let request =
                     RenderRequest::tiled(page, render_scale, placement.rotation, tile, region)
-                        .with_priority(RenderPriority::Visible);
-                let job = self.scheduler.submit(request);
-                self.submitted_jobs += 1;
-                self.region_jobs.insert(key, job);
+                        .with_priority(RenderPriority::Preview);
+                self.renders
+                    .request(self.cache.as_ref(), request, Consumer::Region);
             }
         }
         count
@@ -905,7 +877,7 @@ impl DocumentSession {
     /// 而 app 本来就借由 `&mut DocumentSession` 调用会话方法，直接换实现最省事。
     pub fn set_layout(&mut self, layout: Box<dyn PageLayout>) {
         self.layout_engine = layout;
-        self.invalidate_render();
+        self.renders.invalidate();
         self.relayout_keeping_anchor(&mut Vec::<SessionEvent>::new());
     }
 
@@ -952,13 +924,13 @@ impl DocumentSession {
             ViewerCommand::SetUserRotation(rotation) => {
                 if self.state.user_rotation != rotation {
                     self.state.user_rotation = rotation;
-                    self.invalidate_render();
+                    self.renders.invalidate();
                     self.relayout_keeping_anchor(events);
                 }
             }
             ViewerCommand::RotateClockwise => {
                 self.state.user_rotation = self.state.user_rotation.compose(Rotation::Clockwise90);
-                self.invalidate_render();
+                self.renders.invalidate();
                 self.relayout_keeping_anchor(events);
             }
             ViewerCommand::RotateCounterClockwise => {
@@ -970,7 +942,7 @@ impl DocumentSession {
                     .compose(ninety)
                     .compose(ninety)
                     .compose(ninety);
-                self.invalidate_render();
+                self.renders.invalidate();
                 self.relayout_keeping_anchor(events);
             }
             ViewerCommand::SetSidebar(tab) => {
@@ -1033,29 +1005,7 @@ impl DocumentSession {
     /// 这一步是"后台渲染 → UI 可用"的交接点：**UI 每帧都必须调用它**，
     /// 否则完成的渲染结果会一直堆在调度器的队列里。
     pub fn pump(&mut self, events: &mut Vec<SessionEvent>) {
-        const MAX_EVENTS_PER_FRAME: usize = 64;
-        for event in self.scheduler.drain_events(MAX_EVENTS_PER_FRAME) {
-            match event {
-                RenderEvent::Rendered { key, image } => {
-                    self.cache.insert(key, image);
-                    self.submitted.remove(&key);
-                    self.jobs.remove(&key);
-                    self.region_jobs.remove(&key);
-                    if self.thumbnail_jobs.contains_key(&key.page) {
-                        // 底料任务完成：从表里摘掉（幂等）
-                        self.thumbnail_jobs.remove(&key.page);
-                    }
-                    events.push(SessionEvent::PageRendered(key));
-                }
-                RenderEvent::Failed { page, error } => {
-                    self.forget_page(page);
-                    events.push(SessionEvent::PageRenderFailed { page, error });
-                }
-                RenderEvent::Cancelled { page } => {
-                    self.forget_page(page);
-                }
-            }
-        }
+        self.renders.pump(self.cache.as_ref(), events);
     }
 
     // ---------------------------------------------------------------- 内部实现
@@ -1106,24 +1056,6 @@ impl DocumentSession {
         self.sync_current_page(events);
     }
 
-    /// 缩放/旋转变化后，旧的渲染任务与缓存键都失效了。
-    fn invalidate_render(&mut self) {
-        self.scheduler.cancel_all();
-        self.submitted.clear();
-        self.jobs.clear();
-        // 预览区域的任务也一并作废（缩放/旋转后旧比例的重建没有意义，会重新请求）
-        self.region_jobs.clear();
-        self.thumbnail_jobs.clear();
-    }
-
-    /// 忘记某一页的所有在飞任务记录。
-    fn forget_page(&mut self, page: PageIndex) {
-        self.submitted.retain(|key| key.page != page);
-        self.jobs.retain(|key, _| key.page != page);
-        self.region_jobs.retain(|key, _| key.page != page);
-        self.thumbnail_jobs.remove(&page);
-    }
-
     fn set_scroll(&mut self, target: Vec2, events: &mut Vec<SessionEvent>) {
         let clamped = self
             .layout_engine
@@ -1151,6 +1083,7 @@ impl DocumentSession {
         events.push(SessionEvent::CurrentPageChanged(page));
         events.push(SessionEvent::ScrollChanged(self.viewport.scroll));
         // 目标页优先渲染，用户翻页后不必等调度器轮询
+        self.renders.retry_page(page);
         self.request_page(page, RenderPriority::Interactive);
     }
 
@@ -1161,8 +1094,11 @@ impl DocumentSession {
         }
         // D-05：锚点必须在改状态**之前**捕获（用旧布局），改完再放回。
         let anchor = self.capture_anchor();
+        let old_scale = render_scale_for(self.state.zoom, self.overscan);
         self.state.zoom = clamped;
-        self.invalidate_render();
+        if old_scale != render_scale_for(clamped, self.overscan) {
+            self.renders.change_band();
+        }
         self.recompute_layout();
         self.apply_anchor(anchor);
         events.push(SessionEvent::LayoutChanged);
@@ -1256,10 +1192,10 @@ impl DocumentSession {
         match self.grid_of(&placement) {
             Some(grid) => self.request_tiles(placement, &grid, scale, priority),
             None => {
-                let key = RenderKey::new(placement.page, scale, placement.rotation);
                 let request = RenderRequest::new(placement.page, scale, placement.rotation)
                     .with_priority(priority);
-                self.submit(request, key);
+                self.renders
+                    .request(self.cache.as_ref(), request, Consumer::View);
             }
         }
     }
@@ -1297,39 +1233,22 @@ impl DocumentSession {
                     ),
                     pixel_size: (width, height),
                 };
-                let key = RenderKey::tiled(placement.page, scale, placement.rotation, tile);
                 let request =
                     RenderRequest::tiled(placement.page, scale, placement.rotation, tile, region)
                         .with_priority(priority);
-                self.submit(request, key);
+                self.renders
+                    .request(self.cache.as_ref(), request, Consumer::View);
             }
         }
     }
 
-    /// 提交任务（已缓存或已在飞则跳过）。
-    fn submit(&mut self, request: RenderRequest, key: RenderKey) {
-        if self.submitted.contains(&key) || self.jobs.contains_key(&key) {
-            return;
-        }
-        if self.cache.get(&key).is_some() {
-            return;
-        }
-        let job = self.scheduler.submit(request);
-        self.submitted_jobs += 1;
-        self.submitted.insert(key);
-        self.jobs.insert(key, job);
-    }
-
-    /// 把可见页（以及前后各一页预取）交给调度器。
+    /// 按完整渲染键更新本帧可见页和相邻页的需求。
     fn submit_visible(&mut self) {
         let mut visible = std::mem::take(&mut self.visible_scratch);
         self.layout_engine
             .visible_pages(&self.layout, &self.viewport, &mut visible);
 
-        // 先取消"已滚出视口且不是当前页"的在飞任务，再提交新任务：
-        // PDFium 只能串行渲染，队列里堆着看不见的页会直接拖慢用户正在看的那一页。
-        self.cancel_stale_jobs(&visible);
-
+        self.renders.begin_view(&visible);
         for page in &visible {
             self.request_page(*page, RenderPriority::Visible);
         }
@@ -1352,72 +1271,8 @@ impl DocumentSession {
             }
         }
 
+        self.renders.finish_view();
         self.visible_scratch = visible;
-    }
-
-    /// 取消所有"已经不可能被用上"的在飞任务：
-    ///
-    /// 1. 页已滚出视口且不是当前页；
-    /// 2. 页仍在视口，但**键已不对应当前布局**（缩放/旋转变了）—— 这类结果渲染出来也会被丢弃，
-    ///    不取消的话 PDFium 会先花时间把它画完，用户感受到的就是"每次缩放都顿一下"（第三轮验收）。
-    ///
-    /// 用 [`RenderScheduler::cancel_page`] 而不是逐个 `cancel(job)`：两种调度器实现
-    /// （后台线程版与同步测试版）都支持按页取消，且都会**补发 `Cancelled` 事件**，
-    /// 于是本会话的在飞记录会被 `pump` 正确清理。
-    fn cancel_stale_jobs(&mut self, visible: &[PageIndex]) {
-        let current = self.state.current_page;
-
-        // 1) 页已经不在视口里
-        // 底料的键（`thumbnail_scale` 对应的整页请求）不参与"比例过时"的取消：
-        // 它本来就不等于任何波段比例（D-110）。
-        let mut thumbnails: Vec<RenderKey> = self
-            .thumbnail_jobs
-            .keys()
-            .filter_map(|page| self.thumbnail_key(*page))
-            .collect();
-        thumbnails.sort_by_key(|key| (key.page.get(), key.scale_milli));
-
-        let mut stale_pages: Vec<PageIndex> = self
-            .jobs
-            .keys()
-            .filter(|key| !self.region_jobs.contains_key(*key))
-            .filter(|key| !thumbnails.contains(key))
-            .map(|key| key.page)
-            .filter(|page| *page != current && !visible.contains(page))
-            .collect();
-        stale_pages.sort();
-        stale_pages.dedup();
-        for page in stale_pages {
-            self.scheduler.cancel_page(page);
-        }
-
-        // 2) 页还在视口，但**键（渲染比例/旋转）已过时**：这类结果渲染出来也会被丢弃。
-        //    按页取消（而不是逐个 `cancel(job)`）是为了让两种调度器实现都生效 ——
-        //    同步的测试实现没有作业队列，只能按页把已产生的事件改写成 `Cancelled`。
-        //    此刻当前比例的请求还没提交（取消总在提交之前），因此按页取消不会误伤新任务。
-        //
-        //    D-94：比较的是**波段渲染比例**。同一波段内缩放不会改变它，
-        //    因此波段内的"在飞任务不取消、继续渲染"，这正是判据 5 的另一半。
-        let mut outdated_pages: Vec<PageIndex> = self
-            .jobs
-            .keys()
-            .filter(|key| !self.region_jobs.contains_key(*key))
-            .filter(|key| !thumbnails.contains(key))
-            .filter(|key| visible.contains(&key.page))
-            .filter(|key| {
-                self.layout.placement(key.page).is_none_or(|placement| {
-                    let render = Scale::from_zoom(self.render_scale_of(placement));
-                    let current = RenderKey::new(key.page, render, placement.rotation);
-                    key.scale_milli != current.scale_milli || key.rotation != placement.rotation
-                })
-            })
-            .map(|key| key.page)
-            .collect();
-        outdated_pages.sort();
-        outdated_pages.dedup();
-        for page in outdated_pages {
-            self.scheduler.cancel_page(page);
-        }
     }
 }
 
@@ -1428,7 +1283,7 @@ impl std::fmt::Debug for DocumentSession {
             .field("state", &self.state)
             .field("viewport", &self.viewport)
             .field("cached_texts", &self.page_texts.len())
-            .field("in_flight", &self.jobs.len())
+            .field("in_flight", &self.renders.pending())
             .finish()
     }
 }

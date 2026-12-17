@@ -1142,3 +1142,42 @@ fn thumbnail_scale_respects_both_area_and_side_limits() {
     assert!(width * height <= 1_600_000.0, "{width}×{height} 面积超了");
     assert!(width.max(height) <= 1_024.0, "{width}×{height} 单边超了");
 }
+
+#[test]
+fn same_band_zoom_keeps_uncollected_render_jobs() {
+    let mut session = assemble();
+    session.set_overscan(2.0);
+    session.set_tiling_policy(TilingPolicy::Never);
+    let mut events = Vec::new();
+    session.handle(
+        ViewerCommand::ResizeViewport(Size::new(500.0, 400.0)),
+        &mut events,
+    );
+    session.handle(ViewerCommand::RequestVisible, &mut events);
+    let submitted = session.submitted_jobs();
+    assert!(submitted > 0);
+    session.handle(ViewerCommand::SetZoom(1.2), &mut events);
+    session.handle(ViewerCommand::RequestVisible, &mut events);
+    session.pump(&mut events);
+    assert_eq!(session.submitted_jobs(), submitted);
+    assert!(session.image_for(PageIndex::FIRST).is_some());
+}
+
+#[test]
+fn repeated_requests_keep_prefetch_until_it_is_consumed() {
+    let mut session = assemble();
+    session.set_tiling_policy(TilingPolicy::Never);
+    let mut events = Vec::new();
+    session.handle(
+        ViewerCommand::ResizeViewport(Size::new(500.0, 400.0)),
+        &mut events,
+    );
+    for _ in 0..4 {
+        session.handle(ViewerCommand::RequestVisible, &mut events);
+    }
+    session.pump(&mut events);
+    assert!(session.image_for(PageIndex::new(2)).is_some());
+    let count = session.submitted_jobs();
+    session.handle(ViewerCommand::RequestVisible, &mut events);
+    assert_eq!(session.submitted_jobs(), count);
+}

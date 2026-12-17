@@ -88,7 +88,7 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
  → TileGrid::new(旋转后页尺寸, render) → tiles_for_page_rect 找出覆盖的块
    ├─ region_tiles 全部就绪 → compose_region_snapshot：在【渲染像素】里 1:1 拼图
    │   输出尺寸 = 区域 × 渲染比例（与当前缩放无关）；未覆盖=白；零覆盖=None
-   └─ 缺块 → request_region 提交这些块（独立 region_jobs，不被 cancel_stale_jobs 取消）
+   └─ 缺块 → request_region 提交这些块（可与主视图共用，预览仍需要时保留）
         本帧不出图；下一帧重试
 ```
 

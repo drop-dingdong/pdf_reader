@@ -61,15 +61,19 @@
 3. collect_commands           键盘 → 会话命令和仅本帧有效的画布快捷键
 4. pending_layout → session.set_layout  仅在用户切换布局时执行，初始布局在提交会话时设置
 5. apply_and_pump            session.handle(命令) + pump 事件
-6. 预览窗口判定（previewing）       缩放/旋转后 160ms 内不请求渲染
+6. 预览窗口判定（previewing）       缩放/旋转后 160ms 内暂缓提交主视图渲染
 7. ensure_textures            按预算裁剪并上传缺失的可见内容和整页底图
 8. draw_toolbar             顶栏（三行；全屏时为悬浮 Area）
-9. draw_sidebar(ui, &mut session)    侧栏（目录 / 自定义preview 两个标签页）
+9. begin_preview_frame → draw_sidebar(ui, &mut session)    侧栏（目录 / 自定义preview 两个标签页）
 10. draw_status             底部状态栏
 11. draw_canvas(ui, &mut session, shortcuts)    滚轮/拖动 → 页面 → 高亮/链接/标注 → 删除命中项 → 浮窗 → 悬停预览
 12. RequestVisible            提交渲染（预览窗口内跳过）
 13. draw_password_prompt / draw_custom_dialog / draw_edit_dialogs
 ```
+
+侧栏和画布逐帧请求预览缺少的瓦片。关闭预览后，下一次 `RequestVisible` 会取消已无用途的任务。
+翻页或缩放时取消的旧任务不会弹出错误。单块连续两次渲染失败后提示页码和原因，暂停重复提交。
+可跳转至该页重试，或在关闭预览后重新打开。
 
 画布内部的顺序（决定遮挡关系）：
 
@@ -339,7 +343,7 @@
 | 用途 | 调用 |
 | --- | --- |
 | 布局/视口 | `layout()` / `placement(page)` / `visible_pages(&mut out)` |
-| 渲染 | `RequestVisible` 命令、`pending_renders()`、`pump` 由 `apply_and_pump` 负责 |
+| 渲染 | `apply_and_pump` 取回结果，画布绘制后由 `frame` 提交 `RequestVisible` 并检查 `pending_renders()` |
 | 纹理 | `image_for(page)` / `tiles_for(page)` / `tile_grid(page)` / `render_scale(page)` |
 | 预览截图 | `region_tiles` / `request_region`（见 [`persistence.md`](persistence.md) §4） |
 | 文本 | `text_position_at` / `highlight_selection` / `selected_text` / `search` |

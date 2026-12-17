@@ -112,14 +112,21 @@ set_fixed_size(page_px) + set_origin(-left, -top) + rotate(rotation) → 只渲�
 | --- | --- |
 | `request_page(page, priority)` | 分块 → 只提交**视口覆盖的块**；否则整页 |
 | `request_tiles` | 每个块带 `RenderRegion`（页面矩形 + 期望尺寸），按 `RenderKey` 去重 |
-| `request_region(page, page_rect, 渲染比例)` | **非视口用途**（预览截图）：按给定渲染比例渲染一块区域，记在 `region_jobs`，**不被 `cancel_stale_jobs` 取消** |
+| `request_region(page, page_rect, 渲染比例)` | 按指定比例请求预览截图，与主视图共享同键瓦片，允许请求视口外的页 |
 | `region_tiles(...)` | 该区域全部就绪 → `Some(块列表)`；缺一块 → `None`（调用方继续等） |
 | `tiles_for(page)` / `image_for(page)` | 当前波段的已缓存块 / 整页图（分块时 `image_for` 返回 `None`） |
 | `tile_grid(page)` / `render_scale(page)` | UI 与核心**共用**同一套网格与比例 |
 | `visible_tiles(page)` | 视口覆盖的块范围 `(col0,row0,col1,row1)` |
-| `cancel_stale_jobs` | 取消"滚出视口 / 键已过时"的在飞任务；**跳过 `region_jobs`** |
+| `begin_preview_frame` | 开始收集本帧的预览请求。一次性区域请求可省略 |
+| `submit_visible` | 汇总可见页、相邻页预取和预览需求，按任务号批量取消离屏且不再需要的块 |
 
-`pending()` 同时计入区域任务，因此有预览在渲染时 UI 会继续重绘。
+`session/render_tasks.rs` 按完整渲染键管理任务。同一波段缩放可以复用在途任务。
+切换波段时保留仍供预览或开场底图使用的任务。预取变为可见时直接提升队列优先级。
+从高到低依次为 `Interactive`、`Visible`、`Preview`、`Prefetch`、`Background`，同级按原提交顺序执行。
+
+`pending_renders()` 包括排队、执行以及已完成尚未取回的结果。每次 `pump` 最多处理 64 条，
+仅接收与当前任务号和键匹配的结果。连续需要的键首次失败后再试一次，再失败就报告错误并暂停。
+该键不再需要后重新请求、显式跳转到该页或切换波段均可恢复尝试。取消不计入失败。
 
 ## 6. 摆放（UI 侧）
 
