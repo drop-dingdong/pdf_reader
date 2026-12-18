@@ -314,7 +314,7 @@ pub(super) struct PendingAction {
     pub(super) kind: PendingActionKind,
 }
 
-/// 正文编辑草稿未保存时，用户又要求关闭浮窗/切换文件，先挂起该动作。
+/// 等待输入草稿确认的动作。关闭编辑窗口和浮窗只处理所属正文。
 #[derive(Clone, Debug)]
 pub(super) enum EditDiscardAction {
     /// 关闭正文编辑窗口

@@ -109,29 +109,30 @@ impl PdfReaderApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
                 // 文件操作收进一个菜单：少了 5 个按钮，窄窗口不再挤。
-                let can_write = self.document_path.is_some() && self.is_dirty();
                 let can_compact = self.document_path.is_some();
                 let marker = if self.is_dirty() { " *" } else { "" };
                 ui.menu_button(format!("文件{marker}"), |ui| {
+                    let blocked = self.draft_save_blocker();
+                    let can_save_as = self.document_path.is_some() && blocked.is_none();
+                    let can_write = can_save_as && self.is_dirty();
                     let save = ui.add_enabled(can_write, egui::Button::new("保存"));
                     let save = if can_write {
                         save.on_hover_text(
                             "把注释写进原 PDF、自定义数据写进 .json（原子替换；Ctrl+S）",
                         )
                     } else {
-                        save.on_disabled_hover_text("没有需要保存的改动")
+                        save.on_disabled_hover_text(blocked.unwrap_or("没有需要保存的改动"))
                     };
                     if save.clicked() {
                         self.save_flow.pending_in_place = true;
                         self.save_flow.in_place_error = None;
                         ui.close();
                     }
-                    let save_as =
-                        ui.add_enabled(self.document_path.is_some(), egui::Button::new("另存为…"));
-                    let save_as = if self.document_path.is_some() {
+                    let save_as = ui.add_enabled(can_save_as, egui::Button::new("另存为…"));
+                    let save_as = if can_save_as {
                         save_as.on_hover_text("另存为新的 PDF（可带注释），当前文件保持不变")
                     } else {
-                        save_as.on_disabled_hover_text("需要先打开一个 PDF")
+                        save_as.on_disabled_hover_text(blocked.unwrap_or("需要先打开一个 PDF"))
                     };
                     if save_as.clicked() {
                         self.open_save_as_dialog();

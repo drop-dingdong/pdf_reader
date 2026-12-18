@@ -261,6 +261,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-40 | 页面离开视口后清除其等待时间与绘制决策。换文档清理页面纹理和旧文档所有已加载的内部图片 URI，包括 PNG 字节已被淘汰的图片 | `app::textures::tests`、`switching_documents_forgets_decoded_internal_images_in_the_same_context` |
 | INV-41 | 仅接收与当前任务号及渲染键均匹配的结果。旧任务不能清除同键新任务，单块失败不影响同页其他块 | `session::render_tasks::tests` |
 | INV-42 | 待取回的结果计入重绘判断。对持续需要的同一键至多自动重试一次 | `promotion_preserves_job_id_and_idle_publishes_all_completions`、`persistent_preview_failure_stops_retrying_and_can_recover` |
+| INV-43 | 退出和切换先逐项处理非空或已修改的输入草稿，再检查文档保存点。确认期间不得替换目标。提交失败保留输入，原地保存和另存为都不能跳过草稿 | `app::drafts::tests` |
 
 ## 9. 架构层面的已知限制
 

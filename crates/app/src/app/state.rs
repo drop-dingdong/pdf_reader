@@ -91,7 +91,7 @@ pub(super) struct SaveFlowState {
     pub(super) in_place_error: Option<String>,
     /// 关闭/切换文件前的未保存提示。
     pub(super) pending_action: Option<PendingAction>,
-    /// 正文编辑尚未保存时挂起的关闭/切换动作。
+    /// 处理输入草稿时挂起的关闭或切换动作。
     pub(super) pending_edit_action: Option<EditDiscardAction>,
     /// 提示里的错误（保存失败/冲突等）。
     pub(super) pending_action_error: Option<String>,

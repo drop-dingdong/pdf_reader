@@ -50,11 +50,8 @@ impl PdfReaderApp {
             })
         });
         if save_shortcut {
-            if self.note_dialog.is_some() || self.custom_dialog.is_some() {
-                // 重开 PDF 会释放会话里的输入框，草稿必须先由当前对话框提交。
-                self.message = "请先完成或取消当前输入，再保存文档".into();
-            } else if self.editing_body.is_some() {
-                self.message = "正文编辑器有未保存草稿：请用 Ctrl+Enter 保存正文".to_string();
+            if let Some(message) = self.draft_save_blocker() {
+                self.message = message.into();
             } else if self.dialog_owns_keyboard(ctx) {
                 self.message = "请先完成当前对话框操作，再保存文档".into();
             } else {
@@ -295,27 +292,13 @@ impl PdfReaderApp {
         });
         self.apply_pending_window_size(&ctx);
         if ctx.input(|input| input.viewport().close_requested()) {
-            if self.save_flow.closing_after_decision {
-                self.remember_document_view();
-                self.flush_settings(Some(&ctx));
-            } else if self.body_edit_dirty() {
-                // 正文窗口里有未保存草稿：先取消关闭，交给编辑确认框。
+            if !self.save_flow.closing_after_decision
+                && self.defer_document_action(PendingActionKind::Quit)
+            {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if self.save_flow.pending_edit_action.is_none() {
-                    self.save_flow.pending_edit_action = Some(EditDiscardAction::Quit);
-                }
-            } else if !self.is_dirty() {
-                self.remember_document_view();
-                self.flush_settings(Some(&ctx));
             } else {
-                // 有未保存改动：取消这次关闭；提示已经开着也不能放行。
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if self.save_flow.pending_action.is_none() {
-                    self.save_flow.pending_action = Some(PendingAction {
-                        kind: PendingActionKind::Quit,
-                    });
-                    self.save_flow.pending_action_error = None;
-                }
+                self.remember_document_view();
+                self.flush_settings(Some(&ctx));
             }
         }
 
@@ -468,8 +451,6 @@ impl PdfReaderApp {
             ctx.request_repaint();
         }
         self.draw_password_prompt(&ctx);
-        self.draw_note_dialog(&ctx);
-        self.draw_custom_dialog(&ctx);
         self.draw_edit_dialogs(&ctx);
         self.draw_external_link_dialog(&ctx);
         // 样式/视图改动不抢在拖动中写盘：指针空闲时再落一次。

@@ -28,6 +28,7 @@ mod canvas;
 mod capture;
 mod dialogs;
 mod document;
+mod drafts;
 mod edit;
 mod floats;
 mod frame;

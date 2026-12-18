@@ -573,7 +573,19 @@ impl PdfReaderApp {
         self.math_help = open;
     }
 
-    /// 新建便签的输入框。    /// 新建便签的输入框。
+    pub(super) fn commit_note_draft(&mut self) -> bool {
+        let Some(draft) = self.note_dialog.take() else {
+            return false;
+        };
+        if !self.add_note_annotation(draft.page, draft.rect, &draft.text) {
+            self.note_dialog = Some(draft);
+            return false;
+        }
+        self.message = "已添加便签（Ctrl+Z 可撤销）".into();
+        true
+    }
+
+    /// 新建便签的输入框。
     pub(super) fn draw_note_dialog(&mut self, ctx: &egui::Context) {
         let mut decision: Option<bool> = None;
         if let Some(draft) = self.note_dialog.as_mut() {
@@ -603,30 +615,71 @@ impl PdfReaderApp {
                 self.message = "已取消便签".to_string();
             }
             Some(true) => {
-                let Some(draft) = self.note_dialog.take() else {
-                    return;
-                };
-                if self.add_note_annotation(draft.page, draft.rect, &draft.text) {
-                    self.message = "已添加便签（Ctrl+Z 可撤销）".to_string();
-                }
+                self.commit_note_draft();
             }
             None => {}
         }
     }
 
-    /// 自定义 preview 的输入对话框（文字：题目+内容；图片：题目）。    /// 自定义 preview 的输入对话框（文字：题目+内容；图片：题目）。
+    /// 文字预览可直接提交。图片仅在用户选择开始截图时才创建占位记录。
+    pub(super) fn commit_new_preview(&mut self) -> bool {
+        let Some(dialog) = self.custom_dialog.take() else {
+            return false;
+        };
+        let kind = dialog.kind;
+        let preview = CustomPreview {
+            id: self.allocate_preview_id(dialog.page),
+            page: dialog.page,
+            point: dialog.point,
+            rect: zero_rect_at(dialog.point),
+            kind,
+            title: dialog.title.clone(),
+            text: (kind == CustomKind::Text).then(|| dialog.content.clone()),
+            snapshot: None,
+            body_size: DEFAULT_CUSTOM_TEXT_BODY,
+            scale: 1.0,
+            image_id: new_image_id(if kind == CustomKind::Text {
+                "preview"
+            } else {
+                "custom"
+            }),
+            image_revision: 0,
+        };
+        let key = preview.key();
+        if !self.apply_edit(
+            AppEdit::AddPreview {
+                key,
+                position: self.custom_previews.len(),
+                preview: Arc::new(preview),
+            },
+            true,
+        ) {
+            self.custom_dialog = Some(dialog);
+            return false;
+        }
+        if kind == CustomKind::Image {
+            self.enter_capture(CaptureState {
+                rect: None,
+                anchor: None,
+                target: CaptureTarget::Custom(key),
+            });
+            self.message = "截图：拖动框选区域，Enter 保存，Esc 取消".into();
+        } else {
+            self.message = "已保存文字预览（从侧栏「自定义preview」唤出）".into();
+        }
+        true
+    }
+
+    /// 自定义预览的输入对话框。图片标题还需要用户继续框选截图。
     pub(super) fn draw_custom_dialog(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = self.custom_dialog.as_ref() else {
+        let Some(dialog) = self.custom_dialog.as_mut() else {
             return;
         };
         let kind = dialog.kind;
         let page = dialog.page;
         let point = dialog.point;
-        let mut title = dialog.title.clone();
-        let mut content = dialog.content.clone();
         let mut save = false;
         let mut cancel = false;
-        let mut shoot = false;
         egui::Modal::new(Id::unique("custom-preview-dialog")).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.heading(match kind {
@@ -641,110 +694,29 @@ impl PdfReaderApp {
             ));
             ui.separator();
             ui.label("题目");
-            ui.add(egui::TextEdit::singleline(&mut title).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut dialog.title).desired_width(f32::INFINITY));
             if kind == CustomKind::Text {
                 ui.label("内容");
                 ui.add(
-                    egui::TextEdit::multiline(&mut content)
+                    egui::TextEdit::multiline(&mut dialog.content)
                         .desired_width(f32::INFINITY)
                         .desired_rows(6),
                 );
             }
             ui.separator();
             ui.horizontal(|ui| {
-                match kind {
-                    // 文字预览：关闭 与 save 都是保存（用户要求）
-                    CustomKind::Text => {
-                        if ui.button("关闭").clicked() || ui.button("save").clicked() {
-                            save = true;
-                        }
-                    }
-                    // 图片预览：关闭 与 截图 都进入截图阶段
-                    CustomKind::Image => {
-                        if ui.button("关闭").clicked() || ui.button("截图").clicked() {
-                            shoot = true;
-                        }
-                    }
-                }
-                if ui.button("cancel").clicked() {
-                    cancel = true;
-                }
+                let submit = if kind == CustomKind::Text {
+                    "save"
+                } else {
+                    "截图"
+                };
+                // 「关闭」沿用提交或开始截图的语义。
+                save = ui.button("关闭").clicked() || ui.button(submit).clicked();
+                cancel = ui.button("cancel").clicked();
             });
         });
-
-        if let Some(state) = self.custom_dialog.as_mut() {
-            state.title = title;
-            state.content = content;
-        }
-
         if save {
-            if let Some(dialog) = self.custom_dialog.take() {
-                let body_size = DEFAULT_CUSTOM_TEXT_BODY;
-                let id = self.allocate_preview_id(dialog.page);
-                let preview = CustomPreview {
-                    id,
-                    page: dialog.page,
-                    point: dialog.point,
-                    rect: zero_rect_at(dialog.point),
-                    kind: CustomKind::Text,
-                    title: dialog.title.clone(),
-                    text: Some(dialog.content.clone()),
-                    snapshot: None,
-                    body_size,
-                    scale: 1.0,
-                    // 文字 preview 也使用 image_id 作为稳定记录 id（链接用）。
-                    image_id: new_image_id("preview"),
-                    image_revision: 0,
-                };
-                let position = self.custom_previews.len();
-                self.apply_edit(
-                    AppEdit::AddPreview {
-                        key: preview.key(),
-                        position,
-                        preview: std::sync::Arc::new(preview),
-                    },
-                    true,
-                );
-                // **不**自动生成浮窗（用户要求）：只在从侧栏悬浮/点击该条目时出现
-                self.message = "已保存文字预览（从侧栏「自定义preview」唤出）".to_string();
-            }
-        } else if shoot {
-            if let Some(dialog) = self.custom_dialog.take() {
-                let index = self.custom_previews.len();
-                let id = self.allocate_preview_id(dialog.page);
-                let preview = CustomPreview {
-                    id,
-                    page: dialog.page,
-                    point: dialog.point,
-                    rect: zero_rect_at(dialog.point),
-                    kind: CustomKind::Image,
-                    title: dialog.title,
-                    text: None,
-                    snapshot: None,
-                    // 占位：截图完成时按"选区在当时缩放下的显示尺寸"覆盖
-                    body_size: DEFAULT_CUSTOM_TEXT_BODY,
-                    // 占位：截图完成时写入当时的显示比例
-                    scale: 1.0,
-                    image_id: new_image_id("custom"),
-                    image_revision: 0,
-                };
-                let key = preview.key();
-                self.apply_edit(
-                    AppEdit::AddPreview {
-                        key,
-                        position: index,
-                        preview: std::sync::Arc::new(preview),
-                    },
-                    true,
-                );
-                // 进入截图模式：结果回写到这条自定义记录
-                self.enter_capture(CaptureState {
-                    rect: None,
-                    anchor: None,
-                    target: CaptureTarget::Custom(key),
-                });
-                self.message = "截图：拖动框选区域，Enter 保存，Esc 取消".to_string();
-            }
+            self.commit_new_preview();
         } else if cancel {
             self.custom_dialog = None;
             self.message = "已取消自定义preview".to_string();

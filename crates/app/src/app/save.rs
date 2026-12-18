@@ -126,16 +126,7 @@ impl PdfReaderApp {
         if self.document_path.as_ref() == Some(&path) {
             return;
         }
-        if self.body_edit_dirty() {
-            self.save_flow.pending_edit_action = Some(EditDiscardAction::Open(path));
-            return;
-        }
-        if self.is_dirty() {
-            self.save_flow.pending_action = Some(PendingAction {
-                kind: PendingActionKind::Open(path),
-            });
-            self.save_flow.pending_action_error = None;
-        } else {
+        if !self.defer_document_action(PendingActionKind::Open(path.clone())) {
             self.pending_open = Some(path);
         }
     }
@@ -315,8 +306,8 @@ impl PdfReaderApp {
         if self.session.is_none() {
             return Err("没有打开的文档".into());
         }
-        if self.body_edit_dirty() {
-            return Err("正文仍有未提交的改动，请先用 Ctrl+Enter 保存正文".into());
+        if let Some(message) = self.draft_save_blocker() {
+            return Err(message.into());
         }
         let in_place = matches!(plan, SavePlan::InPlace { .. });
         if !plan.writes_pdf() && !plan.writes_source_data() {

@@ -53,7 +53,6 @@ impl PdfReaderApp {
             return false;
         };
         self.annotations.remove(id);
-        self.apply_edit(AppEdit::AddAnnotation { annotation }, true);
-        true
+        self.apply_edit(AppEdit::AddAnnotation { annotation }, true)
     }
 }

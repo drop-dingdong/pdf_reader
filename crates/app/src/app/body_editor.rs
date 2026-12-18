@@ -222,7 +222,7 @@ impl PdfReaderApp {
         }
     }
 
-    fn save_body_draft(&mut self) -> bool {
+    pub(super) fn save_body_draft(&mut self) -> bool {
         let Some(mut draft) = self.editing_body.take() else {
             return false;
         };
@@ -289,66 +289,6 @@ impl PdfReaderApp {
         true
     }
 
-    /// 正文草稿未保存时，关闭浮窗/切换文件前的确认框。
-    pub(super) fn draw_edit_discard_dialog(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.save_flow.pending_edit_action.clone() else {
-            return;
-        };
-        let what = match self.body_edit_owner() {
-            Some(FloatOwner::Annotation(_)) => "注释正文",
-            Some(FloatOwner::Custom(_)) => "文字 preview 正文",
-            _ => "正文",
-        };
-        let reason = match &action {
-            EditDiscardAction::CloseEditor => "关闭编辑窗口前",
-            EditDiscardAction::CloseFloat(_) => "关闭浮窗或切换文件前",
-            EditDiscardAction::Open(_) => "关闭浮窗或切换文件前",
-            EditDiscardAction::Quit => "关闭软件前",
-        };
-        let mut save = false;
-        let mut discard = false;
-        let mut cancel = false;
-        egui::Modal::new(Id::unique("edit-discard")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.heading(format!("{what}尚未保存"));
-            ui.label(format!("{reason}，是否保存当前{what}？"));
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("保存并继续").clicked() {
-                    save = true;
-                }
-                if ui.button("放弃修改").clicked() {
-                    discard = true;
-                }
-                if ui.button("取消").clicked() {
-                    cancel = true;
-                }
-            });
-        });
-        if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.save_flow.pending_edit_action = None;
-            return;
-        }
-        if save || discard {
-            self.resolve_edit_action(save, ctx);
-        }
-    }
-
-    fn resolve_edit_action(&mut self, save: bool, ctx: &egui::Context) {
-        let Some(action) = self.save_flow.pending_edit_action.take() else {
-            return;
-        };
-        if save {
-            if !self.save_body_draft() {
-                return;
-            }
-        } else {
-            self.editing_body = None;
-            self.message = "已放弃正文修改".into();
-        }
-        self.run_edit_action(action, ctx);
-    }
-
     /// 双击浮窗正文 → 进入原位编辑（自定义文字 preview 或注释正文）。
     pub(super) fn detect_body_double_click(&mut self, ui: &mut egui::Ui) {
         if self.editing_body.is_some() || self.interaction.capturing() {
@@ -405,9 +345,17 @@ impl PdfReaderApp {
 
     /// 编辑题目 / 正文的对话框（✎ 按钮与"固定浮窗内双击文字"共用）。
     pub(super) fn draw_edit_dialogs(&mut self, ctx: &egui::Context) {
-        // ---- 正文编辑（正式窗口）----
+        // 同一帧只允许一个确认框响应，避免取消确认的按键被下面的输入框再次消费。
+        if self.save_flow.pending_edit_action.is_some() {
+            self.draw_edit_discard_dialog(ctx);
+            return;
+        }
+        if self.save_flow.pending_action.is_some() {
+            return;
+        }
+        self.draw_note_dialog(ctx);
+        self.draw_custom_dialog(ctx);
         self.draw_body_editor(ctx);
-        self.draw_edit_discard_dialog(ctx);
         self.draw_math_help(ctx);
 
         // ---- 题目 ----
@@ -424,44 +372,38 @@ impl PdfReaderApp {
                     cancel = ui.button("cancel").clicked();
                 });
             });
-            if save {
-                if let Some(preview) = self.custom_previews.get(&key) {
-                    if preview.title != text {
-                        self.apply_edit(
-                            AppEdit::SetPreviewTitle {
-                                key,
-                                before: preview.title.clone(),
-                                after: text,
-                            },
-                            true,
-                        );
-                    }
-                    self.message = "已更新题目".into();
-                }
-            } else if !cancel {
+            if !cancel {
                 self.editing_title = Some((key, text));
+                if save {
+                    self.commit_preview_title();
+                }
             }
         }
     }
-    pub(super) fn run_edit_action(&mut self, action: EditDiscardAction, ctx: &egui::Context) {
-        match action {
-            EditDiscardAction::CloseEditor => self.editing_body = None,
-            EditDiscardAction::CloseFloat(id) => self.close_float(id),
-            EditDiscardAction::Open(path) => self.request_open(path),
-            EditDiscardAction::Quit => {
-                if self.is_dirty() {
-                    // 正文保存后可能让文档变脏；交给已有的未保存文档提示。
-                    self.save_flow.pending_action = Some(PendingAction {
-                        kind: PendingActionKind::Quit,
-                    });
-                } else {
-                    self.save_flow.closing_after_decision = true;
-                    self.remember_document_view();
-                    self.flush_settings(Some(ctx));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
+
+    pub(super) fn commit_preview_title(&mut self) -> bool {
+        let Some((key, text)) = &self.editing_title else {
+            return false;
+        };
+        let Some(preview) = self.custom_previews.get(key) else {
+            self.message = "预览来源不可用，已保留标题草稿".into();
+            return false;
+        };
+        if preview.title != *text
+            && !self.apply_edit(
+                AppEdit::SetPreviewTitle {
+                    key: *key,
+                    before: preview.title.clone(),
+                    after: text.clone(),
+                },
+                true,
+            )
+        {
+            return false;
         }
+        self.editing_title = None;
+        self.message = "已更新题目".into();
+        true
     }
 }
 

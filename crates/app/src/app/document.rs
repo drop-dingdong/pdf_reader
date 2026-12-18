@@ -13,6 +13,11 @@ pub(super) use reading::ReadingPosition;
 
 impl PdfReaderApp {
     pub(super) fn open(&mut self, path: &Path, password: Option<&str>) {
+        // 延迟打开和密码重试时，输入可能已在排队后发生变化。
+        if self.draft_save_blocker().is_some() {
+            self.request_open(path.to_owned());
+            return;
+        }
         match PreparedDocument::read(path, self.session.as_mut(), LoadRequest::Open { password }) {
             Ok(document) => self.install_document(document),
             // 加密文档：不是故障，弹密码框后重试
