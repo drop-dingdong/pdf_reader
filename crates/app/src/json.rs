@@ -1,11 +1,40 @@
-//! 极简 JSON（只覆盖本项目用到的子集）。
-//!
-//! 两个用途：持久化自定义数据（`persist`）与回放脚本/日志（`replay`）。
-//! 之所以不引第三方 crate：`app` 只需要"读几个对象/数组/数字/字符串"，
-//! 手写一份 200 行的解析器比引 `serde_json` 更省（也避免把依赖带进发布体积）。
+//! 自定义存档、设置、写回任务与回放共用的 JSON 语法和字符串转义。
+//! 各文件的字段约束由对应模块处理。
+
+use std::fmt::Write as _;
 
 /// 本模块的错误类型（避开 pdfcore prelude 里的 `Result` 别名）。
 pub(crate) type Parsed<T> = std::result::Result<T, String>;
+
+pub(crate) fn quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    push_escaped(&mut out, value);
+    out.push('"');
+    out
+}
+
+pub(crate) fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    push_escaped(&mut out, value);
+    out
+}
+
+fn push_escaped(out: &mut String, value: &str) {
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0'..='\u{1f}' => {
+                let _ = write!(out, "\\u{:04x}", ch as u32);
+            }
+            _ => out.push(ch),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Json {
@@ -13,6 +42,8 @@ pub(crate) enum Json {
     Null,
     /// 布尔
     Bool(bool),
+    /// 非负整数字面量单独保存，避免图片修订号经过浮点转换。
+    Unsigned(u64),
     /// 数字
     Number(f64),
     /// 字符串
@@ -29,7 +60,7 @@ impl Json {
             bytes: text.as_bytes(),
             position: 0,
         };
-        let value = parser.value()?;
+        let value = parser.value(0)?;
         parser.skip_whitespace();
         if parser.position != parser.bytes.len() {
             return Err("末尾有多余内容".to_string());
@@ -87,6 +118,7 @@ impl Json {
 
     pub(crate) fn as_number(&self) -> Option<f32> {
         match self {
+            Json::Unsigned(value) => Some(*value as f32),
             Json::Number(value) => Some(*value as f32),
             _ => None,
         }
@@ -95,6 +127,7 @@ impl Json {
     /// 精确整数（Unix 秒这类值不能用 f32 读，会把分钟级精度丢掉）。
     pub(crate) fn as_i64(&self) -> Option<i64> {
         match self {
+            Json::Unsigned(value) => i64::try_from(*value).ok(),
             Json::Number(value) if value.is_finite() && value.fract() == 0.0 => Some(*value as i64),
             _ => None,
         }
@@ -118,7 +151,7 @@ struct Parser<'a> {
 impl Parser<'_> {
     fn skip_whitespace(&mut self) {
         while let Some(byte) = self.bytes.get(self.position) {
-            if byte.is_ascii_whitespace() {
+            if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
                 self.position += 1;
             } else {
                 break;
@@ -130,11 +163,14 @@ impl Parser<'_> {
         self.bytes.get(self.position).copied()
     }
 
-    fn value(&mut self) -> Parsed<Json> {
+    fn value(&mut self, depth: usize) -> Parsed<Json> {
+        if depth > 64 {
+            return Err("JSON 嵌套过深".into());
+        }
         self.skip_whitespace();
         match self.peek() {
-            Some(b'{') => self.object(),
-            Some(b'[') => self.array(),
+            Some(b'{') => self.object(depth),
+            Some(b'[') => self.array(depth),
             Some(b'"') => self.string().map(Json::Str),
             Some(b't') | Some(b'f') | Some(b'n') => self.literal(),
             Some(_) => self.number(),
@@ -142,51 +178,54 @@ impl Parser<'_> {
         }
     }
 
-    fn object(&mut self) -> Parsed<Json> {
+    fn object(&mut self, depth: usize) -> Parsed<Json> {
         self.position += 1; // '{'
         let mut items = Vec::new();
         loop {
             self.skip_whitespace();
+            if items.is_empty() && self.peek() == Some(b'}') {
+                self.position += 1;
+                return Ok(Json::Object(items));
+            }
+            if self.peek() != Some(b'"') {
+                return Err("对象键不合法".into());
+            }
+            let key = self.string()?;
+            self.skip_whitespace();
+            if self.peek() != Some(b':') {
+                return Err("对象缺少冒号".into());
+            }
+            self.position += 1;
+            items.push((key, self.value(depth + 1)?));
+            self.skip_whitespace();
             match self.peek() {
+                Some(b',') => self.position += 1,
                 Some(b'}') => {
                     self.position += 1;
                     return Ok(Json::Object(items));
                 }
-                Some(b'"') => {
-                    let key = self.string()?;
-                    self.skip_whitespace();
-                    if self.peek() != Some(b':') {
-                        return Err("对象缺少冒号".to_string());
-                    }
-                    self.position += 1;
-                    let value = self.value()?;
-                    items.push((key, value));
-                    self.skip_whitespace();
-                    match self.peek() {
-                        Some(b',') => self.position += 1,
-                        Some(b'}') => {}
-                        _ => return Err("对象缺少逗号或右括号".to_string()),
-                    }
-                }
-                _ => return Err("对象键不合法".to_string()),
+                _ => return Err("对象缺少逗号或右括号".into()),
             }
         }
     }
 
-    fn array(&mut self) -> Parsed<Json> {
+    fn array(&mut self, depth: usize) -> Parsed<Json> {
         self.position += 1; // '['
         let mut items = Vec::new();
         loop {
             self.skip_whitespace();
-            if self.peek() == Some(b']') {
+            if items.is_empty() && self.peek() == Some(b']') {
                 self.position += 1;
                 return Ok(Json::Array(items));
             }
-            items.push(self.value()?);
+            items.push(self.value(depth + 1)?);
             self.skip_whitespace();
             match self.peek() {
                 Some(b',') => self.position += 1,
-                Some(b']') => {}
+                Some(b']') => {
+                    self.position += 1;
+                    return Ok(Json::Array(items));
+                }
                 _ => return Err("数组缺少逗号或右括号".to_string()),
             }
         }
@@ -210,27 +249,41 @@ impl Parser<'_> {
                         Some(b'n') => out.push('\n'),
                         Some(b'r') => out.push('\r'),
                         Some(b't') => out.push('\t'),
+                        Some(b'b') => out.push('\u{8}'),
+                        Some(b'f') => out.push('\u{c}'),
                         Some(b'u') => {
-                            // 只处理 BMP 之外的简单情形：跳过 4 位十六进制
                             self.position += 1;
-                            let start = self.position;
-                            let end = (start + 4).min(self.bytes.len());
-                            let hex = std::str::from_utf8(&self.bytes[start..end]).unwrap_or("");
-                            let code = u32::from_str_radix(hex, 16).unwrap_or(0xFFFD);
-                            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-                            self.position = end;
+                            let first = self.hex_quad()?;
+                            let code = if (0xd800..=0xdbff).contains(&first) {
+                                if !self.bytes[self.position..].starts_with(b"\\u") {
+                                    return Err("缺少 Unicode 低代理项".into());
+                                }
+                                self.position += 2;
+                                let second = self.hex_quad()?;
+                                if !(0xdc00..=0xdfff).contains(&second) {
+                                    return Err("非法 Unicode 低代理项".into());
+                                }
+                                0x10000 + ((first - 0xd800) << 10) + second - 0xdc00
+                            } else {
+                                first
+                            };
+                            out.push(char::from_u32(code).ok_or("非法 Unicode 转义")?);
                             continue;
                         }
                         _ => return Err("非法转义".to_string()),
                     }
                     self.position += 1;
                 }
+                Some(0..=31) => return Err("字符串含未转义的控制字符".into()),
                 Some(_) => {
-                    let rest = &self.bytes[self.position..];
-                    let text = std::str::from_utf8(rest).map_err(|e| e.to_string())?;
-                    let ch = text.chars().next().ok_or("字符串结尾")?;
-                    out.push(ch);
-                    self.position += ch.len_utf8();
+                    let start = self.position;
+                    while matches!(self.peek(), Some(c) if c >= 32 && c != b'"' && c != b'\\') {
+                        self.position += 1;
+                    }
+                    out.push_str(
+                        std::str::from_utf8(&self.bytes[start..self.position])
+                            .map_err(|e| e.to_string())?,
+                    );
                 }
                 None => return Err("字符串未闭合".to_string()),
             }
@@ -251,28 +304,60 @@ impl Parser<'_> {
         Err("非法字面量".to_string())
     }
 
+    fn hex_quad(&mut self) -> Parsed<u32> {
+        let mut code = 0;
+        for _ in 0..4 {
+            let digit = self
+                .peek()
+                .and_then(|b| char::from(b).to_digit(16))
+                .ok_or("Unicode 转义需要四位十六进制数字")?;
+            self.position += 1;
+            code = code * 16 + digit;
+        }
+        Ok(code)
+    }
+
+    fn digits(&mut self) -> Parsed<()> {
+        let start = self.position;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.position += 1;
+        }
+        if self.position == start {
+            return Err(format!("第 {} 字节缺少数字", start + 1));
+        }
+        Ok(())
+    }
+
     fn number(&mut self) -> Parsed<Json> {
         let start = self.position;
         if self.peek() == Some(b'-') {
             self.position += 1;
         }
-        while let Some(byte) = self.peek() {
-            if byte.is_ascii_digit()
-                || byte == b'.'
-                || byte == b'e'
-                || byte == b'E'
-                || byte == b'+'
-                || byte == b'-'
-            {
+        if self.peek() == Some(b'0') {
+            self.position += 1;
+        } else {
+            self.digits()?;
+        }
+        if self.peek() == Some(b'.') {
+            self.position += 1;
+            self.digits()?;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.position += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.position += 1;
-            } else {
-                break;
             }
+            self.digits()?;
         }
         let text =
             std::str::from_utf8(&self.bytes[start..self.position]).map_err(|e| e.to_string())?;
-        text.parse::<f64>()
-            .map(Json::Number)
-            .map_err(|e| e.to_string())
+        if let Ok(value) = text.parse::<u64>() {
+            return Ok(Json::Unsigned(value));
+        }
+        let value = text.parse::<f64>().map_err(|e| e.to_string())?;
+        if !value.is_finite() {
+            return Err("数字超出范围".into());
+        }
+        Ok(Json::Number(value))
     }
 }

@@ -181,6 +181,10 @@ cargo build --release -p app           # target/release/app；不带 lib/pdfium
 - 若目标 PDF 所在目录没有 sidecar，链接会从 PDF 重新解析；
 - 整理副本只处理 PDF，不处理 sidecar。
 
+遇到未知字段、重复记录 ID、错误页码或引用点不匹配时，阅读器仍可打开 PDF，但会保护整份 JSON，停止导入和覆盖。
+可另存到新路径并只写新数据文件。新数据文件只包含本次会话可见的内容，旧数据仍在原文件中。
+具体规则见[存档校验](docs/persistence.md#存档校验)。
+
 <a id="save"></a>
 ## 保存与写回
 

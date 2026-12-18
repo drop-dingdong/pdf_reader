@@ -8,6 +8,7 @@ mod notes;
 mod prepare;
 mod reading;
 mod source;
+pub(super) use notes::parse_sidecar;
 use notes::DocumentNotes;
 use prepare::{LoadRequest, PreparedDocument, Transition};
 pub(super) use reading::ReadingPosition;

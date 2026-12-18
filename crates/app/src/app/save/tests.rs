@@ -600,3 +600,119 @@ fn missing_or_replaced_source_can_only_save_the_opened_pdf_to_a_separate_copy() 
             .contains("原文笔记"));
     }
 }
+
+#[test]
+fn strict_sidecar_protects_unknown_data_on_open_and_copy() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let source = Sample::A4.write(&dir.0).unwrap();
+    let target = Sample::Many.write(&dir.0).unwrap();
+    let original_target = fs::read(&target).unwrap();
+    let notes = persist::sidecar_path(&source);
+    let target_notes = persist::sidecar_path(&target);
+    let mut app = reader();
+    app.open(&source, None);
+    add_text_preview(&mut app, "不能部分读入");
+    app.save_in_place_now().unwrap();
+    let bad = fs::read_to_string(&notes)
+        .unwrap()
+        .replace("\"title\":", "\"future_body\": 42, \"title\":");
+    fs::write(&notes, &bad).unwrap();
+    app.open(&source, None);
+    assert!(app.message.contains("future_body") && app.sidecar_base.is_err());
+    assert!(app.custom_previews.is_empty() && !app.is_dirty());
+    add_text_preview(&mut app, "新笔记");
+    assert!(app.save_in_place_now().is_err());
+    app.open_save_as_dialog();
+    assert!(!app.save_flow.copy_options.write_original);
+    let options = CopyOptions {
+        overwrite: true,
+        ..app.save_flow.copy_options
+    };
+    for invalid in [
+        &bad[..],
+        r#"{"version":2,"custom_images":[{"page":120,"point":[0,0],"rect":[1,2,3,4],"body":[4,5]}]}"#,
+    ] {
+        fs::write(&target_notes, invalid).unwrap();
+        assert!(app.save_as_to(target.clone(), options).is_err());
+        assert_eq!(fs::read_to_string(&target_notes).unwrap(), invalid);
+        assert_eq!(fs::read(&target).unwrap(), original_target);
+        assert!(app.is_dirty() && app.history.can_undo());
+    }
+    let copy = dir.0.join("safe.pdf");
+    app.save_as_to(copy.clone(), app.save_flow.copy_options)
+        .unwrap();
+    app.open(&copy, None);
+    assert_eq!(app.custom_previews[0].text.as_deref(), Some("新笔记"));
+    assert_eq!(fs::read_to_string(&notes).unwrap(), bad);
+}
+
+#[test]
+fn strict_sidecar_blocks_unreadable_output_before_json_only_save() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let source = Sample::A4.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&source, None);
+    add_text_preview(&mut app, "第一条");
+    app.save_in_place_now().unwrap();
+    let path = persist::sidecar_path(&source);
+    let old = fs::read(&path).unwrap();
+    add_text_preview(&mut app, "第二条");
+    app.custom_previews[1].scale = f32::NAN;
+    assert!(app.save_in_place_now().is_err());
+    assert_eq!(fs::read(&path).unwrap(), old);
+    assert!(app.is_dirty());
+    app.custom_previews[1].scale = 1.0;
+    app.save_in_place_now().unwrap();
+    app.open(&source, None);
+    assert_eq!(app.custom_previews.len(), 2);
+}
+
+#[test]
+fn strict_sidecar_checks_existing_copy_against_its_own_page_count() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let source = Sample::A4.write(&dir.0).unwrap();
+    let target = Sample::Many.write(&dir.0).unwrap();
+    let old = r#"{"version":2,"custom_images":[{"page":119,"point":[0,0],"rect":[1,2,3,4],"body":[4,5]}]}"#;
+    fs::write(persist::sidecar_path(&target), old).unwrap();
+    let mut app = reader();
+    app.open(&source, None);
+    add_text_preview(&mut app, "覆盖已确认的副本");
+    app.save_as_to(
+        target.clone(),
+        CopyOptions {
+            overwrite: true,
+            write_original: false,
+            write_target: true,
+        },
+    )
+    .unwrap();
+    app.open(&target, None);
+    assert_eq!(app.session.as_ref().unwrap().page_count(), 3);
+    assert_eq!(
+        app.custom_previews[0].text.as_deref(),
+        Some("覆盖已确认的副本")
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn strict_sidecar_dangling_symlink_is_not_a_missing_file() {
+    let dir = Scratch::new();
+    let notes = dir.0.join("a.pdf.json");
+    assert_eq!(read_sidecar(&notes).unwrap(), None);
+    std::os::unix::fs::symlink(dir.0.join("missing.json"), &notes).unwrap();
+    assert!(read_sidecar(&notes).is_err());
+    assert!(notes.is_symlink());
+}

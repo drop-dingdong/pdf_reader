@@ -369,3 +369,46 @@ fn switching_documents_forgets_decoded_internal_images_in_the_same_context() {
     assert!(ctx.tex_manager().read().meta(texture.id).is_none());
     assert!(app.markdown.images.get(&image).is_some());
 }
+
+#[test]
+fn strict_sidecar_validates_links_and_mark_pairing_before_restore() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = Sample::A4.write(&dir.0).unwrap();
+    let notes = persist::sidecar_path(&pdf);
+    let valid = r#"{
+        "version":5,
+        "links":[[{"rect":[1,2,3,4],"dest":{"kind":"page","page":1,"offset":[11.1,20.2]}}],[],[]],
+        "dest_marks":[[],[{"point":[11,20],"rect":[0,0,20,20],"body":[100,100],"scale":1,"image_id":"dest-a","image_revision":0}],[]],
+        "custom_previews":[]
+    }"#;
+    let mut app = reader();
+    for invalid in [
+        valid.replace(r#""page":1"#, r#""page":3"#),
+        valid.replace("],[],[]", "],[]"),
+        valid.replace("[11,20]", "[12,20]"),
+        valid.replace("}],[]]", "}]]"),
+    ] {
+        fs::write(&notes, &invalid).unwrap();
+        app.open(&pdf, None);
+        assert!(app.sidecar_base.is_err(), "{invalid}");
+        assert!(!app.is_dirty());
+        assert!(app
+            .dest_marks
+            .iter()
+            .flatten()
+            .all(|m| m.image_id != "dest-a"));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), invalid);
+    }
+    fs::write(&notes, valid).unwrap();
+    app.open(&pdf, None);
+    assert_eq!(app.dest_marks[1][0].image_id, "dest-a");
+    add_text_preview(&mut app, "保存并读回");
+    app.save_in_place_now().unwrap();
+    app.open(&pdf, None);
+    assert_eq!(app.dest_marks[1][0].image_id, "dest-a");
+    assert_eq!(app.custom_previews.len(), 1);
+}

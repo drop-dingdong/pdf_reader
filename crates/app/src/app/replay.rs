@@ -31,6 +31,7 @@
 pub mod baseline;
 pub mod samples;
 
+use crate::json::escape;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -2016,22 +2017,6 @@ fn serde_free_array(items: &[String]) -> String {
         .map(|item| format!("\"{}\"", escape(item)))
         .collect();
     format!("[{}]", body.join(","))
-}
-
-/// JSON 字符串转义（复用 `json` 模块的规则）。
-pub(crate) fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

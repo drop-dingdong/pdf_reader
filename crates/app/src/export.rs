@@ -12,6 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::json::quote;
+
 use backend_pdfium::pdf_patch::InlineChanges;
 use backend_pdfium::PdfiumBackend;
 use pdfcore::annotation::{AnnotationKind, PdfObjectRef};
@@ -303,23 +305,6 @@ fn quads_json(quads: &[pdfcore::prelude::Rect]) -> String {
         })
         .collect();
     format!("[{}]", quads.join(", "))
-}
-
-fn quote(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// 导出：写 job → 起子进程（`--writeback`）→ 校验 → 原子改名。
@@ -662,7 +647,7 @@ mod tests {
             },
             color: [255, 214, 0],
             opacity: 0.35,
-            body: Some("第一行\n第二行 \"引号\"".to_string()),
+            body: Some("第一行\u{c}\n第二行 \"引号\"".to_string()),
             author: None,
             created: None,
             modified: None,
@@ -737,7 +722,7 @@ mod tests {
         );
         assert_eq!(
             annotation.field("body").and_then(|value| value.as_str()),
-            Some("第一行\n第二行 \"引号\""),
+            Some("第一行\u{c}\n第二行 \"引号\""),
             "正文必须原样（含换行与引号）"
         );
     }

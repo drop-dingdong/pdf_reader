@@ -87,7 +87,7 @@ impl PreparedDocument {
 
         let ref_pages =
             backend_pdfium::pdf_index::page_annotations(&source.bytes).unwrap_or_default();
-        let sidecar = load_notes(path, session.page_count());
+        let sidecar = load_notes(path, session.opened());
         let (base, saved) = match sidecar {
             Ok((base, saved)) => (Ok(base), saved),
             Err(error) => (Err(error), None),
@@ -167,24 +167,14 @@ impl PreparedDocument {
     }
 }
 
-// 先校验页号，再用页号分配预览 ID。损坏的存档保留在原路径，不能部分导入后覆盖。
 fn load_notes(
     path: &Path,
-    pages: u32,
+    opened: &OpenedDocument,
 ) -> std::result::Result<(Option<String>, Option<persist::Loaded>), String> {
     let text = read_sidecar(&persist::sidecar_path(path))?;
-    let saved = text.as_deref().map(parse_sidecar).transpose()?;
-    if let Some(loaded) = &saved {
-        let data = &loaded.data;
-        let mut items = data
-            .custom_previews
-            .iter()
-            .map(|entry| &entry.item)
-            .chain(&data.custom_images)
-            .chain(&data.custom_texts);
-        if items.any(|entry| entry.page.get() >= pages) {
-            return Err("数据文件中的预览页码超出 PDF 范围".into());
-        }
-    }
+    let saved = text
+        .as_deref()
+        .map(|data| parse_sidecar(data, opened))
+        .transpose()?;
     Ok((text, saved))
 }

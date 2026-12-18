@@ -19,6 +19,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::json::quote;
+
 use pdfcore::annotation::{INK_COLOR, TEXT_MARK_COLOR, TEXT_MARK_OPACITY};
 
 /// 最近文件 / 每文件阅读状态的上限。
@@ -482,24 +484,6 @@ fn color(value: Option<&crate::json::Json>) -> Option<[u8; 3]> {
         rgb[index] = channel.as_number()?.clamp(0.0, 255.0) as u8;
     }
     Some(rgb)
-}
-
-fn quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
-            ch => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
 }
 
 #[cfg(test)]

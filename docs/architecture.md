@@ -81,7 +81,8 @@
 - `app/tests.rs`：原 `app.rs` 内联测试（含浮窗链接/指针归属/注释 id 稳定性）。
 - `markdown.rs`：浮窗 Markdown 预处理（单换行→硬换行、最小内容宽度测量）。
 - `math.rs`：LaTeX `MathBackend` trait、SVG（PNG 可回退）后端、公式纹理缓存与错误类型。
-- `persist.rs`：`.pdf.json` 手写 JSON + 版本迁移（未知字段不保留）。
+- `persist.rs` 负责 `.pdf.json` 序列化与版本迁移。[`persist/sidecar.rs`](../crates/app/src/persist/sidecar.rs) 校验字段和记录 ID，
+  `app/document/notes.rs` 校验页码、链接和引用点的对应关系。
 - `settings.rs`：`settings.json`（缺字段默认、坏文件改名 `.bad-*`、原子写）。
 - `export.rs`：写回 job 组装、`--writeback` 子进程调用、校验与原子改名。
 - `writeback.rs`：子进程侧 `--writeback` job 执行。
@@ -217,7 +218,7 @@ app::compact::run_child → app --compact <in> <out>
 | 数据 | 位置 | 规则 |
 | --- | --- | --- |
 | 注释（几何/正文/作者/时间） | **PDF 注释对象** | `/NM`、`/Contents`、`/Rect`、`/QuadPoints`、`/AP`、`/T`、`/M`、`/CreationDate` |
-| preview/链接/引用点尺寸 | `<pdf>.json` | 手写 JSON，版本迁移，未知字段不保留 |
+| preview/链接/引用点尺寸 | `<pdf>.json` | 逐版本校验并迁移，遇到未知字段保护整份原文 |
 | 阅读状态/最近文件/UI/默认样式/保存选项 | `settings.json` | 全局，缺字段默认，坏文件改名 `.bad-*` |
 | 旧 `.annot.json` | — | **已完全不读不写**；遗留文件忽略 |
 
@@ -269,6 +270,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-42 | 待取回的结果计入重绘判断。对持续需要的同一键至多自动重试一次 | `promotion_preserves_job_id_and_idle_publishes_all_completions`、`persistent_preview_failure_stops_retrying_and_can_recover` |
 | INV-43 | 退出和切换先逐项处理非空或已修改的输入草稿，再检查文档保存点。确认期间不得替换目标。提交失败保留输入，原地保存和另存为都不能跳过草稿 | `app::drafts::tests` |
 | INV-44 | 源 PDF 被替换或移走后，独立副本仍使用打开时的页面和当前编辑，保留原路径及其 JSON 的状态 | `missing_or_replaced_source_can_only_save_the_opened_pdf_to_a_separate_copy` |
+| INV-45 | 存档存在未知字段、错误类型、重复 ID 或无效的文档关联时，原文受保护，禁止部分导入。覆盖已有目标时按目标 PDF 校验 | `strict_sidecar_protects_unknown_data_on_open_and_copy`、`strict_sidecar_validates_links_and_mark_pairing_before_restore`、`strict_sidecar_checks_existing_copy_against_its_own_page_count` |
+| INV-46 | 写自定义数据 JSON 前先验证生成的文本可以载入。校验失败不替换文件，不更新保存点 | `strict_sidecar_blocks_unreadable_output_before_json_only_save` |
 
 ## 9. 架构层面的已知限制
 
@@ -285,5 +288,5 @@ app::compact::run_child → app --compact <in> <out>
   测试已拆到 `view/tests.rs`；生产模块拆分评估见
   [view-split-evaluation.md](view-split-evaluation.md)。
 - 无头回放只覆盖主视图渲染主线；UI 对话框、浮窗、便签、保存提示依赖人工验收。
-- `.pdf.json` 不保留未知字段；新旧版本互读会有字段丢失（只做加法迁移，不做无损往返）。
+- `.pdf.json` 没有持久化源文档指纹。页面及链接结构一致时，无法识别所有被手动调换的存档。
 - 性能基线只能在同类机器上比较，未接 CI。

@@ -2,6 +2,64 @@
 use super::*;
 use crate::view::{default_dest_rect, destination_points, find_dest_index, flatten_outline};
 
+/// 打开、暂存新数据、覆盖已有目标都要通过相同的文件格式和文档关联检查。
+pub(in crate::app) fn parse_sidecar(
+    text: &str,
+    opened: &OpenedDocument,
+) -> std::result::Result<persist::Loaded, String> {
+    let loaded = persist::load(text).map_err(|e| format!("数据文件无法加载：{e}"))?;
+    let data = &loaded.data;
+    let pages = opened.page_count() as usize;
+    for (index, preview) in data.custom_previews.iter().enumerate() {
+        if preview.item.page.get() as usize >= pages {
+            return Err(format!(
+                "数据文件 custom_previews[{index}] 的页码超出 PDF 范围"
+            ));
+        }
+    }
+    // 旧存档可以只含预览。提供逐页数组时不能在恢复时静默丢弃多余页面。
+    if data.links.is_empty() && data.dest_marks.is_empty() {
+        return Ok(loaded);
+    }
+    let nav = opened
+        .document
+        .navigation()
+        .map_err(|e| format!("无法核对数据文件中的链接：{e}"))?;
+    let links = if data.links.is_empty() {
+        &nav.links_by_page
+    } else {
+        if data.links.len() != pages || nav.links_by_page.len() != pages {
+            return Err("数据文件 links 页数与 PDF 不符".into());
+        }
+        for (page, entries) in data.links.iter().enumerate() {
+            for (index, link) in entries.iter().enumerate() {
+                if matches!(link.destination, Destination::Page { page, .. } if page.get() as usize >= pages)
+                {
+                    return Err(format!(
+                        "数据文件 links[{page}][{index}] 目标页码超出 PDF 范围"
+                    ));
+                }
+            }
+        }
+        &data.links
+    };
+    if !data.dest_marks.is_empty() {
+        if data.dest_marks.len() != pages {
+            return Err("数据文件 dest_marks 页数与 PDF 不符".into());
+        }
+        // 恢复按页内顺序配对，必须与链接去重、量化后的引用点一致。
+        let positions = destination_points(links, pages);
+        for (page, (marks, expected)) in data.dest_marks.iter().zip(positions).enumerate() {
+            if !marks.iter().map(|m| m.point).eq(expected) {
+                return Err(format!(
+                    "数据文件 dest_marks[{page}] 的引用点数量、位置或顺序与链接不符"
+                ));
+            }
+        }
+    }
+    Ok(loaded)
+}
+
 #[derive(Default)]
 pub(super) struct DocumentNotes {
     pub navigation: Option<Arc<NavigationIndex>>,
@@ -93,45 +151,24 @@ impl DocumentNotes {
                 mark.rect = entry.rect;
                 mark.body_size = egui::vec2(entry.body[0], entry.body[1]);
                 mark.scale = entry.scale;
-                if !entry.image_id.is_empty() {
-                    mark.image_id = entry.image_id;
-                }
+                mark.image_id = entry.image_id;
                 mark.image_revision = entry.image_revision;
             }
         }
     }
 
     fn restore_previews(&mut self, saved: persist::SavedData) {
-        if saved.custom_previews.is_empty() {
-            // v2 及更早的图片和文字分开存储，按原先显示顺序还原。
-            for item in saved.custom_images {
-                self.add_preview(CustomKind::Image, item);
-            }
-            for item in saved.custom_texts {
-                self.add_preview(CustomKind::Text, item);
-            }
-        } else {
-            for preview in saved.custom_previews {
-                let kind = match preview.kind {
-                    persist::SavedCustomKind::Image => CustomKind::Image,
-                    persist::SavedCustomKind::Text => CustomKind::Text,
-                };
-                self.add_preview(kind, preview.item);
-            }
+        // 旧版列表和缺失的稳定 ID 已在迁移阶段处理。
+        for preview in saved.custom_previews {
+            let kind = match preview.kind {
+                persist::SavedCustomKind::Image => CustomKind::Image,
+                persist::SavedCustomKind::Text => CustomKind::Text,
+            };
+            self.add_preview(kind, preview.item);
         }
     }
 
     fn add_preview(&mut self, kind: CustomKind, item: persist::SavedCustom) {
-        let image_id = if item.image_id.is_empty() {
-            self.migrated = true;
-            new_image_id(if kind == CustomKind::Image {
-                "custom"
-            } else {
-                "preview"
-            })
-        } else {
-            item.image_id
-        };
         // prepare 已校验页号。页内 ID 用于撤销栈，image_id 用于跨会话链接。
         let next = &mut self.next_preview_id[item.page.get() as usize];
         let preview = CustomPreview {
@@ -145,7 +182,7 @@ impl DocumentNotes {
             snapshot: None,
             body_size: egui::vec2(item.body[0], item.body[1]),
             scale: item.scale,
-            image_id,
+            image_id: item.image_id,
             image_revision: item.image_revision,
         };
         self.custom_previews.insert(preview.key(), preview);

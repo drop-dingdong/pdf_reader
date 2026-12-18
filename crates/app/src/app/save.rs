@@ -282,9 +282,7 @@ impl PdfReaderApp {
         let Some(source) = self.document_path.clone() else {
             return Err("没有打开的文档".to_string());
         };
-        if self.session.is_none() {
-            return Err("没有打开的文档".into());
-        }
+        let opened = self.session.as_ref().ok_or("没有打开的文档")?.opened();
         if let Some(message) = self.draft_save_blocker() {
             return Err(message.into());
         }
@@ -306,11 +304,7 @@ impl PdfReaderApp {
                 "注释对象索引不完整，PDF 注释写回已禁用；请修复原文件或重新导出 PDF".to_string(),
             );
         }
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.opened().document.info().encrypted)
-        {
+        if opened.document.info().encrypted {
             return Err("加密文档暂不支持写入".to_string());
         }
         let write_source = plan.writes_source_data();
@@ -336,7 +330,11 @@ impl PdfReaderApp {
         let keep_backup = in_place && self.backup_before_inplace;
         let mut files = Vec::new();
         let data = if write_source || plan.writes_target_data() {
-            self.custom_data().to_json()
+            let text = self.custom_data().to_json();
+            // 只写笔记时不重开 PDF，也要保证写出的字节能完整读回。
+            document::parse_sidecar(&text, opened)
+                .map_err(|e| format!("当前数据未通过保存检查，未写入文件。{e}"))?;
+            text
         } else {
             String::new()
         };
@@ -355,7 +353,17 @@ impl PdfReaderApp {
                         target_data.display()
                     ));
                 }
-                parse_sidecar(text)
+                // 已有副本的页数可能和当前文档不同。用它自己的 PDF 核验原存档。
+                let existing = match std::fs::metadata(&target) {
+                    Ok(meta) if meta.is_file() => Some(
+                        backend_pdfium::PdfiumBackend::new()
+                            .open(Source::Path(&target), None)
+                            .map_err(|e| format!("无法核验目标 PDF 的数据文件，已停止覆盖：{e}"))?,
+                    ),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    _ => return Err(format!("无法核验目标 PDF：{}", target.display())),
+                };
+                document::parse_sidecar(text, existing.as_ref().unwrap_or(opened))
                     .map_err(|e| format!("{e}，不能覆盖 {}", target_data.display()))?;
             }
             files.push(StagedFile::notes(&target_data, old, &data, false)?);
@@ -372,7 +380,7 @@ impl PdfReaderApp {
             return Ok(());
         }
         let mut pdf = StagedFile::pdf(&target, plan.allow_overwrite(), keep_backup)?;
-        let pages = self.session.as_ref().ok_or("没有打开的文档")?.page_count();
+        let pages = opened.page_count();
         let (ref_updates, ref_deletes) = self.pdf_ref_changes();
         let (inline_updates, inline_deletes) = self.inline_changes();
         let inline = backend_pdfium::pdf_patch::InlineChanges {

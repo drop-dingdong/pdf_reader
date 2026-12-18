@@ -21,6 +21,7 @@ use pdfcore::annotation::{AnnotationId, AnnotationStore};
 use pdfcore::prelude::*;
 
 use crate::ink::InkStroke;
+use crate::persist::new_image_id;
 
 mod annotate;
 mod body_editor;

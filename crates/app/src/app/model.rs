@@ -10,8 +10,6 @@ use egui::{Color32, Id, RichText, Vec2 as EVec2};
 use pdfcore::annotation::{Annotation, AnnotationId, AnnotationKind};
 use pdfcore::prelude::*;
 
-use crate::persist;
-
 /// 纹理层的**字节**预算（软上限，D-111）。
 ///
 /// 256 MiB 的来历：本机 12 个回放脚本实测峰值 9–52 MB（A4 家庭）；
@@ -382,15 +380,17 @@ pub(super) fn pdf_file_stamp(path: &std::path::Path) -> std::io::Result<PdfFileS
 
 /// 只有文件确实不存在才能当作空存档。保留原文用于保存前逐字节复查。
 pub(super) fn read_sidecar(path: &std::path::Path) -> std::result::Result<Option<String>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("无法读取数据文件 {}：{e}", path.display())),
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("无法检查数据文件 {}：{e}", path.display())),
+        Ok(meta) if !meta.is_file() && !(meta.is_symlink() && path.is_file()) => {
+            return Err(format!("数据文件不是普通文件：{}", path.display()));
+        }
+        Ok(_) => {}
     }
-}
-
-pub(super) fn parse_sidecar(text: &str) -> std::result::Result<persist::Loaded, String> {
-    persist::load(text).map_err(|e| format!("数据文件无法加载：{e}"))
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|e| format!("无法读取数据文件 {}：{e}", path.display()))
 }
 
 /// 原位编辑的目标字段。
@@ -479,18 +479,6 @@ pub(super) struct NoteDraft {
     pub(super) rect: Rect,
     /// 正文草稿。
     pub(super) text: String,
-}
-
-/// 生成一个跨会话唯一的图片记录 id（无需额外依赖）。
-pub(super) fn new_image_id(prefix: &str) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(1);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{nanos:x}-{seq:x}")
 }
 
 /// 注释类型在链接里的短标记（外部注释跨会话校验用）。

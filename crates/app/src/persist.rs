@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 
 use pdfcore::prelude::*;
 
-use crate::json::{Json, JsonLookup, Parsed};
+use crate::json::{quote as json_string, Json, JsonLookup, Parsed};
+
+mod sidecar;
 
 /// 存档格式的当前版本。
 ///
@@ -28,7 +30,7 @@ use crate::json::{Json, JsonLookup, Parsed};
 ///   不再拆成 `custom_images` / `custom_texts`，也不再需要 `order` 字段。
 /// * **v4**：被引用点与图片 preview 增加稳定 `image_id` / `image_revision`，
 ///   供 Markdown 内部图片引用；旧档迁移时按页/下标生成 legacy id。
-/// * **v5**：文字 preview 也使用 `image_id` 作为稳定链接记录 id；加载时给空值生成，
+/// * **v5**：文字 preview 也使用 `image_id` 作为稳定链接记录 id；迁移旧档时为空值生成 ID，
 ///   保存后写回 v5。旧程序会按 D-107 拒绝加载 v5，避免静默清空文字 id。
 pub const CURRENT_VERSION: u32 = 5;
 
@@ -93,7 +95,7 @@ pub struct SavedCustom {
     pub text: Option<String>,
     /// ▲v2 截图时的**显示比例**（`1.0` = 100%）。文字预览用不到，写 1.0。
     pub scale: f32,
-    /// ▲v4 稳定图片记录 id（图片 preview 才有）。
+    /// v4 图片 ID，v5 也用于文字预览的稳定链接。
     pub image_id: String,
     /// ▲v4 图片内容版本。
     pub image_revision: u64,
@@ -191,11 +193,11 @@ impl SavedData {
                 write_rect(&mut out, "rect", mark.rect);
                 let _ = write!(
                     out,
-                    ", \"body\": [{}, {}], \"scale\": {}, \"image_id\": {:?}, \"image_revision\": {}",
+                    ", \"body\": [{}, {}], \"scale\": {}, \"image_id\": {}, \"image_revision\": {}",
                     num(mark.body[0]),
                     num(mark.body[1]),
                     num(mark.scale),
-                    mark.image_id,
+                    json_string(&mark.image_id),
                     mark.image_revision
                 );
                 out.push('}');
@@ -225,68 +227,18 @@ impl SavedData {
     /// 解析（本模块自己写出的格式；非法输入返回 `Err`）。
     pub fn from_json(text: &str) -> Parsed<Self> {
         let value = Json::parse(text)?;
-        let root = value.as_object().ok_or("根节点不是对象")?;
-        // 缺 `version` 字段 = v1（本模块在 v2 之前确实写过 `"version": 1`，也兼容没有它的文件）
-        let mut data = SavedData {
-            version: root
-                .field("version")
-                .and_then(|value| value.as_number())
-                .map(|value| value.round().max(1.0) as u32)
-                .unwrap_or(1),
-            ..SavedData::default()
-        };
-        if let Some(links) = root.field("links") {
-            for page in links.as_array().ok_or("links 不是数组")? {
-                let mut page_links = Vec::new();
-                for link in page.as_array().ok_or("links 页不是数组")? {
-                    page_links.push(parse_link(link)?);
-                }
-                data.links.push(page_links);
+        sidecar::decode(&value, sidecar::version(&value)?)
+    }
+
+    fn sync_legacy_lists(&mut self) {
+        self.custom_images.clear();
+        self.custom_texts.clear();
+        for preview in &self.custom_previews {
+            match preview.kind {
+                SavedCustomKind::Image => self.custom_images.push(preview.item.clone()),
+                SavedCustomKind::Text => self.custom_texts.push(preview.item.clone()),
             }
         }
-        if let Some(marks) = root.field("dest_marks") {
-            for page in marks.as_array().ok_or("dest_marks 不是数组")? {
-                let mut page_marks = Vec::new();
-                for mark in page.as_array().ok_or("dest_marks 页不是数组")? {
-                    page_marks.push(parse_mark(mark)?);
-                }
-                data.dest_marks.push(page_marks);
-            }
-        }
-        if let Some(items) = root.field("custom_previews") {
-            for item in items.as_array().ok_or("custom_previews 不是数组")? {
-                data.custom_previews.push(parse_preview(item)?);
-            }
-        }
-        if let Some(items) = root.field("custom_images") {
-            for item in items.as_array().ok_or("custom_images 不是数组")? {
-                let item = parse_custom(item)?;
-                data.custom_previews.push(SavedPreview {
-                    kind: SavedCustomKind::Image,
-                    item: item.clone(),
-                });
-                data.custom_images.push(item);
-            }
-        }
-        if let Some(items) = root.field("custom_texts") {
-            for item in items.as_array().ok_or("custom_texts 不是数组")? {
-                let item = parse_custom(item)?;
-                data.custom_previews.push(SavedPreview {
-                    kind: SavedCustomKind::Text,
-                    item: item.clone(),
-                });
-                data.custom_texts.push(item);
-            }
-        }
-        if data.custom_images.is_empty() && data.custom_texts.is_empty() {
-            for preview in &data.custom_previews {
-                match preview.kind {
-                    SavedCustomKind::Image => data.custom_images.push(preview.item.clone()),
-                    SavedCustomKind::Text => data.custom_texts.push(preview.item.clone()),
-                }
-            }
-        }
-        Ok(data)
     }
 }
 
@@ -333,14 +285,17 @@ pub struct Loaded {
 ///   旧程序读新存档必然丢字段，读一半再保存就是"用残缺数据覆盖完整数据"，
 ///   比"什么都不做"更糟 —— 所以宁可不给用。
 pub fn load(text: &str) -> std::result::Result<Loaded, LoadError> {
-    let mut data = SavedData::from_json(text).map_err(LoadError::Parse)?;
-    if data.version > CURRENT_VERSION {
+    let value = Json::parse(text).map_err(LoadError::Parse)?;
+    let version = sidecar::version(&value).map_err(LoadError::Parse)?;
+    if version > CURRENT_VERSION {
         return Err(LoadError::NewerVersion {
-            found: data.version,
+            found: version,
             supported: CURRENT_VERSION,
         });
     }
+    let mut data = sidecar::decode(&value, version).map_err(LoadError::Parse)?;
     let migration = migrate(&mut data);
+    sidecar::check_ids(&data).map_err(LoadError::Parse)?;
     Ok(Loaded { data, migration })
 }
 
@@ -348,13 +303,13 @@ pub fn load(text: &str) -> std::result::Result<Loaded, LoadError> {
 ///
 /// * 只做加法：给新字段填默认值（v1 → v2 是给 `scale` 填 [`DEFAULT_SCALE`]）；
 /// * 幂等：同一份数据再调一次不会有变化（`changed == false`）；
-/// * 比当前版本**新**的存档不改动，只给一条提示（未识别字段在保存时会丢）。
+/// * 版本闸门由 load 执行。
 pub fn migrate(data: &mut SavedData) -> Migration {
     let from = data.version;
     let mut notes = Vec::new();
 
     // v3 之前 preview 拆成 images/texts；统一列表为空时先按旧顺序补齐。
-    if data.custom_previews.is_empty() {
+    if data.version < 3 && data.custom_previews.is_empty() {
         for item in &data.custom_images {
             data.custom_previews.push(SavedPreview {
                 kind: SavedCustomKind::Image,
@@ -381,16 +336,6 @@ pub fn migrate(data: &mut SavedData) -> Migration {
             if !(preview.item.scale > 0.0 && preview.item.scale.is_finite()) {
                 preview.item.scale = DEFAULT_SCALE;
                 patched += 1;
-            }
-        }
-        for item in data.custom_images.iter_mut() {
-            if !(item.scale > 0.0 && item.scale.is_finite()) {
-                item.scale = DEFAULT_SCALE;
-            }
-        }
-        for item in data.custom_texts.iter_mut() {
-            if !(item.scale > 0.0 && item.scale.is_finite()) {
-                item.scale = DEFAULT_SCALE;
             }
         }
         notes.push(format!(
@@ -422,12 +367,6 @@ pub fn migrate(data: &mut SavedData) -> Migration {
                 generated += 1;
             }
         }
-        for (index, item) in data.custom_images.iter_mut().enumerate() {
-            if item.image_id.is_empty() {
-                item.image_id = format!("legacy-custom-{index}");
-                item.image_revision = 0;
-            }
-        }
         data.version = 4;
         notes.push(format!(
             "v3 → v4：{generated} 张图片生成稳定 id（保存后写回 v{CURRENT_VERSION}）"
@@ -435,17 +374,17 @@ pub fn migrate(data: &mut SavedData) -> Migration {
     }
 
     if data.version < 5 {
-        // 文字 preview 的记录 id 需要应用层生成（保证唯一），这里只升级版本并让调用方置脏；
-        // 加载时会给缺 id 的文字 preview 补值（见 `document::open`）。
+        let mut generated = 0;
+        for preview in &mut data.custom_previews {
+            if preview.kind == SavedCustomKind::Text && preview.item.image_id.is_empty() {
+                preview.item.image_id = new_image_id("preview");
+                generated += 1;
+            }
+        }
         data.version = 5;
-        let text_count = data
-            .custom_previews
-            .iter()
-            .filter(|preview| preview.kind == SavedCustomKind::Text)
-            .count()
-            + data.custom_texts.len();
+        data.sync_legacy_lists();
         notes.push(format!(
-            "v4 → v5：{text_count} 条文字preview 使用稳定链接 id（加载时生成，保存后写回 v{CURRENT_VERSION}）"
+            "v4 → v5：{generated} 条文字preview 生成稳定链接 id（保存后写回 v{CURRENT_VERSION}）"
         ));
     }
 
@@ -467,17 +406,8 @@ pub fn sidecar_path(pdf: &std::path::Path) -> std::path::PathBuf {
 // ---------- 写 ----------
 
 fn num(value: f32) -> String {
-    let mut text = format!("{value:.3}");
-    while text.ends_with('0') {
-        text.pop();
-    }
-    if text.ends_with('.') {
-        text.pop();
-    }
-    if text.is_empty() || text == "-" {
-        text.push('0');
-    }
-    text
+    // 保留 f32 往返精度，避免小尺寸或缩放值写入后变成零。
+    value.to_string()
 }
 
 fn write_point(out: &mut String, key: &str, point: Point) {
@@ -532,167 +462,16 @@ fn write_custom_fields(out: &mut String, item: &SavedCustom) {
     }
 }
 
-fn json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
-}
-
-// ---------- 读 ----------
-
-fn parse_link(value: &Json) -> Parsed<Link> {
-    let object = value.as_object().ok_or("link 不是对象")?;
-    let rect = parse_rect(object.field("rect").ok_or("link 缺 rect")?)?;
-    let dest = object
-        .field("dest")
-        .ok_or("link 缺 dest")?
-        .as_object()
-        .ok_or("dest 不是对象")?;
-    let kind = dest
-        .field("kind")
-        .and_then(|v| v.as_str())
-        .ok_or("dest 缺 kind")?;
-    let destination = match kind {
-        "page" => {
-            let page = dest
-                .field("page")
-                .and_then(|v| v.as_number())
-                .ok_or("dest 缺 page")? as u32;
-            let offset = dest.field("offset").map(parse_point).transpose()?;
-            Destination::Page {
-                page: PageIndex::new(page),
-                offset,
-            }
-        }
-        "uri" => {
-            let uri = dest
-                .field("uri")
-                .and_then(|v| v.as_str())
-                .ok_or("dest 缺 uri")?;
-            Destination::Uri(uri.to_string())
-        }
-        other => return Err(format!("未知的 dest kind: {other}")),
-    };
-    Ok(Link { rect, destination })
-}
-
-fn parse_mark(value: &Json) -> Parsed<SavedMark> {
-    let object = value.as_object().ok_or("mark 不是对象")?;
-    Ok(SavedMark {
-        point: parse_point(object.field("point").ok_or("mark 缺 point")?)?,
-        rect: parse_rect(object.field("rect").ok_or("mark 缺 rect")?)?,
-        body: parse_pair(object.field("body").ok_or("mark 缺 body")?)?,
-        scale: parse_scale(object),
-        image_id: object
-            .field("image_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        image_revision: object
-            .field("image_revision")
-            .and_then(|v| v.as_number())
-            .map(|v| v.max(0.0) as u64)
-            .unwrap_or(0),
-    })
-}
-
-/// `scale` 是 v2 新增字段：缺省（旧存档）按 [`DEFAULT_SCALE`]，非法值同样退回默认。
-fn parse_scale(object: &[(String, Json)]) -> f32 {
-    object
-        .field("scale")
-        .and_then(|value| value.as_number())
-        .filter(|value| *value > 0.0 && value.is_finite())
-        .unwrap_or(DEFAULT_SCALE)
-}
-
-fn parse_preview(value: &Json) -> Parsed<SavedPreview> {
-    let object = value.as_object().ok_or("preview 不是对象")?;
-    let kind = object
-        .field("kind")
-        .and_then(|value| value.as_str())
-        .ok_or("preview 缺 kind")?;
-    let kind = match kind {
-        "image" => SavedCustomKind::Image,
-        "text" => SavedCustomKind::Text,
-        other => return Err(format!("未知 preview kind: {other}")),
-    };
-    Ok(SavedPreview {
-        kind,
-        item: parse_custom(value)?,
-    })
-}
-
-fn parse_custom(value: &Json) -> Parsed<SavedCustom> {
-    let object = value.as_object().ok_or("custom 不是对象")?;
-    let page = object
-        .field("page")
-        .and_then(|v| v.as_number())
-        .ok_or("custom 缺 page")? as u32;
-    Ok(SavedCustom {
-        page: PageIndex::new(page),
-        point: parse_point(object.field("point").ok_or("custom 缺 point")?)?,
-        rect: parse_rect(object.field("rect").ok_or("custom 缺 rect")?)?,
-        body: parse_pair(object.field("body").ok_or("custom 缺 body")?)?,
-        title: object
-            .field("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        text: object
-            .field("text")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        scale: parse_scale(object),
-        image_id: object
-            .field("image_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        image_revision: object
-            .field("image_revision")
-            .and_then(|v| v.as_number())
-            .map(|v| v.max(0.0) as u64)
-            .unwrap_or(0),
-    })
-}
-
-fn parse_point(value: &Json) -> Parsed<Point> {
-    let pair = parse_pair(value)?;
-    Ok(Point::new(pair[0], pair[1]))
-}
-
-fn parse_rect(value: &Json) -> Parsed<Rect> {
-    let items = value.as_array().ok_or("矩形不是数组")?;
-    if items.len() != 4 {
-        return Err("矩形需要 4 个数字".to_string());
-    }
-    let mut values = [0.0f32; 4];
-    for (slot, item) in values.iter_mut().zip(items) {
-        *slot = item.as_number().ok_or("矩形元素不是数字")?;
-    }
-    Ok(Rect::new(values[0], values[1], values[2], values[3]))
-}
-
-fn parse_pair(value: &Json) -> Parsed<[f32; 2]> {
-    let items = value.as_array().ok_or("不是二元数组")?;
-    if items.len() != 2 {
-        return Err("需要 2 个数字".to_string());
-    }
-    Ok([
-        items[0].as_number().ok_or("不是数字")?,
-        items[1].as_number().ok_or("不是数字")?,
-    ])
+/// 生成一个跨会话唯一的图片记录 id（无需额外依赖）。
+pub(crate) fn new_image_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos:x}-{seq:x}")
 }
 
 #[cfg(test)]
@@ -842,7 +621,7 @@ mod tests {
         assert_eq!(back, data);
     }
 
-    /// v4 的文字 preview 没有记录 id：v5 迁移必须置脏，加载时再生成 id。
+    /// v4 的文字 preview 没有记录 id，迁移到 v5 时生成并置脏。
     #[test]
     fn v4_text_preview_migrates_to_v5_and_marks_dirty() {
         let mut data = sample();
@@ -935,6 +714,95 @@ mod tests {
         .expect("应能解析");
         assert_eq!(data.custom_images[0].scale, DEFAULT_SCALE);
         assert_eq!(data.custom_images[1].scale, DEFAULT_SCALE);
+    }
+
+    #[test]
+    fn strict_sidecar_rejects_ambiguous_or_lossy_input() {
+        let good = sample().to_json();
+        for (old, new) in [
+            (r#""version": 5"#, r#""version": "5""#),
+            (r#""version": 5"#, r#""version": 0"#),
+            (r#""version": 5"#, r#""version": 4.9999999999999999999"#),
+            (r#""version": 5"#, r#""version": 5, "extra": 1"#),
+            (r#""version": 5"#, r#""version": 5, "custom_images": []"#),
+            (r#""page": 1"#, r#""page": 0.9"#),
+            (r#""page": 3"#, r#""page": -1"#),
+            (r#""page": 3"#, r#""page": 4294967296"#),
+            (r#""image_revision": 3"#, r#""image_revision": -1"#),
+            (
+                r#""image_revision": 3"#,
+                r#""image_revision": 18446744073709551616"#,
+            ),
+            (r#""image_revision": 3"#, r#""image_revision": 3.1"#),
+            ("preview-test", "dest-test"),
+            ("preview-test", ""),
+            (r#""title": "#, r#""unknown": true, "title": "#),
+            (r#""text": "#, r#""text": "first", "te\u0078t": "#),
+            (r#""kind": "text""#, r#""kind": "image""#),
+            (r#""scale": 8"#, r#""scale": 0"#),
+            ("[300, 170]", "[0, 170]"),
+            ("[50, 60]", "[1e99, 60]"),
+            ("[10, 20, 30, 40]", "[10, 20, -1, 40]"),
+            ("[50, 60]", "[50, 60,]"),
+            ("[50, 60]", "[050, 60]"),
+            ("preview-test", r#"bad\uD800"#),
+        ] {
+            let bad = good.replacen(old, new, 1);
+            assert_ne!(bad, good, "未命中 {old}");
+            assert!(load(&bad).is_err(), "不应接受 {new}");
+        }
+    }
+
+    #[test]
+    fn strict_sidecar_preserves_revision_geometry_and_unicode() {
+        let mut data = sample();
+        let image = &mut data.custom_previews[0].item;
+        image.image_revision = u64::MAX - 1;
+        image.scale = 0.00012;
+        image.title = "换页\u{c}、\u{0}、📝".to_string();
+        let text = data.to_json().replace("📝", r#"\ud83d\udcdd"#);
+        assert!(!text.contains('\0'));
+        let result = load(&text).unwrap();
+        assert_eq!(result.data.custom_previews, data.custom_previews);
+    }
+
+    #[test]
+    fn strict_sidecar_migrates_v3_and_v4_text_once() {
+        for version in [3, 4] {
+            let item = r#"{"kind":"text","page":0,"point":[0,0],"rect":[0,0,0,0],"body":[300,200],"title":"旧","text":"旧文","scale":1}"#;
+            let json = format!(r#"{{"version":{version},"custom_previews":[{item}]}}"#);
+            let first = load(&json).unwrap();
+            assert!(first.migration.changed);
+            let id = &first.data.custom_previews[0].item.image_id;
+            assert!(id.starts_with("preview-"));
+            let second = load(&first.data.to_json()).unwrap();
+            assert_eq!(second.data, first.data);
+            assert!(!second.migration.changed);
+        }
+    }
+
+    #[test]
+    fn strict_sidecar_rejects_bad_syntax_depth_and_missing_fields() {
+        for bad in [
+            r#"{"version":5}"#,
+            r#"{"version":1,}"#,
+            r#"{"version":+1}"#,
+            r#"{"version":1.}"#,
+            r#"{"version":1e}"#,
+            r#"{"version":1e9999}"#,
+            r#"{"version":1,"version":5}"#,
+            r#"{"custom_images":[], "custom_previews":[]}"#,
+            r#"{"custom_texts":[{"page":0,"point":[0,0],"rect":[0,0,0,0],"body":[300,200],"text":42}]}"#,
+            r#"{"custom_images":[{"page":0,"point":[0,0],"rect":[0,0,1,1],"body":[4,4],"title":"\u12x4"}]}"#,
+        ] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
+        let nested = format!("{}0{}", "[".repeat(5000), "]".repeat(5000));
+        assert!(Json::parse(&nested).unwrap_err().contains("嵌套"));
+        assert!(matches!(
+            load(r#"{"version":6,"unknown":true}"#),
+            Err(LoadError::NewerVersion { .. })
+        ));
     }
 
     /// 损坏的输入返回 Err 而不是 panic。

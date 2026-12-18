@@ -297,13 +297,21 @@ impl PdfReaderApp {
             .unwrap_or_else(|| "（原 PDF 数据文件）".to_string());
         ui.add_space(4.0);
         let conflict = self.pdf_conflict();
-        if conflict {
+        if conflict || self.sidecar_base.is_err() {
             self.save_flow.copy_options.write_original = false;
+        }
+        if conflict {
             ui.colored_label(ui.visuals().error_fg_color,
                 "原 PDF 已变化或无法核验。副本使用打开时的 PDF 和当前编辑，原 PDF 及其数据文件保持不变。");
         }
+        if let Err(reason) = &self.sidecar_base {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("已保护原数据文件。{reason}。新数据文件只包含当前会话中的数据。"),
+            );
+        }
         ui.add_enabled(
-            !conflict,
+            !conflict && self.sidecar_base.is_ok(),
             egui::Checkbox::new(
                 &mut self.save_flow.copy_options.write_original,
                 "写入原 PDF 的数据文件（归档/同步原路径）",
