@@ -208,7 +208,7 @@ impl PdfReaderApp {
         } else if sidecar_migrated {
             // 旧版本存档被升级过：置脏，让"保存自定义数据"写回当前版本
             self.message = format!(
-                "已打开：{title}（存档已升级到 v{}，请保存）",
+                "已打开：{title}（旧存档没有 PDF 指纹，请核对笔记。保存后将绑定当前 PDF 并升级到 v{}）",
                 persist::CURRENT_VERSION
             );
         } else {

@@ -6,6 +6,7 @@ use crate::persist;
 use eframe::egui;
 use std::path::PathBuf;
 
+mod sidecar;
 mod transaction;
 use transaction::{commit, StagedFile};
 
@@ -139,9 +140,18 @@ impl PdfReaderApp {
             .is_some_and(|(path, source)| source.conflict_hint(path))
     }
 
+    /// 仅注释有改动时，已有存档也需要与 PDF 一起更新指纹。未建档的 PDF 仍只写 PDF。
+    pub(super) fn in_place_writes(&self) -> Changes {
+        let changes = self.changes();
+        Changes {
+            pdf: changes.pdf,
+            data: changes.data || (changes.pdf && matches!(self.sidecar_base, Ok(Some(_)))),
+        }
+    }
+
     pub(super) fn save_in_place_now(&mut self) -> std::result::Result<(), String> {
         let pdf = self.document_path.clone().ok_or("没有打开的文档")?;
-        self.write_document(pdf, SavePlan::InPlace(self.changes()))
+        self.write_document(pdf, SavePlan::InPlace(self.in_place_writes()))
     }
 
     /// 副本可能只写了 PDF。笔记仍在内存时，必须保留关闭或切换请求，等待用户决定。
@@ -270,7 +280,7 @@ impl PdfReaderApp {
         options: CopyOptions,
     ) -> std::result::Result<(), String> {
         let source = self.document_path.as_deref().ok_or("没有打开的文档")?;
-        let plan = SavePlan::for_target(source, &target, self.changes(), options)?;
+        let plan = SavePlan::for_target(source, &target, self.in_place_writes(), options)?;
         self.write_document(target, plan)
     }
 
@@ -329,57 +339,45 @@ impl PdfReaderApp {
         }
         let keep_backup = in_place && self.backup_before_inplace;
         let mut files = Vec::new();
-        let data = if write_source || plan.writes_target_data() {
-            let text = self.custom_data().to_json();
-            // 只写笔记时不重开 PDF，也要保证写出的字节能完整读回。
-            document::parse_sidecar(&text, opened)
-                .map_err(|e| format!("当前数据未通过保存检查，未写入文件。{e}"))?;
-            text
+        let mut source_base = if write_source {
+            self.sidecar_base.clone().map_err(|error| {
+                format!("{error}。已保护原数据文件，请另存为新路径并只写新数据文件。")
+            })?
         } else {
-            String::new()
+            None
         };
-        if write_source {
-            let base = self.sidecar_base.clone().map_err(|error| {
-                format!("{error}。已保护原数据文件，请另存为新路径并取消写入原数据文件。")
-            })?;
-            files.push(StagedFile::notes(&source_data, base, &data, keep_backup)?);
-        }
-        if !in_place && plan.writes_target_data() {
-            let old = read_sidecar(&target_data)?;
-            if let Some(text) = &old {
-                if !plan.allow_overwrite() {
-                    return Err(format!(
-                        "目标数据文件已存在，未覆盖：{}",
-                        target_data.display()
-                    ));
-                }
-                // 已有副本的页数可能和当前文档不同。用它自己的 PDF 核验原存档。
-                let existing = match std::fs::metadata(&target) {
-                    Ok(meta) if meta.is_file() => Some(
-                        backend_pdfium::PdfiumBackend::new()
-                            .open(Source::Path(&target), None)
-                            .map_err(|e| format!("无法核验目标 PDF 的数据文件，已停止覆盖：{e}"))?,
-                    ),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    _ => return Err(format!("无法核验目标 PDF：{}", target.display())),
-                };
-                document::parse_sidecar(text, existing.as_ref().unwrap_or(opened))
-                    .map_err(|e| format!("{e}，不能覆盖 {}", target_data.display()))?;
+        let notes = std::cell::LazyCell::new(|| self.custom_data());
+        // 仅写笔记，或另存时同步原路径。原 PDF 的内容保持不变。
+        if write_source && !(in_place && plan.writes_pdf()) {
+            let data = sidecar::encode(&notes, opened, &snapshot)?;
+            files.push(StagedFile::notes(
+                &source_data,
+                source_base.take(),
+                &data,
+                keep_backup,
+            )?);
+            if !plan.writes_pdf() {
+                let backups = commit(files, source_guard, || snapshot.verify(&source))?;
+                self.sidecar_base = Ok(Some(data));
+                self.save_point.data_saved(self.data_fingerprint());
+                self.message = format!(
+                    "已保存自定义数据：{}{}",
+                    source_data.display(),
+                    backup_note(&backups)
+                );
+                return Ok(());
             }
-            files.push(StagedFile::notes(&target_data, old, &data, false)?);
-        }
-        if !plan.writes_pdf() {
-            let backups = commit(files, source_guard, || snapshot.verify(&source))?;
-            self.sidecar_base = Ok(Some(data));
-            self.save_point.data_saved(self.data_fingerprint());
-            self.message = format!(
-                "已保存自定义数据：{}{}",
-                source_data.display(),
-                backup_note(&backups)
-            );
-            return Ok(());
         }
         let mut pdf = StagedFile::pdf(&target, plan.allow_overwrite(), keep_backup)?;
+        // 已绑定的原存档必须同步刷新，不能让外部新建或受保护的 JSON 留给修改后的 PDF。
+        if in_place
+            && !write_source
+            && (self.sidecar_base.is_err() || read_sidecar(&source_data)?.is_some())
+        {
+            return Err(
+                "原数据文件受保护或已被外部新建，不能单独替换 PDF。请另存到新路径。".into(),
+            );
+        }
         let pages = opened.page_count();
         let (ref_updates, ref_deletes) = self.pdf_ref_changes();
         let (inline_updates, inline_deletes) = self.inline_changes();
@@ -411,6 +409,35 @@ impl PdfReaderApp {
             )?;
             pdf.use_temporary(output);
             document::PdfSource::read(pdf.path()).map_err(|e| format!("无法读取暂存 PDF：{e}"))?
+        };
+        // 即使只改了注释，增量写回也会改变 PDF 指纹。最终字节确定后再生成配套 JSON。
+        let data = if plan.writes_target_data() {
+            let target_base = if in_place {
+                source_base
+            } else {
+                sidecar::copy_base(&target, plan.allow_overwrite(), opened, &expected)?
+            };
+            let text = sidecar::encode(&notes, opened, &expected)?;
+            files.push(StagedFile::notes(
+                &target_data,
+                target_base,
+                &text,
+                keep_backup,
+            )?);
+            text
+        } else {
+            if !in_place {
+                if let Some(text) = read_sidecar(&target_data)? {
+                    let loaded = document::parse_sidecar(&text, opened, &expected)
+                        .map_err(|e| format!("不能保留与副本不匹配的数据文件，请换新路径。{e}"))?;
+                    if loaded.pdf_sha256.is_none() {
+                        return Err(
+                            "目标已有无指纹的旧存档，无法确认与副本配套，请换新路径。".into()
+                        );
+                    }
+                }
+            }
+            String::new()
         };
         self.check_staged_pdf(
             pdf.path(),

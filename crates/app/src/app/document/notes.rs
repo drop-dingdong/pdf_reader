@@ -6,8 +6,19 @@ use crate::view::{default_dest_rect, destination_points, find_dest_index, flatte
 pub(in crate::app) fn parse_sidecar(
     text: &str,
     opened: &OpenedDocument,
+    source: &PdfSource,
 ) -> std::result::Result<persist::Loaded, String> {
     let loaded = persist::load(text).map_err(|e| format!("数据文件无法加载：{e}"))?;
+    if loaded
+        .pdf_sha256
+        .as_ref()
+        .is_some_and(|expected| expected != source.fingerprint())
+    {
+        return Err(
+            "数据文件中的 PDF 指纹与当前文件不匹配，未导入旧笔记。请核对 PDF 和数据文件是否配套"
+                .into(),
+        );
+    }
     let data = &loaded.data;
     let pages = opened.page_count() as usize;
     for (index, preview) in data.custom_previews.iter().enumerate() {

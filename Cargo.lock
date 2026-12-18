@@ -111,6 +111,7 @@ dependencies = [
  "ratex-types",
  "ratex-unicode-font",
  "resvg",
+ "sha2",
 ]
 
 [[package]]

@@ -38,7 +38,7 @@ fn save_as_failure_keeps_session_and_retry_writes_a_reopenable_copy() {
     let dest = persist::sidecar_path(&copy);
     let mut app = reader();
     app.open(&pdf, None);
-    app.save_in_place_now().unwrap(); // v2 → v5
+    app.save_in_place_now().unwrap(); // v2 → v6
     let original = fs::read(&notes).unwrap();
     let before = app.custom_previews[0].clone();
     let mut after = before.clone();
@@ -715,4 +715,154 @@ fn strict_sidecar_dangling_symlink_is_not_a_missing_file() {
     std::os::unix::fs::symlink(dir.0.join("missing.json"), &notes).unwrap();
     assert!(read_sidecar(&notes).is_err());
     assert!(notes.is_symlink());
+}
+
+#[test]
+fn bound_sidecar_follows_renames_but_rejects_same_shape_replacement() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let source = Sample::A4.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&source, None);
+    add_text_preview(&mut app, "仅属于原文");
+    app.save_in_place_now().unwrap();
+    let renamed = dir.0.join("renamed.pdf");
+    let notes = persist::sidecar_path(&renamed);
+    fs::rename(&source, &renamed).unwrap();
+    fs::rename(persist::sidecar_path(&source), &notes).unwrap();
+    app.open(&renamed, None);
+    assert_eq!(app.custom_previews.len(), 1);
+    assert!(!app.is_dirty());
+    let saved = fs::read(&notes).unwrap();
+    let original = fs::read(&renamed).unwrap();
+    let mut other = original.clone();
+    let index = other.windows(6).position(|s| s == b"Page 1").unwrap();
+    other[index + 5] = b'9';
+    fs::write(&renamed, &other).unwrap();
+    app.open(&renamed, None);
+    assert!(
+        app.custom_previews.is_empty(),
+        "不能把同页数同尺寸的另一份 PDF 当作原文"
+    );
+    assert!(app.message.contains("指纹") && app.sidecar_base.is_err());
+    assert!(!app.is_dirty());
+    add_text_preview(&mut app, "新文笔记");
+    assert!(app.save_in_place_now().is_err());
+    app.open_save_as_dialog();
+    assert!(!app.save_flow.copy_options.write_original);
+    let recovery = dir.0.join("recovery.pdf");
+    app.save_as_to(recovery.clone(), app.save_flow.copy_options)
+        .unwrap();
+    app.open(&recovery, None);
+    assert_eq!(app.custom_previews[0].text.as_deref(), Some("新文笔记"));
+    assert_eq!(fs::read(&notes).unwrap(), saved);
+    assert_eq!(fs::read(&renamed).unwrap(), other);
+    fs::write(&renamed, original).unwrap();
+    app.open(&renamed, None);
+    assert_eq!(app.custom_previews[0].text.as_deref(), Some("仅属于原文"));
+}
+
+#[test]
+fn bound_sidecar_prevents_overwriting_a_mismatched_target() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let source = Sample::A4.write(&dir.0).unwrap();
+    let target = dir.0.join("target.pdf");
+    let target_bytes = backend_pdfium::fixtures::many_page_pdf(3, 350.0, 460.0);
+    fs::write(&target, &target_bytes).unwrap();
+    let mut app = reader();
+    app.open(&source, None);
+    add_text_preview(&mut app, "原文笔记");
+    app.save_in_place_now().unwrap();
+    let old = fs::read(persist::sidecar_path(&source)).unwrap();
+    fs::write(persist::sidecar_path(&target), &old).unwrap();
+    add_text_preview(&mut app, "新笔记");
+    let options = CopyOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+    assert!(app.save_as_to(target.clone(), options).is_err());
+    assert_eq!(fs::read(&target).unwrap(), target_bytes);
+    assert_eq!(fs::read(persist::sidecar_path(&source)).unwrap(), old);
+    assert_eq!(fs::read(persist::sidecar_path(&target)).unwrap(), old);
+    assert!(app.is_dirty() && app.history.can_undo());
+}
+
+#[test]
+fn bound_sidecar_does_not_leave_notes_with_a_different_pdf_when_target_write_is_off() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let source = Sample::A4.write(&dir.0).unwrap();
+    let other = Sample::Many.write(&dir.0).unwrap();
+    let target_bytes = fs::read(&other).unwrap();
+    let mut app = reader();
+    app.open(&other, None);
+    add_text_preview(&mut app, "目标原有的笔记");
+    app.save_in_place_now().unwrap();
+    let notes = persist::sidecar_path(&other);
+    let old = fs::read(&notes).unwrap();
+    app.open(&source, None);
+    add_text_preview(&mut app, "新的笔记");
+    let options = CopyOptions {
+        overwrite: true,
+        write_original: true,
+        write_target: false,
+    };
+    assert!(app.save_as_to(other.clone(), options).is_err());
+    assert_eq!(fs::read(&other).unwrap(), target_bytes);
+    assert_eq!(fs::read(&notes).unwrap(), old);
+    assert!(!persist::sidecar_path(&source).exists());
+    assert!(app.is_dirty());
+    app.save_as_to(
+        other.clone(),
+        CopyOptions {
+            write_target: true,
+            ..options
+        },
+    )
+    .unwrap();
+    app.open(&other, None);
+    assert_eq!(app.custom_previews[0].text.as_deref(), Some("新的笔记"));
+    assert!(!app.is_dirty());
+}
+
+#[test]
+fn bound_sidecar_migrates_v5_only_when_saved_and_preserves_record_ids() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let source = Sample::A4.write(&dir.0).unwrap();
+    let notes = persist::sidecar_path(&source);
+    let old = r#"{"version":5,"links":[],"dest_marks":[],"custom_previews":[{"kind":"text","page":0,"point":[10,20],"rect":[10,20,0,0],"body":[300,200],"title":"旧笔记","text":"正文","scale":1,"image_id":"preview-old","image_revision":0}]}"#;
+    fs::write(&notes, old).unwrap();
+    let mut app = reader();
+    app.open(&source, None);
+    assert!(app.changes().data && app.message.contains("指纹"));
+    assert_eq!(fs::read_to_string(&notes).unwrap(), old);
+    app.save_in_place_now().unwrap();
+    let saved = fs::read_to_string(&notes).unwrap();
+    let loaded = persist::load(&saved).unwrap();
+    assert_eq!(
+        loaded.pdf_sha256,
+        Some(persist::PdfSha256::compute(&fs::read(&source).unwrap()))
+    );
+    app.open(&source, None);
+    assert_eq!(app.custom_previews[0].image_id, "preview-old");
+    assert!(!app.is_dirty());
+    app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+    assert!(app.changes().pdf && !app.changes().data);
+    assert!(app.in_place_writes().data);
+    app.undo_edit();
+    assert!(!app.in_place_writes().any());
 }

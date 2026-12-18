@@ -394,3 +394,41 @@ fn undo_saved_ink_then_edit_preview_persists_both_changes() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn annotation_only_save_rebinds_existing_notes_to_the_new_pdf() {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    if !backend() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pdf-notes-binding-{}", std::process::id()));
+    let pdf = app::replay::samples::Sample::Preview.write(&dir).unwrap();
+    let notes = app::persist::sidecar_path(&pdf);
+    let script = dir.join("binding.json");
+    let run = |actions: &str| {
+        std::fs::write(
+            &script,
+            format!(r#"{{"name":"binding","pdf":"preview.pdf","actions":[{actions}]}}"#),
+        )
+        .unwrap();
+        app::replay::run_script_file(&script, None).unwrap()
+    };
+    let read = || {
+        let saved = app::persist::load(&std::fs::read_to_string(&notes).unwrap()).unwrap();
+        let fingerprint = app::persist::PdfSha256::compute(&std::fs::read(&pdf).unwrap());
+        assert_eq!(saved.pdf_sha256.as_ref(), Some(&fingerprint));
+        saved
+    };
+    run(r#"{"id":"migrate","op":"save"}"#);
+    let old = read();
+    std::env::set_var("PDF_READER_WRITEBACK_EXE", env!("CARGO_BIN_EXE_app"));
+    run(r#"{"id":"ink","op":"seed_ink","page":0,"count":1},{"id":"save","op":"save"}"#);
+    std::env::remove_var("PDF_READER_WRITEBACK_EXE");
+    let updated = read();
+    assert_ne!(old.pdf_sha256, updated.pdf_sha256);
+    assert_eq!(old.data, updated.data);
+    let report = run(r#"{"id":"reopen","op":"wait","frames":3}"#);
+    assert_eq!(report.actions[0].annotations, 1);
+    assert_eq!(report.actions[0].previews_total, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}

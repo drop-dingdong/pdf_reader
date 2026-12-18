@@ -2,10 +2,13 @@
 use super::*;
 use std::cell::Cell;
 use std::io::{self, Read};
+use std::sync::OnceLock;
 
 #[derive(Clone)]
 pub(in crate::app) struct PdfSource {
     pub(in crate::app) bytes: Arc<[u8]>,
+    // 仅在读写已绑定的存档时求摘要，克隆快照共用结果。
+    fingerprint: Arc<OnceLock<persist::PdfSha256>>,
     // 仅记录最近一次通过内容检查的文件属性。失败后保留冲突提示，允许主动重试。
     verified: Cell<Option<PdfFileStamp>>,
 }
@@ -16,8 +19,14 @@ impl PdfSource {
         let bytes = std::fs::read(path)?.into();
         Ok(Self {
             bytes,
+            fingerprint: Arc::default(),
             verified: Cell::new(Some(stamp)),
         })
+    }
+
+    pub(in crate::app) fn fingerprint(&self) -> &persist::PdfSha256 {
+        self.fingerprint
+            .get_or_init(|| persist::PdfSha256::compute(&self.bytes))
     }
 
     pub(in crate::app) fn conflict_hint(&self, path: &Path) -> bool {

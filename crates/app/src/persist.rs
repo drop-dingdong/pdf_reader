@@ -32,7 +32,31 @@ mod sidecar;
 ///   供 Markdown 内部图片引用；旧档迁移时按页/下标生成 legacy id。
 /// * **v5**：文字 preview 也使用 `image_id` 作为稳定链接记录 id；迁移旧档时为空值生成 ID，
 ///   保存后写回 v5。旧程序会按 D-107 拒绝加载 v5，避免静默清空文字 id。
-pub const CURRENT_VERSION: u32 = 5;
+/// * **v6**：写入所配对的 PDF 全文 SHA-256，旧存档首次保存时再绑定。
+pub const CURRENT_VERSION: u32 = 6;
+
+/// 对完整 PDF 字节求摘要，路径、时间戳和阅读状态不参与计算。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfSha256(String);
+
+impl PdfSha256 {
+    /// 从读取或暂存的 PDF 快照生成，避免对另一时刻的文件求摘要。
+    pub fn compute(bytes: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut hex = String::with_capacity(64);
+        for byte in Sha256::digest(bytes) {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        Self(hex)
+    }
+
+    fn parse(hex: &str) -> Parsed<Self> {
+        if hex.len() != 64 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("pdf_sha256 必须是 64 位十六进制字符串".into());
+        }
+        Ok(Self(hex.to_ascii_lowercase()))
+    }
+}
 
 /// 旧存档缺 `scale` 时的默认分辨率（用户要求：按 100% 处理）。
 pub const DEFAULT_SCALE: f32 = 1.0;
@@ -150,10 +174,12 @@ impl Default for SavedData {
 }
 
 impl SavedData {
-    /// 序列化为 JSON 文本。
-    pub fn to_json(&self) -> String {
+    /// 同一批笔记可同时保存到原件和副本，调用方必须指明各自最终的 PDF 内容。
+    pub fn to_json(&self, pdf_sha256: &PdfSha256) -> String {
         let mut out = String::new();
         let _ = write!(out, "{{\n  \"version\": {CURRENT_VERSION},\n");
+
+        let _ = writeln!(out, "  \"pdf_sha256\": \"{}\",", pdf_sha256.0);
 
         // links
         out.push_str("  \"links\": [");
@@ -227,7 +253,7 @@ impl SavedData {
     /// 解析（本模块自己写出的格式；非法输入返回 `Err`）。
     pub fn from_json(text: &str) -> Parsed<Self> {
         let value = Json::parse(text)?;
-        sidecar::decode(&value, sidecar::version(&value)?)
+        sidecar::decode(&value, sidecar::version(&value)?).map(|(data, _)| data)
     }
 
     fn sync_legacy_lists(&mut self) {
@@ -271,6 +297,8 @@ impl std::fmt::Display for LoadError {
 /// 一次成功载入：已迁移到当前版本的数据。
 #[derive(Debug, Clone)]
 pub struct Loaded {
+    /// 磁盘上记录的原始指纹。v1–v5 没有该字段，迁移不会伪造匹配结果。
+    pub pdf_sha256: Option<PdfSha256>,
     /// 迁移后的数据。
     pub data: SavedData,
     /// 这次迁移做了什么。
@@ -293,10 +321,14 @@ pub fn load(text: &str) -> std::result::Result<Loaded, LoadError> {
             supported: CURRENT_VERSION,
         });
     }
-    let mut data = sidecar::decode(&value, version).map_err(LoadError::Parse)?;
+    let (mut data, pdf_sha256) = sidecar::decode(&value, version).map_err(LoadError::Parse)?;
     let migration = migrate(&mut data);
     sidecar::check_ids(&data).map_err(LoadError::Parse)?;
-    Ok(Loaded { data, migration })
+    Ok(Loaded {
+        data,
+        migration,
+        pdf_sha256,
+    })
 }
 
 /// 把旧版本的存档**就地升级**到 [`CURRENT_VERSION`]。
@@ -386,6 +418,11 @@ pub fn migrate(data: &mut SavedData) -> Migration {
         notes.push(format!(
             "v4 → v5：{generated} 条文字preview 生成稳定链接 id（保存后写回 v{CURRENT_VERSION}）"
         ));
+    }
+
+    if data.version < 6 {
+        data.version = 6;
+        notes.push("v5 → v6：旧存档没有 PDF 指纹，保存时绑定当前 PDF".into());
     }
 
     Migration {
@@ -567,7 +604,7 @@ mod tests {
     #[test]
     fn round_trip_preserves_everything() {
         let data = sample();
-        let text = data.to_json();
+        let text = data.to_json(&PdfSha256::compute(b"test"));
         let back = SavedData::from_json(&text).expect("应能解析自己写出的 JSON");
         assert_eq!(back, data);
     }
@@ -615,7 +652,7 @@ mod tests {
         assert_eq!(again.from, CURRENT_VERSION);
 
         // 保存后写回当前版本，往返仍然一致
-        let text = data.to_json();
+        let text = data.to_json(&PdfSha256::compute(b"test"));
         assert!(text.contains(&format!("\"version\": {CURRENT_VERSION}")));
         let back = SavedData::from_json(&text).expect("v2 应能解析");
         assert_eq!(back, data);
@@ -649,7 +686,8 @@ mod tests {
     #[test]
     fn v2_scale_survives_a_round_trip_and_migration() {
         let data = sample();
-        let mut back = SavedData::from_json(&data.to_json()).expect("应能解析");
+        let mut back =
+            SavedData::from_json(&data.to_json(&PdfSha256::compute(b"test"))).expect("应能解析");
         assert_eq!(back.version, CURRENT_VERSION);
         assert_eq!(back.dest_marks[0][0].scale, 8.0);
         assert_eq!(back.custom_images[0].scale, 2.5);
@@ -686,7 +724,7 @@ mod tests {
     #[test]
     fn current_version_loads_without_migration() {
         let data = SavedData::default();
-        let loaded = load(&data.to_json()).expect("当前版本应能载入");
+        let loaded = load(&data.to_json(&PdfSha256::compute(b"test"))).expect("当前版本应能载入");
         assert_eq!(loaded.data.version, CURRENT_VERSION);
         assert!(!loaded.migration.changed);
         assert!(loaded.migration.notes.is_empty());
@@ -718,13 +756,13 @@ mod tests {
 
     #[test]
     fn strict_sidecar_rejects_ambiguous_or_lossy_input() {
-        let good = sample().to_json();
+        let good = sample().to_json(&PdfSha256::compute(b"test"));
         for (old, new) in [
-            (r#""version": 5"#, r#""version": "5""#),
-            (r#""version": 5"#, r#""version": 0"#),
-            (r#""version": 5"#, r#""version": 4.9999999999999999999"#),
-            (r#""version": 5"#, r#""version": 5, "extra": 1"#),
-            (r#""version": 5"#, r#""version": 5, "custom_images": []"#),
+            (r#""version": 6"#, r#""version": "5""#),
+            (r#""version": 6"#, r#""version": 0"#),
+            (r#""version": 6"#, r#""version": 4.9999999999999999999"#),
+            (r#""version": 6"#, r#""version": 6, "extra": 1"#),
+            (r#""version": 6"#, r#""version": 6, "custom_images": []"#),
             (r#""page": 1"#, r#""page": 0.9"#),
             (r#""page": 3"#, r#""page": -1"#),
             (r#""page": 3"#, r#""page": 4294967296"#),
@@ -760,7 +798,9 @@ mod tests {
         image.image_revision = u64::MAX - 1;
         image.scale = 0.00012;
         image.title = "换页\u{c}、\u{0}、📝".to_string();
-        let text = data.to_json().replace("📝", r#"\ud83d\udcdd"#);
+        let text = data
+            .to_json(&PdfSha256::compute(b"test"))
+            .replace("📝", r#"\ud83d\udcdd"#);
         assert!(!text.contains('\0'));
         let result = load(&text).unwrap();
         assert_eq!(result.data.custom_previews, data.custom_previews);
@@ -775,7 +815,7 @@ mod tests {
             assert!(first.migration.changed);
             let id = &first.data.custom_previews[0].item.image_id;
             assert!(id.starts_with("preview-"));
-            let second = load(&first.data.to_json()).unwrap();
+            let second = load(&first.data.to_json(&PdfSha256::compute(b"test"))).unwrap();
             assert_eq!(second.data, first.data);
             assert!(!second.migration.changed);
         }
@@ -800,9 +840,43 @@ mod tests {
         let nested = format!("{}0{}", "[".repeat(5000), "]".repeat(5000));
         assert!(Json::parse(&nested).unwrap_err().contains("嵌套"));
         assert!(matches!(
-            load(r#"{"version":6,"unknown":true}"#),
+            load(r#"{"version":7,"unknown":true}"#),
             Err(LoadError::NewerVersion { .. })
         ));
+    }
+
+    #[test]
+    fn v6_requires_a_complete_pdf_digest_and_v5_cannot_supply_one() {
+        let digest = PdfSha256::compute(b"abc");
+        let known = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(digest.0, known);
+        let text = sample().to_json(&digest);
+        let loaded = load(&text).unwrap();
+        assert_eq!(loaded.pdf_sha256.as_ref(), Some(&digest));
+        assert!(!loaded.migration.changed);
+        for bad in [
+            text.replace(known, ""),
+            text.replace(known, &"1".repeat(63)),
+            text.replace(known, &"a".repeat(65)),
+            text.replace(known, &"x".repeat(64)),
+            text.replace(&format!("\"{known}\""), "null"),
+            text.replace(
+                "  \"pdf_sha256\":",
+                &format!("  \"pdf_sha256\": \"{known}\", \"pdf_sha256\":"),
+            ),
+            text.replace("\"version\": 6", "\"version\": 5"),
+            text.replace(&format!("  \"pdf_sha256\": \"{known}\",\n"), ""),
+        ] {
+            assert_ne!(bad, text);
+            assert!(load(&bad).is_err());
+        }
+        let v5 = text
+            .replace("\"version\": 6", "\"version\": 5")
+            .replace(&format!("  \"pdf_sha256\": \"{known}\",\n"), "");
+        let old = load(&v5).unwrap();
+        assert!(old.pdf_sha256.is_none() && old.migration.changed);
+        assert_eq!(old.data, loaded.data);
+        assert_eq!(old.data.to_json(&digest), text);
     }
 
     /// 损坏的输入返回 Err 而不是 panic。

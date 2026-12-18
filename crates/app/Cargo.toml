@@ -19,6 +19,8 @@ math-ratex = [
 ]
 
 [dependencies]
+# 存档绑定到 PDF 文件内容，复用工作区已锁定的 SHA-256 实现。
+sha2 = "0.11"
 # 有序预览列表同时按稳定键查询和按侧栏顺序遍历。
 indexmap = "2"
 pdfcore = { path = "../pdfcore" }

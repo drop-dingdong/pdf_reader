@@ -56,7 +56,7 @@ fn list<T>(value: &Json, name: &str, parse: impl Fn(&Json) -> Parsed<T>) -> Pars
         .collect()
 }
 
-pub(super) fn decode(value: &Json, version: u32) -> Parsed<SavedData> {
+pub(super) fn decode(value: &Json, version: u32) -> Parsed<(SavedData, Option<PdfSha256>)> {
     let root = value.as_object().ok_or("根节点不是对象")?;
     // from_json 允许检查将来的版本，load 在此之前会拒绝新版。
     let legacy =
@@ -72,10 +72,26 @@ pub(super) fn decode(value: &Json, version: u32) -> Parsed<SavedData> {
                 "custom_texts",
             ],
         )?;
+    } else if version >= 6 {
+        check_keys(
+            root,
+            &[
+                "version",
+                "pdf_sha256",
+                "links",
+                "dest_marks",
+                "custom_previews",
+            ],
+        )?;
     } else {
         check_keys(root, &["version", "links", "dest_marks", "custom_previews"])?;
     }
-    if version == 5 {
+    let pdf_sha256 = if version >= 6 && !legacy {
+        Some(PdfSha256::parse(string(root, "pdf_sha256")?)?)
+    } else {
+        None
+    };
+    if (5..=CURRENT_VERSION).contains(&version) {
         for key in ["links", "dest_marks", "custom_previews"] {
             required(root, key)?;
         }
@@ -108,7 +124,7 @@ pub(super) fn decode(value: &Json, version: u32) -> Parsed<SavedData> {
         }
     }
     data.sync_legacy_lists();
-    Ok(data)
+    Ok((data, pdf_sha256))
 }
 
 fn parse_link(value: &Json) -> Parsed<Link> {

@@ -87,7 +87,7 @@ impl PreparedDocument {
 
         let ref_pages =
             backend_pdfium::pdf_index::page_annotations(&source.bytes).unwrap_or_default();
-        let sidecar = load_notes(path, session.opened());
+        let sidecar = load_notes(path, session.opened(), &source);
         let (base, saved) = match sidecar {
             Ok((base, saved)) => (Ok(base), saved),
             Err(error) => (Err(error), None),
@@ -111,6 +111,17 @@ impl PreparedDocument {
                 && base.as_ref().map(|text| text.as_deref()) != Ok(Some(*data))
             {
                 return Err(CoreError::Io("写入的数据文件无法完整读回".into()));
+            }
+            // 未写 JSON 的路径也可能在暂存期间出现外部存档，不能留下错配的文件对。
+            if !plan.writes_target_data()
+                && (base.is_err()
+                    || saved.as_ref().is_some_and(|notes| {
+                        matches!(plan, SavePlan::InPlace(_)) || notes.pdf_sha256.is_none()
+                    }))
+            {
+                return Err(CoreError::Io(
+                    "目标数据文件与保存后的 PDF 无法核对，请另存到新路径".into(),
+                ));
             }
         }
 
@@ -170,11 +181,12 @@ impl PreparedDocument {
 fn load_notes(
     path: &Path,
     opened: &OpenedDocument,
+    source: &PdfSource,
 ) -> std::result::Result<(Option<String>, Option<persist::Loaded>), String> {
     let text = read_sidecar(&persist::sidecar_path(path))?;
     let saved = text
         .as_deref()
-        .map(|data| parse_sidecar(data, opened))
+        .map(|data| parse_sidecar(data, opened, source))
         .transpose()?;
     Ok((text, saved))
 }

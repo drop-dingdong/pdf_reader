@@ -27,7 +27,7 @@ impl PdfReaderApp {
             return;
         };
         let sidecar = persist::sidecar_path(&path);
-        let Changes { pdf, data } = self.changes();
+        let Changes { pdf, data } = self.in_place_writes();
         if !pdf && !data {
             self.save_flow.pending_in_place = false;
             self.message = "无改动".to_string();
@@ -54,7 +54,14 @@ impl PdfReaderApp {
                 }
             }
             if data {
-                ui.label(format!("将自定义数据写入：{}", sidecar.display()));
+                if self.changes().data {
+                    ui.label(format!("将自定义数据写入：{}", sidecar.display()));
+                } else {
+                    ui.label(format!(
+                        "同步更新数据文件中的 PDF 指纹：{}",
+                        sidecar.display()
+                    ));
+                }
             }
             if conflict {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
@@ -122,6 +129,8 @@ impl PdfReaderApp {
             }
             if data {
                 ui.label("自定义数据（preview / 引用点）：有未保存改动");
+            } else if self.in_place_writes().data {
+                ui.label("保存注释时将同步更新数据文件中的 PDF 指纹。");
             }
             if conflict {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
@@ -414,6 +423,8 @@ impl PdfReaderApp {
                         "将保存自定义数据到 {}",
                         persist::sidecar_path(&target_preview).display()
                     ));
+                } else if self.in_place_writes().data {
+                    ui.label("保存注释时将同步更新数据文件中的 PDF 指纹。");
                 }
             } else {
                 self.draw_copy_options(ui, &target_preview);
