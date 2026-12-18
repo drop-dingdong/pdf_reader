@@ -131,32 +131,17 @@ impl PdfReaderApp {
         }
     }
 
-    /// 原 PDF 是否已被其他程序改过（决定提示里是否禁用原地保存）。
+    /// 界面先看文件属性，属性变化时才复查内容。写入时另做完整比较。
     pub(super) fn pdf_conflict(&self) -> bool {
-        let Some(path) = self.document_path.as_ref() else {
-            return false;
-        };
-        match self.pdf_file_stamp {
-            Some(opened) => pdf_file_stamp(path)
-                .map(|now| now != opened)
-                .unwrap_or(true),
-            None => false,
-        }
+        self.document_path
+            .as_deref()
+            .zip(self.pdf_source.as_ref())
+            .is_some_and(|(path, source)| source.conflict_hint(path))
     }
 
-    /// 快捷键、文件菜单和关闭提示共用此入口。覆盖外部修改需经同路径另存为确认。
     pub(super) fn save_in_place_now(&mut self) -> std::result::Result<(), String> {
-        let Some(pdf) = self.document_path.clone() else {
-            return Err("没有打开的文档".to_string());
-        };
-        let changes = self.changes();
-        self.write_document(
-            pdf,
-            SavePlan::InPlace {
-                changes,
-                allow_conflict: false,
-            },
-        )
+        let pdf = self.document_path.clone().ok_or("没有打开的文档")?;
+        self.write_document(pdf, SavePlan::InPlace(self.changes()))
     }
 
     /// 副本可能只写了 PDF。笔记仍在内存时，必须保留关闭或切换请求，等待用户决定。
@@ -268,21 +253,15 @@ impl PdfReaderApp {
         }
         self.save_flow.save_as_error = None;
         self.save_flow.copy_options = CopyOptions {
-            write_original: self.sidecar_base.as_ref().is_ok_and(|base| {
-                read_sidecar(&persist::sidecar_path(pdf)).is_ok_and(|text| text == *base)
-            }),
+            write_original: self
+                .pdf_source
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.verify(pdf).is_ok())
+                && self.sidecar_base.as_ref().is_ok_and(|base| {
+                    read_sidecar(&persist::sidecar_path(pdf)).is_ok_and(|text| text == *base)
+                }),
             ..Default::default()
         };
-    }
-
-    /// 用指定目标打开「另存为」（覆盖保存时预填原路径，并默认勾选覆盖）。
-    pub(super) fn open_save_as_dialog_at(&mut self, target: PathBuf) {
-        self.save_flow.copy_options = CopyOptions {
-            overwrite: target.exists(),
-            ..Default::default()
-        };
-        self.save_flow.save_as = Some(target.to_string_lossy().to_string());
-        self.save_flow.save_as_error = None;
     }
 
     pub(super) fn save_as_to(
@@ -309,7 +288,7 @@ impl PdfReaderApp {
         if let Some(message) = self.draft_save_blocker() {
             return Err(message.into());
         }
-        let in_place = matches!(plan, SavePlan::InPlace { .. });
+        let in_place = matches!(plan, SavePlan::InPlace(_));
         if !plan.writes_pdf() && !plan.writes_source_data() {
             self.message = "无改动：没有需要写入的内容".to_string();
             return Ok(());
@@ -335,6 +314,15 @@ impl PdfReaderApp {
             return Err("加密文档暂不支持写入".to_string());
         }
         let write_source = plan.writes_source_data();
+        let snapshot = self
+            .pdf_source
+            .as_ref()
+            .ok_or("缺少打开时的 PDF 快照，已停止保存")?;
+        if in_place || write_source {
+            snapshot.verify(&source)?;
+        }
+        let snapshot = snapshot.clone();
+        let source_guard = (in_place || write_source).then_some((source.as_path(), &snapshot));
         let source_data = persist::sidecar_path(&source);
         let target_data = persist::sidecar_path(&target);
         if !in_place
@@ -373,7 +361,7 @@ impl PdfReaderApp {
             files.push(StagedFile::notes(&target_data, old, &data, false)?);
         }
         if !plan.writes_pdf() {
-            let backups = commit(files, || Ok(()))?;
+            let backups = commit(files, source_guard, || snapshot.verify(&source))?;
             self.sidecar_base = Ok(Some(data));
             self.save_point.data_saved(self.data_fingerprint());
             self.message = format!(
@@ -384,9 +372,6 @@ impl PdfReaderApp {
             return Ok(());
         }
         let mut pdf = StagedFile::pdf(&target, plan.allow_overwrite(), keep_backup)?;
-        if plan.needs_pdf_conflict_check() && self.pdf_conflict() {
-            return Err(PDF_CONFLICT_MESSAGE.to_string());
-        }
         let pages = self.session.as_ref().ok_or("没有打开的文档")?.page_count();
         let (ref_updates, ref_deletes) = self.pdf_ref_changes();
         let (inline_updates, inline_deletes) = self.inline_changes();
@@ -398,24 +383,17 @@ impl PdfReaderApp {
         let new_count = items.len();
         let updated = ref_updates.len() + inline.updates.len();
         let deleted = ref_deletes.len() + inline.deletes.len();
-        if in_place {
-            pdf.use_temporary(crate::export::stage_in_place_with_refs_and_inline(
-                &source,
-                &items,
-                &ref_updates,
-                &ref_deletes,
-                &inline,
-                pages,
-            )?);
-        } else if items.is_empty()
+        // 即使原路径已经被替换，写回子进程和纯复制也只能使用本次打开的字节。
+        pdf.write_pdf(&snapshot.bytes)?;
+        let expected = if !in_place
+            && items.is_empty()
             && ref_updates.is_empty()
             && ref_deletes.is_empty()
             && inline.is_empty()
         {
-            pdf.copy_from(&source)?;
+            snapshot.clone()
         } else {
-            let report = crate::export::export_with_refs_and_inline(
-                &source,
+            let output = crate::export::stage_in_place_with_refs_and_inline(
                 pdf.path(),
                 &items,
                 &ref_updates,
@@ -423,8 +401,9 @@ impl PdfReaderApp {
                 &inline,
                 pages,
             )?;
-            pdf.use_temporary(report.output);
-        }
+            pdf.use_temporary(output);
+            document::PdfSource::read(pdf.path()).map_err(|e| format!("无法读取暂存 PDF：{e}"))?
+        };
         self.check_staged_pdf(
             pdf.path(),
             if in_place {
@@ -433,9 +412,13 @@ impl PdfReaderApp {
                 "另存为"
             },
         )?;
+        pdf.expect_bytes(expected.bytes.clone());
         files.push(pdf);
-        let backups = commit(files, || {
-            self.reopen_after_save(&target, plan, &data)
+        let backups = commit(files, source_guard, || {
+            if !in_place && write_source {
+                snapshot.verify(&source)?;
+            }
+            self.reopen_after_save(&target, plan, &data, expected)
                 .map_err(|e| format!("无法重开 {}：{e}", target.display()))
         })?;
         if in_place {
@@ -460,7 +443,14 @@ impl PdfReaderApp {
 }
 
 fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a == b || matches!((a.canonicalize(),b.canonicalize()),(Ok(x),Ok(y)) if x == y)
+    // 源文件被移走后，仍须识别通过相对路径或目录别名指回原位置的“副本”。
+    fn resolved(path: &std::path::Path) -> Option<PathBuf> {
+        let full = std::path::absolute(path).ok()?;
+        full.canonicalize()
+            .ok()
+            .or_else(|| Some(full.parent()?.canonicalize().ok()?.join(full.file_name()?)))
+    }
+    a == b || matches!((resolved(a),resolved(b)),(Some(x),Some(y)) if x == y)
 }
 
 fn backup_note(paths: &[PathBuf]) -> String {

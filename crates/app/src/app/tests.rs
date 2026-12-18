@@ -917,10 +917,10 @@ mod annotation_body_tests {
                 .unwrap_or(0)
         ));
         std::fs::write(&path, b"pdf").expect("写");
-        let stamp = pdf_file_stamp(&path).expect("stamp");
+        let source = document::PdfSource::read(&path).expect("source");
         let mut app = app();
         app.document_path = Some(path.clone());
-        app.pdf_file_stamp = Some(stamp);
+        app.pdf_source = Some(source);
         assert!(!app.pdf_conflict(), "未改动时不应报冲突");
         std::fs::write(&path, b"pdf changed externally").expect("改");
         assert!(app.pdf_conflict(), "外部修改后提示框应能提前发现冲突");

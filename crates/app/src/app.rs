@@ -115,7 +115,7 @@ pub struct PdfReaderApp {
     /// 当前文档的路径（用于保存/查找同目录的存档文件）。
     document_path: Option<std::path::PathBuf>,
     /// 打开时记录的文件身份；写回前若变化则拒绝覆盖。
-    pdf_file_stamp: Option<PdfFileStamp>,
+    pdf_source: Option<document::PdfSource>,
     /// 新建便签的输入对话框。
     note_dialog: Option<NoteDraft>,
     /// 自定义 preview 的输入对话框。
@@ -380,7 +380,7 @@ impl PdfReaderApp {
             scroll_quiet_until: None,
             highlight_float: None,
             document_path: None,
-            pdf_file_stamp: None,
+            pdf_source: None,
             note_dialog: None,
             custom_dialog: None,
             custom_previews: PreviewList::new(),

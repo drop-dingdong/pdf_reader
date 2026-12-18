@@ -7,9 +7,11 @@ mod annotations;
 mod notes;
 mod prepare;
 mod reading;
+mod source;
 use notes::DocumentNotes;
 use prepare::{LoadRequest, PreparedDocument, Transition};
 pub(super) use reading::ReadingPosition;
+pub(super) use source::{matching_stamp, PdfSource};
 
 impl PdfReaderApp {
     pub(super) fn open(&mut self, path: &Path, password: Option<&str>) {
@@ -52,8 +54,10 @@ impl PdfReaderApp {
         path: &Path,
         plan: SavePlan,
         data: &str,
+        expected: PdfSource,
     ) -> Result<()> {
         let request = LoadRequest::AfterSave {
+            expected,
             plan,
             data,
             annotation_count: self.annotations.len(),
@@ -73,6 +77,7 @@ impl PdfReaderApp {
     fn install_document(&mut self, document: PreparedDocument) {
         let PreparedDocument {
             path,
+            source,
             mut session,
             version,
             readback,
@@ -153,7 +158,7 @@ impl PdfReaderApp {
         }
         self.runtime.reset_for_session(&session);
         self.document_load_token = new_document_load_token();
-        self.pdf_file_stamp = pdf_file_stamp(&path).ok();
+        self.pdf_source = Some(source);
         self.document_path = Some(path);
         self.session = Some(session);
         self.reset_save_point(pending_data);

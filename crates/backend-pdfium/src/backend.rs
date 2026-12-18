@@ -52,9 +52,22 @@ impl PdfBackend for PdfiumBackend {
     fn open(&self, source: Source<'_>, password: Option<&str>) -> Result<OpenedDocument> {
         let pdfium = crate::library::pdfium()?;
         // 打开时一次性备好页几何表与导航索引（D-01 / D-08）
-        let shared = Arc::new(SharedDocument::open(pdfium, source, password)?);
+        Ok(self.assemble(SharedDocument::open(pdfium, source, password)?))
+    }
+}
 
-        Ok(OpenedDocument::new(
+impl PdfiumBackend {
+    /// 与保存流程共享只读 PDF 快照。PDFium 后续的按需读取不会再访问原路径。
+    pub fn open_shared(&self, bytes: Arc<[u8]>, password: Option<&str>) -> Result<OpenedDocument> {
+        let document = crate::library::pdfium()?
+            .load_pdf_from_reader(std::io::Cursor::new(bytes), password)
+            .map_err(crate::to_core_error)?;
+        Ok(self.assemble(SharedDocument::from_document(document)?))
+    }
+
+    fn assemble(&self, document: SharedDocument) -> OpenedDocument {
+        let shared = Arc::new(document);
+        OpenedDocument::new(
             Arc::new(PdfiumDocument(shared.clone())),
             Arc::new(PdfiumRaster {
                 shared: shared.clone(),
@@ -63,6 +76,6 @@ impl PdfBackend for PdfiumBackend {
             // PDFium 总能提供文本层；扫描件只是没有字符，而不是没有文本层
             Some(Arc::new(PdfiumTextLayer(shared))),
             self.capabilities(),
-        ))
+        )
     }
 }

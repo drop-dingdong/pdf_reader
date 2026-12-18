@@ -263,7 +263,7 @@ pub(super) const CLICK_HIGHLIGHT: std::time::Duration = std::time::Duration::fro
 pub(super) const ANNOTATION_FOCUS: std::time::Duration = std::time::Duration::from_millis(1200);
 
 /// 写回前发现 PDF 被外部修改时的统一提示。
-pub(super) const PDF_CONFLICT_MESSAGE: &str = "PDF 已被其他程序修改，已取消写入（原文件未改动）；当前修改仍在编辑器中。请丢弃修改后重新打开，或使用“另存为”保存到新文件。";
+pub(super) const PDF_CONFLICT_MESSAGE: &str = "原 PDF 已被其他程序修改、删除或无法核验。当前修改仍在编辑器中。请选择“另存为”并使用新路径，保持勾选“写入新 PDF 的数据文件”。";
 /// 滚动/缩放之后多久内不显示悬停预览（避免滚动时预览不断闪现）。
 pub(super) const HOVER_SCROLL_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
 /// 大纲每行的固定高度（虚拟化行渲染要求等行高）。
@@ -359,7 +359,7 @@ impl Tool {
     }
 }
 
-/// 打开时记录的 PDF 文件身份（修改时间 + 长度），用于写回前的外部修改检测。
+/// 文件属性用于快速提示变化和暂存事务检查。源文件还需逐字节比对。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PdfFileStamp {
     pub(super) modified: Option<std::time::SystemTime>,
@@ -368,6 +368,12 @@ pub(super) struct PdfFileStamp {
 
 pub(super) fn pdf_file_stamp(path: &std::path::Path) -> std::io::Result<PdfFileStamp> {
     let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "路径不是普通文件",
+        ));
+    }
     Ok(PdfFileStamp {
         modified: metadata.modified().ok(),
         len: metadata.len(),

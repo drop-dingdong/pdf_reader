@@ -136,7 +136,7 @@ fn rollback_restores_existing_and_removes_new_files_if_reopen_fails() {
     fs::write(&old, "before").unwrap();
     let a = StagedFile::notes(&old, Some("before".into()), "after", true).unwrap();
     let b = StagedFile::notes(&new, None, "created", false).unwrap();
-    let result = commit(vec![a, b], || {
+    let result = commit(vec![a, b], None, || {
         assert_eq!(fs::read_to_string(&old).unwrap(), "after");
         assert!(new.exists());
         Err("重开失败".into())
@@ -156,7 +156,7 @@ fn missing_second_stage_never_deletes_target_or_commits_first_file() {
     fs::write(&b, "pdf").unwrap();
     let first = StagedFile::notes(&a, Some("old".into()), "modified", false).unwrap();
     let second = StagedFile::pdf(&b, true, false).unwrap();
-    assert!(commit(vec![first, second], || panic!("不得重开")).is_err());
+    assert!(commit(vec![first, second], None, || panic!("不得重开")).is_err());
     assert_eq!(fs::read_to_string(a).unwrap(), "old");
     assert_eq!(fs::read_to_string(b).unwrap(), "pdf");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
@@ -168,14 +168,28 @@ fn notes_are_rechecked_before_commit_and_backup_keeps_old_contents() {
     let path = dir.0.join("data");
     let staged = StagedFile::notes(&path, None, "local", false).unwrap();
     fs::write(&path, "external").unwrap();
-    assert!(commit(vec![staged], || Ok(())).is_err());
+    assert!(commit(vec![staged], None, || Ok(())).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "external");
     let staged = StagedFile::notes(&path, Some("external".into()), "local", true).unwrap();
-    let backups = commit(vec![staged], || Ok(())).unwrap();
+    let backups = commit(vec![staged], None, || Ok(())).unwrap();
     assert_eq!(fs::read_to_string(&backups[0]).unwrap(), "external");
     assert_eq!(fs::read_to_string(&path).unwrap(), "local");
     fs::remove_file(&path).unwrap();
     assert!(StagedFile::notes(&path, Some("local".into()), "new", false).is_err());
+}
+
+#[test]
+fn source_change_during_staging_does_not_install_notes() {
+    let dir = Scratch::new();
+    let source = dir.0.join("a.pdf");
+    let notes = persist::sidecar_path(&source);
+    fs::write(&source, b"original").unwrap();
+    let snapshot = document::PdfSource::read(&source).unwrap();
+    let staged = StagedFile::notes(&notes, None, "new", false).unwrap();
+    fs::write(&source, b"replaced").unwrap();
+    assert!(commit(vec![staged], Some((&source, &snapshot)), || panic!()).is_err());
+    assert!(!notes.exists());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }
 
 #[test]
@@ -184,12 +198,20 @@ fn rollback_preserves_recovery_copy_if_another_writer_changed_the_target() {
     let target = dir.0.join("notes");
     fs::write(&target, "before").unwrap();
     let staged = StagedFile::notes(&target, Some("before".into()), "saved", false).unwrap();
-    let error = commit(vec![staged], || {
-        fs::write(&target, "external change").unwrap();
+    let error = commit(vec![staged], None, || {
+        let stamp = pdf_file_stamp(&target).unwrap();
+        fs::write(&target, "other").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(stamp.modified.unwrap())
+            .unwrap();
+        assert_eq!(pdf_file_stamp(&target).unwrap(), stamp);
         Err("重开失败".into())
     })
     .unwrap_err();
-    assert_eq!(fs::read_to_string(&target).unwrap(), "external change");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "other");
     let backup = fs::read_dir(&dir.0)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -308,6 +330,10 @@ fn repair_only_change_warns_on_close_and_rejects_external_pdf_conflict() {
     let mut shown = false;
     for _ in 0..3 {
         let output = ctx.run_ui(Default::default(), |_| app.draw_pending_action_dialog(&ctx));
+        assert!(!output.shapes.iter().any(|item| {
+            matches!(&item.shape, egui::Shape::Text(t)
+            if matches!(t.galley.text(), "覆盖保存…" | "保存并继续"))
+        }));
         shown |= output.shapes.iter().any(|item| {
             matches!(&item.shape, egui::Shape::Text(t)
             if t.galley.text().contains("原 PDF 已被其他程序修改"))
@@ -408,7 +434,7 @@ fn save_dialog_offers_copy_choices_only_for_a_different_path() {
     let pdf = dir.0.join("original.pdf");
     app.document_path = Some(pdf.clone());
     add_text_preview(&mut app, "待保存");
-    app.open_save_as_dialog_at(pdf);
+    app.save_flow.save_as = Some(pdf.display().to_string());
     let same_path = labels(&mut app, &ctx);
     assert!(same_path.contains("原地保存"));
     assert!(same_path.contains("original.pdf.json"));
@@ -419,4 +445,158 @@ fn save_dialog_offers_copy_choices_only_for_a_different_path() {
     assert!(copy.contains("写入新 PDF 的数据文件"));
     assert!(copy.contains("copy.pdf.json"));
     assert!(copy.contains("保存副本并切换"));
+}
+
+#[test]
+fn timestamp_change_alone_allows_notes_and_reopen_rejects_another_pdf() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&a, None);
+    let stamp = pdf_file_stamp(&a).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(stamp.modified.unwrap() - std::time::Duration::from_secs(60))
+        .unwrap();
+    assert_ne!(pdf_file_stamp(&a).unwrap(), stamp);
+    assert!(!app.pdf_conflict());
+    add_text_preview(&mut app, "时间戳变化");
+    app.save_in_place_now().unwrap();
+    assert!(!app.is_dirty());
+
+    // 暂存结果合法，但在接管会话之前目标被换成了另一份内容。
+    let target = dir.0.join("replaced.pdf");
+    fs::write(
+        &target,
+        backend_pdfium::fixtures::many_page_pdf(3, 350.0, 460.0),
+    )
+    .unwrap();
+    let plan = SavePlan::Copy(CopyOptions {
+        write_original: false,
+        write_target: false,
+        overwrite: false,
+    });
+    let error = app
+        .reopen_after_save(&target, plan, "", document::PdfSource::read(&a).unwrap())
+        .unwrap_err();
+    assert!(error.to_string().contains("读取期间 PDF 发生变化"));
+    assert_eq!(app.document_path.as_ref(), Some(&a));
+    assert_eq!(app.custom_previews.len(), 1);
+}
+
+#[test]
+fn same_stamp_replacement_blocks_notes_and_same_path_override() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let notes = persist::sidecar_path(&a);
+    let mut app = reader();
+    app.open(&a, None);
+    add_text_preview(&mut app, "已保存");
+    app.save_in_place_now().unwrap();
+    let saved = fs::read(&notes).unwrap();
+    add_text_preview(&mut app, "未保存");
+    let original = fs::read(&a).unwrap();
+    let stamp = pdf_file_stamp(&a).unwrap();
+    let mut other = original.clone();
+    let start = other.windows(6).position(|s| s == b"Page 1").unwrap();
+    other[start + 5] = b'9';
+    fs::write(&a, &other).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(stamp.modified.unwrap())
+        .unwrap();
+    assert_eq!(pdf_file_stamp(&a).unwrap(), stamp);
+    assert!(app.save_in_place_now().is_err());
+    let compact = dir.0.join("compact.pdf");
+    assert!(app
+        .perform_compact(compact.clone())
+        .unwrap_err()
+        .contains("已被其他程序修改"));
+    assert!(!compact.exists());
+    assert!(app
+        .save_as_to(
+            a.clone(),
+            CopyOptions {
+                overwrite: true,
+                ..Default::default()
+            }
+        )
+        .is_err());
+    assert!(app
+        .save_as_to(dir.0.join("unsafe.pdf"), CopyOptions::default())
+        .is_err());
+    assert_eq!(fs::read(&notes).unwrap(), saved);
+    assert_eq!(fs::read(&a).unwrap(), other);
+    assert!(app.is_dirty() && app.history.can_undo());
+    assert!(app
+        .session
+        .as_mut()
+        .unwrap()
+        .page_text(PageIndex::FIRST)
+        .unwrap()
+        .text
+        .contains("Page 1"));
+    app.open_save_as_dialog();
+    assert!(!app.save_flow.copy_options.write_original);
+    let copy = dir.0.join("safe.pdf");
+    app.save_as_to(copy.clone(), app.save_flow.copy_options)
+        .unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), original);
+    assert_eq!(fs::read(&notes).unwrap(), saved);
+    assert!(!app.is_dirty());
+    add_text_preview(&mut app, "副本新增");
+    app.save_in_place_now().unwrap();
+    let mut reopened = reader();
+    reopened.open(&copy, None);
+    assert_eq!(reopened.custom_previews.len(), 3);
+    assert_eq!(reopened.custom_previews[1].text.as_deref(), Some("未保存"));
+}
+
+#[test]
+fn missing_or_replaced_source_can_only_save_the_opened_pdf_to_a_separate_copy() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    for missing in [false, true] {
+        let dir = Scratch::new();
+        let a = Sample::A4.write(&dir.0).unwrap();
+        let original = fs::read(&a).unwrap();
+        let mut app = reader();
+        app.open(&a, None);
+        add_text_preview(&mut app, "原文笔记");
+        fs::rename(&a, dir.0.join("moved.pdf")).unwrap();
+        let other = backend_pdfium::fixtures::many_page_pdf(3, 350.0, 460.0);
+        if !missing {
+            fs::write(&a, &other).unwrap();
+        }
+        let copy = dir.0.join("recovery.pdf");
+        app.save_as_to(
+            copy.clone(),
+            CopyOptions {
+                write_original: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), original);
+        assert_eq!(app.document_path.as_ref(), Some(&copy));
+        assert!(!persist::sidecar_path(&a).exists());
+        assert_eq!(fs::read(&a).ok(), (!missing).then_some(other));
+        assert!(fs::read_to_string(persist::sidecar_path(&copy))
+            .unwrap()
+            .contains("原文笔记"));
+    }
 }

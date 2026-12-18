@@ -1277,6 +1277,8 @@ unsafe extern "C" fn write_block(
 }
 
 pub(crate) struct Ffi {
+    pub(crate) load_mem_document:
+        unsafe extern "C" fn(*const c_void, usize, *const c_char) -> *mut c_void,
     pub(crate) load_document: unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void,
     pub(crate) close_document: unsafe extern "C" fn(*mut c_void),
     pub(crate) page_count: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -1354,6 +1356,10 @@ impl Ffi {
             }};
         }
         let ffi = Self {
+            load_mem_document: sym!(
+                "FPDF_LoadMemDocument64",
+                unsafe extern "C" fn(*const c_void, usize, *const c_char) -> *mut c_void
+            ),
             load_document: sym!(
                 "FPDF_LoadDocument",
                 unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void

@@ -69,10 +69,7 @@ impl Default for CopyOptions {
 /// 同路径覆盖沿用原地保存规则，不能用副本选项跳过待保存的笔记。
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SavePlan {
-    InPlace {
-        changes: Changes,
-        allow_conflict: bool,
-    },
+    InPlace(Changes),
     Copy(CopyOptions),
 }
 
@@ -89,26 +86,19 @@ impl SavePlan {
         if !options.overwrite {
             return Err("目标与原文件相同；确认覆盖后才能写回原文件".into());
         }
-        Ok(Self::InPlace {
-            changes,
-            allow_conflict: true,
-        })
-    }
-
-    pub fn needs_pdf_conflict_check(self) -> bool {
-        matches!(self, Self::InPlace { changes, allow_conflict: false } if changes.pdf)
+        Ok(Self::InPlace(changes))
     }
 
     pub fn writes_pdf(self) -> bool {
         match self {
-            Self::InPlace { changes, .. } => changes.pdf,
+            Self::InPlace(changes) => changes.pdf,
             Self::Copy(_) => true,
         }
     }
 
     pub fn writes_source_data(self) -> bool {
         match self {
-            Self::InPlace { changes, .. } => changes.data,
+            Self::InPlace(changes) => changes.data,
             Self::Copy(options) => options.write_original,
         }
     }
@@ -116,14 +106,14 @@ impl SavePlan {
     /// 保存成功后，当前文档对应的 JSON 是否已写入并需要读回校验。
     pub fn writes_target_data(self) -> bool {
         match self {
-            Self::InPlace { changes, .. } => changes.data,
+            Self::InPlace(changes) => changes.data,
             Self::Copy(options) => options.write_target,
         }
     }
 
     pub fn allow_overwrite(self) -> bool {
         match self {
-            Self::InPlace { .. } => true,
+            Self::InPlace(_) => true,
             Self::Copy(options) => options.overwrite,
         }
     }

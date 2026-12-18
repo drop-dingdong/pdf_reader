@@ -12,6 +12,7 @@ pub(super) enum LoadRequest<'a> {
         password: Option<&'a str>,
     },
     AfterSave {
+        expected: PdfSource,
         plan: SavePlan,
         data: &'a str,
         annotation_count: usize,
@@ -26,6 +27,7 @@ pub(super) enum Transition {
 
 pub(super) struct PreparedDocument {
     pub path: PathBuf,
+    pub source: PdfSource,
     pub session: DocumentSession,
     pub version: Option<PdfVersion>,
     pub readback: Readback,
@@ -44,16 +46,18 @@ impl PreparedDocument {
             LoadRequest::Open { password } => *password,
             LoadRequest::AfterSave { .. } => None,
         };
-        let opened = PdfiumBackend::new().open(Source::Path(path), password)?;
+        let source = match &request {
+            LoadRequest::Open { .. } => PdfSource::read(path)?,
+            LoadRequest::AfterSave { expected, .. } => expected.clone(),
+        };
+        let opened = PdfiumBackend::new().open_shared(source.bytes.clone(), password)?;
         // PDFium 可能“打开成功但页数为 0”（空页树、损坏对象、未启用的过滤器）。
         // 必须在建 DocumentSession / 访问第 1 页之前拒绝，否则会报 page#1/0。
-        let source_bytes = std::fs::read(path).ok();
         if opened.page_count() == 0 {
-            let has_brotli = source_bytes.as_deref().is_some_and(|bytes| {
-                bytes
-                    .windows(b"/BrotliDecode".len())
-                    .any(|window| window == b"/BrotliDecode")
-            });
+            let has_brotli = source
+                .bytes
+                .windows(b"/BrotliDecode".len())
+                .any(|window| window == b"/BrotliDecode");
             let reason = if has_brotli {
                 "PDF 页数为 0（可能使用了当前 PDFium 未启用的 Brotli 压缩）"
             } else {
@@ -62,9 +66,7 @@ impl PreparedDocument {
             return Err(CoreError::CorruptDocument(reason.to_string()));
         }
         // 版本只用于注释能力提示；实际能否写回还看 pdf_index 的对象配对。
-        let version = source_bytes
-            .as_deref()
-            .and_then(backend_pdfium::pdf_index::PdfVersion::document);
+        let version = PdfVersion::document(&source.bytes);
         let origins: Vec<Point> = opened
             .document
             .page_geometries()
@@ -83,10 +85,8 @@ impl PreparedDocument {
             Box::new(RangeSelection::new()),
         )?;
 
-        let ref_pages = source_bytes
-            .as_deref()
-            .and_then(|bytes| backend_pdfium::pdf_index::page_annotations(bytes).ok())
-            .unwrap_or_default();
+        let ref_pages =
+            backend_pdfium::pdf_index::page_annotations(&source.bytes).unwrap_or_default();
         let sidecar = load_notes(path, session.page_count());
         let (base, saved) = match sidecar {
             Ok((base, saved)) => (Ok(base), saved),
@@ -97,6 +97,15 @@ impl PreparedDocument {
                 return Err(CoreError::CorruptDocument(
                     "保存前后的页数不一致，已中止提交".into(),
                 ));
+            }
+            if let Some(old) = previous.as_deref() {
+                if old.opened().document.page_geometries()?
+                    != session.opened().document.page_geometries()?
+                {
+                    return Err(CoreError::CorruptDocument(
+                        "保存前后的页面尺寸、原点或旋转不一致，已中止提交".into(),
+                    ));
+                }
             }
             if plan.writes_target_data()
                 && base.as_ref().map(|text| text.as_deref()) != Ok(Some(*data))
@@ -109,7 +118,7 @@ impl PreparedDocument {
         if let Some(old) = previous {
             old.cancel_and_wait_for_renders();
         }
-        let mut readback = match backend_pdfium::readback::read(path, password) {
+        let mut readback = match backend_pdfium::readback::read_bytes(&source.bytes, password) {
             Ok(readback) => readback,
             Err(error) if matches!(request, LoadRequest::AfterSave { .. }) => {
                 return Err(CoreError::Backend(error))
@@ -141,7 +150,12 @@ impl PreparedDocument {
             }
         };
         PdfReaderApp::normalize_readback_geometry(&mut readback, &origins);
+        // 打开期间发生变化，或替换后目标与暂存结果不同，都不能接管会话。
+        source
+            .verify(path)
+            .map_err(|_| CoreError::Io("读取期间 PDF 发生变化或无法核验，请重试".into()))?;
         Ok(Self {
+            source,
             path: path.to_owned(),
             session,
             version,

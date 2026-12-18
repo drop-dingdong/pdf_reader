@@ -33,7 +33,7 @@ impl PdfReaderApp {
             self.message = "无改动".to_string();
             return;
         }
-        let conflict = pdf && self.pdf_conflict();
+        let conflict = self.pdf_conflict();
         let error = self.save_flow.in_place_error.clone();
         let mut decision: Option<u8> = None;
         egui::Modal::new(Id::unique("in-place-confirm")).show(ctx, |ui| {
@@ -57,10 +57,7 @@ impl PdfReaderApp {
                 ui.label(format!("将自定义数据写入：{}", sidecar.display()));
             }
             if conflict {
-                ui.colored_label(
-                    Color32::from_rgb(200, 60, 60),
-                    "原 PDF 已被其他程序修改：直接保存会丢弃对方的修改。请另存为或取消。",
-                );
+                ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
             }
             if let Some(error) = &error {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), error);
@@ -73,7 +70,7 @@ impl PdfReaderApp {
                 if ui.button("另存为…").clicked() {
                     decision = Some(1);
                 }
-                if ui.button("保存").clicked() {
+                if !conflict && ui.button("保存").clicked() {
                     decision = Some(2);
                 }
             });
@@ -114,7 +111,7 @@ impl PdfReaderApp {
             PendingActionKind::Open(path) => format!("打开 {}", path.display()),
         };
         let Changes { pdf, data } = self.changes();
-        let conflict = pdf && self.pdf_conflict();
+        let conflict = self.pdf_conflict();
         let mut decision: Option<u8> = None;
         egui::Modal::new(Id::unique("pending-action")).show(ctx, |ui| {
             ui.set_width(520.0);
@@ -127,22 +124,15 @@ impl PdfReaderApp {
                 ui.label("自定义数据（preview / 引用点）：有未保存改动");
             }
             if conflict {
-                ui.colored_label(
-                    Color32::from_rgb(200, 60, 60),
-                    "原 PDF 已被其他程序修改：原地保存会丢弃对方的修改。",
-                );
+                ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
             }
             if let Some(error) = &self.save_flow.pending_action_error {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), error);
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if !conflict {
-                    if ui.button("保存并继续").clicked() {
-                        decision = Some(0);
-                    }
-                } else if ui.button("覆盖保存…").clicked() {
-                    decision = Some(1);
+                if !conflict && ui.button("保存并继续").clicked() {
+                    decision = Some(0);
                 }
                 if ui.button("另存为…").clicked() {
                     decision = Some(2);
@@ -160,12 +150,6 @@ impl PdfReaderApp {
                 Ok(()) => self.resume_after_save(ctx),
                 Err(error) => self.save_flow.pending_action_error = Some(error),
             },
-            Some(1) => {
-                // 覆盖保存 = 另存为到原路径；勾选覆盖后走同一条写回。
-                if let Some(path) = self.document_path.clone() {
-                    self.open_save_as_dialog_at(path);
-                }
-            }
             Some(2) => self.open_save_as_dialog(),
             Some(3) => self.continue_pending_action(ctx),
             Some(4) => {
@@ -288,6 +272,10 @@ impl PdfReaderApp {
             return Err("没有打开的文档".to_string());
         };
         crate::compact::validate_target(&source, &target)?;
+        self.pdf_source
+            .as_ref()
+            .ok_or("缺少打开时的 PDF 快照，已停止整理")?
+            .verify(&source)?;
         crate::compact::run_child(&source, &target)
     }
 
@@ -308,9 +296,18 @@ impl PdfReaderApp {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "（原 PDF 数据文件）".to_string());
         ui.add_space(4.0);
-        ui.checkbox(
-            &mut self.save_flow.copy_options.write_original,
-            "写入原 PDF 的数据文件（归档/同步原路径）",
+        let conflict = self.pdf_conflict();
+        if conflict {
+            self.save_flow.copy_options.write_original = false;
+            ui.colored_label(ui.visuals().error_fg_color,
+                "原 PDF 已变化或无法核验。副本使用打开时的 PDF 和当前编辑，原 PDF 及其数据文件保持不变。");
+        }
+        ui.add_enabled(
+            !conflict,
+            egui::Checkbox::new(
+                &mut self.save_flow.copy_options.write_original,
+                "写入原 PDF 的数据文件（归档/同步原路径）",
+            ),
         );
         ui.label(
             RichText::new(source_sidecar)
@@ -391,14 +388,16 @@ impl PdfReaderApp {
             }
             let target_preview = copy_target(&draft);
             let same_path = self.document_path.as_ref() == Some(&target_preview);
-            if same_path {
+            let blocked = same_path && self.pdf_conflict();
+            if blocked {
+                self.save_flow.copy_options.overwrite = false;
+                ui.colored_label(ui.visuals().error_fg_color, PDF_CONFLICT_MESSAGE);
+            } else if same_path {
                 let changes = self.changes();
-                let confirmation = if changes.pdf && self.pdf_conflict() {
-                    "确认覆盖原 PDF 的外部修改"
-                } else {
-                    "确认保存到原路径"
-                };
-                ui.checkbox(&mut self.save_flow.copy_options.overwrite, confirmation);
+                ui.checkbox(
+                    &mut self.save_flow.copy_options.overwrite,
+                    "确认保存到原路径",
+                );
                 if changes.pdf {
                     ui.label(self.annotation_change_summary());
                 }
@@ -419,13 +418,14 @@ impl PdfReaderApp {
                 if ui.button("取消").clicked() {
                     decision = Some(false);
                 }
-                if ui
-                    .button(if same_path {
-                        "原地保存"
-                    } else {
-                        "保存副本并切换"
-                    })
-                    .clicked()
+                if !blocked
+                    && ui
+                        .button(if same_path {
+                            "原地保存"
+                        } else {
+                            "保存副本并切换"
+                        })
+                        .clicked()
                 {
                     decision = Some(true);
                 }

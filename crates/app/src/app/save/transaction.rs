@@ -1,11 +1,15 @@
 //! 同目录暂存。提交前为已有目标准备恢复副本，任何一步失败按反序恢复。
 //! 单个 rename 原子替换；跨文件回滚只覆盖进程仍运行时可报告的错误。
 
-use super::{pdf_file_stamp, read_sidecar, PdfFileStamp};
+use super::{
+    document::{matching_stamp, PdfSource},
+    pdf_file_stamp, read_sidecar, PdfFileStamp,
+};
 use crate::export::{backup_path, staging_path_for};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 enum Original {
     Pdf(Option<PdfFileStamp>),
@@ -20,6 +24,7 @@ pub(super) struct StagedFile {
     backup: Option<PathBuf>,
     keep_backup: bool,
     installed: Option<PdfFileStamp>,
+    expected: Option<Arc<[u8]>>,
 }
 
 fn stamp(path: &Path) -> Result<Option<PdfFileStamp>, String> {
@@ -53,6 +58,7 @@ impl StagedFile {
             .write_all(text.as_bytes())
             .and_then(|_| output.sync_all())
             .map_err(|e| format!("暂存数据文件 {} 失败：{e}", target.display()))?;
+        file.expect_bytes(Arc::from(text.as_bytes()));
         Ok(file)
     }
 
@@ -65,6 +71,7 @@ impl StagedFile {
             backup: None,
             keep_backup,
             installed: None,
+            expected: None,
         }
     }
 
@@ -75,12 +82,16 @@ impl StagedFile {
         Ok(file)
     }
 
-    pub(super) fn copy_from(&mut self, source: &Path) -> Result<(), String> {
-        let mut input = File::open(source).map_err(|e| e.to_string())?;
+    pub(super) fn write_pdf(&mut self, bytes: &[u8]) -> Result<(), String> {
         let mut output = self.create_temporary()?;
-        io::copy(&mut input, &mut output)
+        output
+            .write_all(bytes)
             .and_then(|_| output.sync_all())
-            .map_err(|error| format!("复制 PDF 失败：{error}"))
+            .map_err(|error| format!("暂存 PDF 快照失败：{error}"))
+    }
+
+    pub(super) fn expect_bytes(&mut self, bytes: Arc<[u8]>) {
+        self.expected = Some(bytes);
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -88,6 +99,9 @@ impl StagedFile {
     }
 
     pub(super) fn use_temporary(&mut self, path: PathBuf) {
+        if self.owns_temporary {
+            let _ = fs::remove_file(&self.temporary);
+        }
         self.temporary = path;
         self.owns_temporary = true;
     }
@@ -146,7 +160,12 @@ impl StagedFile {
             .as_deref()
             .map(|p| format!("，原文件保留在 {}", p.display()))
             .unwrap_or_default();
-        if stamp(&self.target).ok().flatten() != Some(installed) {
+        if stamp(&self.target).ok().flatten() != Some(installed)
+            || self
+                .expected
+                .as_ref()
+                .is_some_and(|bytes| matching_stamp(&self.target, bytes).is_none())
+        {
             return Err(format!(
                 "{} 又有变化，未覆盖{recovery}",
                 self.target.display()
@@ -173,14 +192,25 @@ impl Drop for StagedFile {
 
 pub(super) fn commit(
     mut files: Vec<StagedFile>,
+    source: Option<(&Path, &PdfSource)>,
     reopen: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<PathBuf>, String> {
     for file in &mut files {
         file.prepare()?;
     }
+    // 备份和写回可能耗时。替换第一份文件前复查源 PDF，若 PDF 排在 JSON 后面，
+    // 在替换原 PDF 前再检查一次。任何一步不匹配都沿用同一条回滚路径。
     let result = files
         .iter_mut()
-        .try_for_each(StagedFile::install)
+        .enumerate()
+        .try_for_each(|(index, file)| {
+            if let Some((path, snapshot)) = source {
+                if index == 0 || file.target == path {
+                    snapshot.verify(path)?;
+                }
+            }
+            file.install()
+        })
         .and_then(|()| reopen());
     if let Err(mut error) = result {
         for file in files.iter_mut().rev() {

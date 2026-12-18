@@ -114,17 +114,28 @@ fn invalid_pdf_and_failed_verification_leave_the_old_session_editable() {
         overwrite: false,
     });
     assert!(app
-        .reopen_after_save(&b, no_notes, "")
+        .reopen_after_save(&b, no_notes, "", PdfSource::read(&b).unwrap())
         .unwrap_err()
         .to_string()
         .contains("页数"));
+    let resized = dir.0.join("resized.pdf");
+    fs::write(
+        &resized,
+        backend_pdfium::fixtures::many_page_pdf(3, 350.0, 460.0),
+    )
+    .unwrap();
     assert!(app
-        .reopen_after_save(&a, missing_notes, "{}")
+        .reopen_after_save(&resized, no_notes, "", PdfSource::read(&resized).unwrap())
+        .unwrap_err()
+        .to_string()
+        .contains("页面尺寸"));
+    assert!(app
+        .reopen_after_save(&a, missing_notes, "{}", PdfSource::read(&a).unwrap())
         .unwrap_err()
         .to_string()
         .contains("数据文件"));
     assert!(app
-        .reopen_after_save(&a, no_notes, "")
+        .reopen_after_save(&a, no_notes, "", PdfSource::read(&a).unwrap())
         .unwrap_err()
         .to_string()
         .contains("注释数量"));

@@ -1,0 +1,55 @@
+//! 页面、注释和保存都使用同一份字节。文件属性只用于界面提示，写入时比较完整内容。
+use super::*;
+use std::cell::Cell;
+use std::io::{self, Read};
+
+#[derive(Clone)]
+pub(in crate::app) struct PdfSource {
+    pub(in crate::app) bytes: Arc<[u8]>,
+    // 仅记录最近一次通过内容检查的文件属性。失败后保留冲突提示，允许主动重试。
+    verified: Cell<Option<PdfFileStamp>>,
+}
+
+impl PdfSource {
+    pub(in crate::app) fn read(path: &Path) -> io::Result<Self> {
+        let stamp = pdf_file_stamp(path)?;
+        let bytes = std::fs::read(path)?.into();
+        Ok(Self {
+            bytes,
+            verified: Cell::new(Some(stamp)),
+        })
+    }
+
+    pub(in crate::app) fn conflict_hint(&self, path: &Path) -> bool {
+        // 仅时间戳变化时核验一次，避免阻止保存内容未变的文件。
+        self.verified.get().is_none_or(|stamp| {
+            pdf_file_stamp(path).ok() != Some(stamp) && self.verify(path).is_err()
+        })
+    }
+
+    pub(in crate::app) fn verify(&self, path: &Path) -> std::result::Result<(), String> {
+        let current = matching_stamp(path, &self.bytes);
+        self.verified.set(current);
+        current
+            .map(|_| ())
+            .ok_or_else(|| PDF_CONFLICT_MESSAGE.to_owned())
+    }
+}
+
+/// 分块比较，避免再分配一份完整 PDF。缺失、读取失败和比较期间变化均不放行。
+pub(in crate::app) fn matching_stamp(path: &Path, expected: &[u8]) -> Option<PdfFileStamp> {
+    let before = pdf_file_stamp(path).ok()?;
+    if before.len != expected.len() as u64 {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buffer = vec![0; 128 * 1024];
+    for chunk in expected.chunks(buffer.len()) {
+        let read = &mut buffer[..chunk.len()];
+        file.read_exact(read).ok()?;
+        if read != chunk {
+            return None;
+        }
+    }
+    (pdf_file_stamp(path).ok()? == before).then_some(before)
+}

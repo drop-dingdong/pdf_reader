@@ -151,21 +151,27 @@ DocumentSession::request_page/request_tiles/request_region
 - 只有前五类 `affects_pdf`；preview/引用点编辑只影响 `.json` 脏位。
 - 样式/几何编辑写回时需要重建对象：`pdf_ref = None`；旧对象由 `deletes` 清理。
 
-### 4.5 保存 / 另存为 / 覆盖保存
+### 4.5 保存与另存为
 
 [`save_plan.rs`](../crates/app/src/app/save_plan.rs) 不依赖 egui、PDFium 或文件系统。
 `SavePoint` 记录已保存的 PDF 修订号、已保存的数据指纹及当前数据指纹。迁移或切换到未写入笔记的副本时，
 已保存的数据指纹为空，直到笔记成功落盘。PDF 编辑只推进历史修订号，查询保存状态无需遍历笔记。
 
-`SavePlan::InPlace` 按实际改动选择文件。另存到同路径须确认覆盖，仍按原地保存处理。
+`SavePlan::InPlace` 按实际改动选择文件。另存到同路径须确认，仍按原地保存处理。
 `SavePlan::Copy` 写新 PDF，原路径和新路径的 JSON 分别按勾选处理。
 [`save_snapshot.rs`](../crates/app/src/app/save_snapshot.rs) 提供注释差异、数据快照和指纹。
 `write_document(target, plan)` 负责检查并执行计划。
 
+[`PdfSource`](../crates/app/src/app/document/source.rs) 保存打开时的不可变字节，供页面渲染、文本提取、
+注释索引与读回共享。写回子进程读取由这份快照生成的临时 PDF。复制无需重读源路径。
+文件长度和修改时间用于界面预警。写原 PDF 或原 JSON 时，在暂存前、提交前及替换原 PDF 前分块核对完整内容。
+仅写原 JSON 或另存时同步原 JSON，还会在替换后复查源 PDF。若内容冲突，只能另存到不同路径且不写原 JSON。
+回滚时核对已安装文件的属性和内容，若已有第三方改动就保留恢复副本并报告路径。
+
 ```text
 取快照（新注释/正文更新/删除/内联/数据）
  → 暂存所有待写 JSON 及 PDF → 准备恢复副本 → 各文件复查后逐个替换（PDF 最后）
- → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证页数、注释数量、内部 ID 与新 JSON
+ → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证暂存字节、页数、页面几何、注释数量、内部 ID 与新 JSON
  → 替换或重开失败时逆序恢复，保留旧会话和编辑；回滚失败时报告恢复副本路径
  → 重开：读回注释 + 重新配对对象号；保留历史并 reconcile；恢复预览/视图/脏位
 ```
@@ -238,7 +244,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-17 | `pdf_ref = None` 表示“下次保存重建对象”；样式/几何快照写回重开后都按重建 | `undo_after_writeback_rebuilds_moved_ink` |
 | INV-18 | PDF 待保存条件为修订号偏离保存点或注释需要修复。预览编辑只刷新数据指纹 | `redo_back_to_the_save_point_is_clean`、`preview_edits…` |
 | INV-19 | 设置恢复顺序：`GoToPage` → `SetZoom` → 可选 `SetScroll(anchor)` | `settings` 单测 + 人工验收 |
-| INV-20 | 原地写入前检查 `pdf_file_stamp`；只写 `.json` 不检查 | `external_change_is_detected…` |
+| INV-20 | 写原 PDF 或其 JSON 前逐字节检查源 PDF，同路径确认不能绕过 | `same_stamp_replacement_blocks_notes_and_same_path_override` |
 | INV-21 | 整理副本不覆盖源文件；签名/加密拒绝；不更小不落盘 | `tests/compact.rs` |
 | INV-22 | 外部注释只读几何/颜色；改正文/删除可以写回 | `readback`/UI 人工验收 |
 | INV-23 | Markdown 只影响文字浮窗的显示：不改 `Float.body`、不改源文本/持久化/写回；LaTeX 纹理只是临时缓存；滚轮不穿透浮窗；外部链接不打开浏览器 | `markdown`/`math` 单测 + 浮窗人工验收 |
@@ -262,8 +268,12 @@ app::compact::run_child → app --compact <in> <out>
 | INV-41 | 仅接收与当前任务号及渲染键均匹配的结果。旧任务不能清除同键新任务，单块失败不影响同页其他块 | `session::render_tasks::tests` |
 | INV-42 | 待取回的结果计入重绘判断。对持续需要的同一键至多自动重试一次 | `promotion_preserves_job_id_and_idle_publishes_all_completions`、`persistent_preview_failure_stops_retrying_and_can_recover` |
 | INV-43 | 退出和切换先逐项处理非空或已修改的输入草稿，再检查文档保存点。确认期间不得替换目标。提交失败保留输入，原地保存和另存为都不能跳过草稿 | `app::drafts::tests` |
+| INV-44 | 源 PDF 被替换或移走后，独立副本仍使用打开时的页面和当前编辑，保留原路径及其 JSON 的状态 | `missing_or_replaced_source_can_only_save_the_opened_pdf_to_a_separate_copy` |
 
 ## 9. 架构层面的已知限制
+
+- 会话常驻一份 PDF 字节。写回时需要额外内存和临时磁盘空间，完整核对时间随文件大小增长。
+- 未使用跨进程锁。最终核验与文件替换之间仍可能发生并发改写，进程中断时也无法保证多文件一起恢复。
 
 - 页面纹理的预算基于像素尺寸估算。每帧上传按张数限流，尚未按字节限流。
 - 本地 pdf.js 测试集扫描（不随仓库分发）见 [pdfjs-corpus.md](pdfjs-corpus.md)；

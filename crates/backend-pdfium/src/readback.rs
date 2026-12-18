@@ -54,24 +54,40 @@ pub struct Readback {
 
 /// 打开 `path`，逐页读回四种注释；`password` 用于加密文档。
 pub fn read(path: &Path, password: Option<&str>) -> Result<Readback, String> {
-    // 独立调用（测试/工具）时也要先初始化 PDFium；主程序打开文档时已经初始化过。
+    read_source(pdfcore::prelude::Source::Path(path), password)
+}
+
+/// 从会话快照读回注释，避免路径在解析索引后指向另一份文件。
+pub fn read_bytes(bytes: &[u8], password: Option<&str>) -> Result<Readback, String> {
+    read_source(pdfcore::prelude::Source::Bytes(bytes), password)
+}
+
+fn read_source(
+    source: pdfcore::prelude::Source<'_>,
+    password: Option<&str>,
+) -> Result<Readback, String> {
+    use pdfcore::prelude::Source;
     crate::library::pdfium().map_err(|error| error.to_string())?;
     let ffi = Ffi::load().map_err(|error| error.to_string())?;
-    let c_path =
-        CString::new(path.to_string_lossy().as_ref()).map_err(|_| "路径含 NUL 字节".to_string())?;
     let c_password = match password {
         Some(password) => Some(CString::new(password).map_err(|_| "密码含 NUL 字节".to_string())?),
         None => None,
     };
     unsafe {
-        let document = (ffi.load_document)(
-            c_path.as_ptr(),
-            c_password
-                .as_ref()
-                .map_or(std::ptr::null(), |password| password.as_ptr()),
-        );
+        let password = c_password.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+        let document = match source {
+            Source::Path(path) => {
+                let path = CString::new(path.to_string_lossy().as_ref())
+                    .map_err(|_| "路径含 NUL 字节".to_string())?;
+                (ffi.load_document)(path.as_ptr(), password)
+            }
+            // bytes 的借用覆盖整个同步读回，直到下方 close_document 释放句柄。
+            Source::Bytes(bytes) => {
+                (ffi.load_mem_document)(bytes.as_ptr().cast(), bytes.len(), password)
+            }
+        };
         if document.is_null() {
-            return Err(format!("打不开 {}（密码错误或文件损坏）", path.display()));
+            return Err("打不开 PDF（密码错误或文件损坏）".into());
         }
         let result = read_document(&ffi, document);
         (ffi.close_document)(document);

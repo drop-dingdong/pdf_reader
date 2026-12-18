@@ -45,6 +45,10 @@ impl SharedDocument {
         }
         .map_err(to_core_error)?;
 
+        Self::from_document(document)
+    }
+
+    pub(crate) fn from_document(document: PdfDocument<'static>) -> Result<Self> {
         let page_count = document.pages().len() as u32;
         let geometries = collect_geometries(&document, page_count)?;
         let info = collect_info(&document, page_count);
