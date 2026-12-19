@@ -17,6 +17,7 @@ impl PdfReaderApp {
             || self.note_dialog.is_some()
             || self.custom_dialog.is_some()
             || self.password_for.is_some()
+            || self.sidecar_prompt.is_some()
             || self.pending_external_link.is_some()
             || self.save_flow.pending_action.is_some()
             || self.save_flow.pending_edit_action.is_some()
@@ -291,6 +292,9 @@ impl PdfReaderApp {
             egui::Theme::Light
         });
         self.apply_pending_window_size(&ctx);
+        if self.draw_sidecar_prompt(&ctx) {
+            return;
+        }
         if ctx.input(|input| input.viewport().close_requested()) {
             if !self.save_flow.closing_after_decision
                 && self.defer_document_action(PendingActionKind::Quit)
@@ -316,6 +320,9 @@ impl PdfReaderApp {
         if let Some(path) = self.pending_open.take() {
             self.open(&path, None);
             ctx.request_repaint();
+        }
+        if self.draw_sidecar_prompt(&ctx) {
+            return;
         }
         self.ensure_image_loaders(&ctx);
         self.apply_pending_view_restore(&ctx);

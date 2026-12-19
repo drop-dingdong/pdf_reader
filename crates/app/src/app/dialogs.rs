@@ -17,6 +17,12 @@ fn copy_target(draft: &str) -> PathBuf {
 }
 
 impl PdfReaderApp {
+    fn show_relink_notice(&self, ui: &mut egui::Ui) {
+        if self.sidecar_base.relinking() {
+            ui.label("首次更新原数据文件时，会自动保留旧 JSON 备份并关联当前 PDF。");
+        }
+    }
+
     /// 原地写入的确认框（S5c）。确认后覆盖原文件；取消则什么都不做。
     pub(super) fn draw_in_place_dialog(&mut self, ctx: &egui::Context) {
         if !self.save_flow.pending_in_place {
@@ -50,7 +56,7 @@ impl PdfReaderApp {
                 if self.backup_before_inplace {
                     ui.label("写入前会在同目录保留一份 .bak 备份。");
                 } else {
-                    ui.label("不会额外保留备份（可在「文件」菜单开启）。");
+                    ui.label("不会额外备份 PDF（可在「文件」菜单开启）。");
                 }
             }
             if data {
@@ -63,6 +69,7 @@ impl PdfReaderApp {
                     ));
                 }
             }
+            self.show_relink_notice(ui);
             if conflict {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
             }
@@ -132,6 +139,7 @@ impl PdfReaderApp {
             } else if self.in_place_writes().data {
                 ui.label("保存注释时将同步更新数据文件中的 PDF 指纹。");
             }
+            self.show_relink_notice(ui);
             if conflict {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
             }
@@ -306,21 +314,21 @@ impl PdfReaderApp {
             .unwrap_or_else(|| "（原 PDF 数据文件）".to_string());
         ui.add_space(4.0);
         let conflict = self.pdf_conflict();
-        if conflict || self.sidecar_base.is_err() {
+        if conflict || self.sidecar_base.baseline().is_err() {
             self.save_flow.copy_options.write_original = false;
         }
         if conflict {
             ui.colored_label(ui.visuals().error_fg_color,
                 "原 PDF 已变化或无法核验。副本使用打开时的 PDF 和当前编辑，原 PDF 及其数据文件保持不变。");
         }
-        if let Err(reason) = &self.sidecar_base {
+        if let Err(reason) = self.sidecar_base.baseline() {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 format!("已保护原数据文件。{reason}。新数据文件只包含当前会话中的数据。"),
             );
         }
         ui.add_enabled(
-            !conflict && self.sidecar_base.is_ok(),
+            !conflict && self.sidecar_base.baseline().is_ok(),
             egui::Checkbox::new(
                 &mut self.save_flow.copy_options.write_original,
                 "写入原 PDF 的数据文件（归档/同步原路径）",
@@ -428,6 +436,9 @@ impl PdfReaderApp {
                 }
             } else {
                 self.draw_copy_options(ui, &target_preview);
+            }
+            if same_path || self.save_flow.copy_options.write_original {
+                self.show_relink_notice(ui);
             }
             if let Some(error) = &self.save_flow.save_as_error {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), error);
@@ -806,6 +817,7 @@ impl PdfReaderApp {
                 if ui.button("打开").clicked() || submitted {
                     let password = self.password_input.clone();
                     self.open(&path, Some(&password));
+                    ctx.request_repaint();
                 }
                 if ui.button("取消").clicked() {
                     self.password_for = None;

@@ -62,8 +62,9 @@ pub struct PdfReaderApp {
     session: Option<DocumentSession>,
     navigation: Option<Arc<NavigationIndex>>,
     render: textures::PageRenderState,
-    /// 打开或保存时的 JSON 原文。不存在、可读、禁止覆盖三种状态必须分开。
-    sidecar_base: std::result::Result<Option<String>, String>,
+    /// 当前文档的存档基线与写入权限。待决定的候选文档独立持有自己的基线。
+    sidecar_base: document::SidecarState,
+    sidecar_prompt: Option<document::SidecarPrompt>,
     /// 每帧临时持有的命令与事件缓冲（避免反复分配）。
     commands: Vec<ViewerCommand>,
     events: Vec<SessionEvent>,
@@ -348,7 +349,8 @@ impl PdfReaderApp {
             session: None,
             navigation: None,
             render: textures::PageRenderState::new(texture_budget_bytes()),
-            sidecar_base: Ok(None),
+            sidecar_base: document::SidecarState::Missing,
+            sidecar_prompt: None,
             commands: Vec::new(),
             events: Vec::new(),
             interaction: InteractionState::default(),

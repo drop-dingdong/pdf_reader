@@ -7,6 +7,8 @@ mod annotations;
 mod notes;
 mod prepare;
 mod reading;
+mod relink;
+pub(super) use relink::{SidecarPrompt, SidecarState};
 mod source;
 pub(super) use notes::parse_sidecar;
 use notes::DocumentNotes;
@@ -16,12 +18,21 @@ pub(super) use source::{matching_stamp, PdfSource};
 
 impl PdfReaderApp {
     pub(super) fn open(&mut self, path: &Path, password: Option<&str>) {
+        if self.sidecar_prompt.is_some() {
+            return;
+        }
         // 延迟打开和密码重试时，输入可能已在排队后发生变化。
         if self.draft_save_blocker().is_some() {
             self.request_open(path.to_owned());
             return;
         }
         match PreparedDocument::read(path, self.session.as_mut(), LoadRequest::Open { password }) {
+            Ok(document) if document.base.relinking() => {
+                self.password_for = None;
+                self.password_input.clear();
+                self.error = None;
+                self.sidecar_prompt = Some(SidecarPrompt::open(document));
+            }
             Ok(document) => self.install_document(document),
             // 加密文档：不是故障，弹密码框后重试
             Err(CoreError::PasswordRequired) => {
@@ -88,7 +99,8 @@ impl PdfReaderApp {
         } = document;
         let reopening = matches!(transition, Transition::AfterSave(_));
         let pending_data = match transition {
-            Transition::Open(notes) => {
+            Transition::Open(saved) => {
+                let notes = DocumentNotes::restore(&session, saved.map(|notes| *notes));
                 self.remember_document_view();
                 self.restore_reading_position(&path, session.page_count());
                 self.sidecar_base = base;
@@ -108,7 +120,7 @@ impl PdfReaderApp {
                 self.collapsed_annotation_pages.clear();
                 self.interaction = InteractionState::default();
                 self.zoom_mode = ZoomMode::Custom;
-                notes.migrated
+                notes.migrated || self.sidecar_base.relinking()
             }
             Transition::AfterSave(plan) => {
                 // 页数和注释身份已经核验。保留内存中的预览、引用点、链接和 ID，
@@ -125,8 +137,8 @@ impl PdfReaderApp {
                     self.sidecar_base = base;
                 } else if matches!(plan, SavePlan::Copy(_)) {
                     self.sidecar_base = match base {
-                        Ok(None) => Ok(None),
-                        _ => Err("目标已有未合并的数据文件，不能覆盖".into()),
+                        SidecarState::Missing => SidecarState::Missing,
+                        _ => SidecarState::Protected("目标已有未合并的数据文件，不能覆盖".into()),
                     };
                 }
                 // 只写原 PDF 时保留旧 JSON 基线，不能接受外部修改为已合并版本。
@@ -203,7 +215,11 @@ impl PdfReaderApp {
     }
 
     fn describe_open(&mut self, title: &str, restored: usize, sidecar_migrated: bool) {
-        if let Err(error) = &self.sidecar_base {
+        if self.sidecar_base.relinking() {
+            self.message = format!("已打开：{title}（已加载旧笔记，请核对位置和截图。保存时将备份原数据文件并重新关联）");
+        } else if self.sidecar_base.skipped() {
+            self.message = format!("已打开：{title}（PDF 指纹不符，已跳过旧笔记。请另存为或在「文件」菜单重新建立数据文件）");
+        } else if let Err(error) = self.sidecar_base.baseline() {
             self.message = format!("已打开：{title}（{error}，已保护原数据文件，请另存为）");
         } else if sidecar_migrated {
             // 旧版本存档被升级过：置脏，让"保存自定义数据"写回当前版本

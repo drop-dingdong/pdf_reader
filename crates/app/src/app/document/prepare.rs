@@ -21,7 +21,7 @@ pub(super) enum LoadRequest<'a> {
 }
 
 pub(super) enum Transition {
-    Open(DocumentNotes),
+    Open(Option<Box<persist::Loaded>>),
     AfterSave(SavePlan),
 }
 
@@ -32,7 +32,7 @@ pub(super) struct PreparedDocument {
     pub version: Option<PdfVersion>,
     pub readback: Readback,
     pub ref_pages: Vec<Vec<PageAnnot>>,
-    pub base: std::result::Result<Option<String>, String>,
+    pub base: SidecarState,
     pub transition: Transition,
 }
 
@@ -87,10 +87,10 @@ impl PreparedDocument {
 
         let ref_pages =
             backend_pdfium::pdf_index::page_annotations(&source.bytes).unwrap_or_default();
-        let sidecar = load_notes(path, session.opened(), &source);
+        let sidecar = load_notes(path, session.opened(), &source, &request);
         let (base, saved) = match sidecar {
-            Ok((base, saved)) => (Ok(base), saved),
-            Err(error) => (Err(error), None),
+            Ok(notes) => notes,
+            Err(error) => (SidecarState::Protected(error), None),
         };
         if let LoadRequest::AfterSave { plan, data, .. } = &request {
             if previous.as_deref().map(DocumentSession::page_count) != Some(session.page_count()) {
@@ -107,14 +107,12 @@ impl PreparedDocument {
                     ));
                 }
             }
-            if plan.writes_target_data()
-                && base.as_ref().map(|text| text.as_deref()) != Ok(Some(*data))
-            {
+            if plan.writes_target_data() && base.baseline() != Ok(Some(*data)) {
                 return Err(CoreError::Io("写入的数据文件无法完整读回".into()));
             }
             // 未写 JSON 的路径也可能在暂存期间出现外部存档，不能留下错配的文件对。
             if !plan.writes_target_data()
-                && (base.is_err()
+                && (base.baseline().is_err()
                     || saved.as_ref().is_some_and(|notes| {
                         matches!(plan, SavePlan::InPlace(_)) || notes.pdf_sha256.is_none()
                     }))
@@ -140,7 +138,7 @@ impl PreparedDocument {
             }
         };
         let transition = match request {
-            LoadRequest::Open { .. } => Transition::Open(DocumentNotes::restore(&session, saved)),
+            LoadRequest::Open { .. } => Transition::Open(saved.map(Box::new)),
             LoadRequest::AfterSave {
                 plan,
                 annotation_count,
@@ -182,11 +180,20 @@ fn load_notes(
     path: &Path,
     opened: &OpenedDocument,
     source: &PdfSource,
-) -> std::result::Result<(Option<String>, Option<persist::Loaded>), String> {
-    let text = read_sidecar(&persist::sidecar_path(path))?;
-    let saved = text
-        .as_deref()
-        .map(|data| parse_sidecar(data, opened, source))
-        .transpose()?;
-    Ok((text, saved))
+    request: &LoadRequest<'_>,
+) -> std::result::Result<(SidecarState, Option<persist::Loaded>), String> {
+    let Some(text) = read_sidecar(&persist::sidecar_path(path))? else {
+        return Ok((SidecarState::Missing, None));
+    };
+    let saved = match request {
+        LoadRequest::AfterSave { .. } => parse_sidecar(&text, opened, source)?,
+        LoadRequest::Open { .. } => {
+            let saved = notes::validated_sidecar(&text, opened)?;
+            if notes::mismatched(&saved, source) {
+                return Ok((SidecarState::Relinking(text), Some(saved)));
+            }
+            saved
+        }
+    };
+    Ok((SidecarState::Loaded(text), Some(saved)))
 }

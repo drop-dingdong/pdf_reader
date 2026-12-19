@@ -8,17 +8,26 @@ pub(in crate::app) fn parse_sidecar(
     opened: &OpenedDocument,
     source: &PdfSource,
 ) -> std::result::Result<persist::Loaded, String> {
-    let loaded = persist::load(text).map_err(|e| format!("数据文件无法加载：{e}"))?;
-    if loaded
+    let loaded = validated_sidecar(text, opened)?;
+    if mismatched(&loaded, source) {
+        return Err("数据文件中的 PDF 指纹与当前文件不匹配，请核对 PDF 和数据文件是否配套".into());
+    }
+    Ok(loaded)
+}
+
+pub(super) fn mismatched(loaded: &persist::Loaded, source: &PdfSource) -> bool {
+    loaded
         .pdf_sha256
         .as_ref()
         .is_some_and(|expected| expected != source.fingerprint())
-    {
-        return Err(
-            "数据文件中的 PDF 指纹与当前文件不匹配，未导入旧笔记。请核对 PDF 和数据文件是否配套"
-                .into(),
-        );
-    }
+}
+
+/// 人工关联也必须完整验证格式、页面和引用点。
+pub(super) fn validated_sidecar(
+    text: &str,
+    opened: &OpenedDocument,
+) -> std::result::Result<persist::Loaded, String> {
+    let loaded = persist::load(text).map_err(|e| format!("数据文件无法加载：{e}"))?;
     let data = &loaded.data;
     let pages = opened.page_count() as usize;
     for (index, preview) in data.custom_previews.iter().enumerate() {

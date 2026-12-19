@@ -101,7 +101,7 @@ fn save_as_failure_keeps_session_and_retry_writes_a_reopenable_copy() {
     for bad in ["{bad", r#"{"version":99}"#] {
         fs::write(&notes, bad).unwrap();
         app.open(&pdf, None);
-        assert!(app.sidecar_base.is_err());
+        assert!(app.sidecar_base.baseline().is_err());
         add_text_preview(&mut app, "不能覆盖损坏存档");
         assert!(app
             .save_as_to(
@@ -622,7 +622,7 @@ fn strict_sidecar_protects_unknown_data_on_open_and_copy() {
         .replace("\"title\":", "\"future_body\": 42, \"title\":");
     fs::write(&notes, &bad).unwrap();
     app.open(&source, None);
-    assert!(app.message.contains("future_body") && app.sidecar_base.is_err());
+    assert!(app.message.contains("future_body") && app.sidecar_base.baseline().is_err());
     assert!(app.custom_previews.is_empty() && !app.is_dirty());
     add_text_preview(&mut app, "新笔记");
     assert!(app.save_in_place_now().is_err());
@@ -743,11 +743,13 @@ fn bound_sidecar_follows_renames_but_rejects_same_shape_replacement() {
     other[index + 5] = b'9';
     fs::write(&renamed, &other).unwrap();
     app.open(&renamed, None);
+    assert!(app.sidecar_prompt.is_some());
+    app.skip_sidecar();
     assert!(
         app.custom_previews.is_empty(),
         "不能把同页数同尺寸的另一份 PDF 当作原文"
     );
-    assert!(app.message.contains("指纹") && app.sidecar_base.is_err());
+    assert!(app.message.contains("指纹") && app.sidecar_base.baseline().is_err());
     assert!(!app.is_dirty());
     add_text_preview(&mut app, "新文笔记");
     assert!(app.save_in_place_now().is_err());

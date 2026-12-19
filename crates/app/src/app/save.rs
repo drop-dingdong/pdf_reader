@@ -3,6 +3,7 @@
 use super::*;
 
 use crate::persist;
+use document::SidecarState;
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -26,7 +27,7 @@ impl PdfReaderApp {
     pub(super) fn has_custom_data(&self) -> bool {
         self.changes().data
             || !self.custom_previews.is_empty()
-            || matches!(self.sidecar_base, Ok(Some(_)))
+            || matches!(self.sidecar_base.baseline(), Ok(Some(_)))
     }
 
     pub(super) fn reset_save_point(&mut self, pending_data: bool) {
@@ -124,7 +125,7 @@ impl PdfReaderApp {
 
     /// 请求打开另一个文件：脏就先弹提示，干净就直接延后打开。
     pub(super) fn request_open(&mut self, path: PathBuf) {
-        if self.document_path.as_ref() == Some(&path) {
+        if self.sidecar_prompt.is_some() || self.document_path.as_ref() == Some(&path) {
             return;
         }
         if !self.defer_document_action(PendingActionKind::Open(path.clone())) {
@@ -145,13 +146,19 @@ impl PdfReaderApp {
         let changes = self.changes();
         Changes {
             pdf: changes.pdf,
-            data: changes.data || (changes.pdf && matches!(self.sidecar_base, Ok(Some(_)))),
+            data: changes.data
+                || (changes.pdf && matches!(self.sidecar_base.baseline(), Ok(Some(_)))),
         }
     }
 
     pub(super) fn save_in_place_now(&mut self) -> std::result::Result<(), String> {
         let pdf = self.document_path.clone().ok_or("没有打开的文档")?;
         self.write_document(pdf, SavePlan::InPlace(self.in_place_writes()))
+    }
+
+    pub(super) fn rebuild_sidecar(&mut self) -> std::result::Result<(), String> {
+        let pdf = self.document_path.clone().ok_or("没有打开的文档")?;
+        self.write_document(pdf, SavePlan::Rebuild)
     }
 
     /// 副本可能只写了 PDF。笔记仍在内存时，必须保留关闭或切换请求，等待用户决定。
@@ -263,12 +270,14 @@ impl PdfReaderApp {
         }
         self.save_flow.save_as_error = None;
         self.save_flow.copy_options = CopyOptions {
-            write_original: self
-                .pdf_source
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.verify(pdf).is_ok())
-                && self.sidecar_base.as_ref().is_ok_and(|base| {
-                    read_sidecar(&persist::sidecar_path(pdf)).is_ok_and(|text| text == *base)
+            write_original: !self.sidecar_base.relinking()
+                && self
+                    .pdf_source
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.verify(pdf).is_ok())
+                && self.sidecar_base.baseline().is_ok_and(|base| {
+                    read_sidecar(&persist::sidecar_path(pdf))
+                        .is_ok_and(|text| text.as_deref() == base)
                 }),
             ..Default::default()
         };
@@ -296,7 +305,10 @@ impl PdfReaderApp {
         if let Some(message) = self.draft_save_blocker() {
             return Err(message.into());
         }
-        let in_place = matches!(plan, SavePlan::InPlace(_));
+        if self.sidecar_prompt.is_some() {
+            return Err("请先完成数据文件的选择".into());
+        }
+        let in_place = !matches!(plan, SavePlan::Copy(_));
         if !plan.writes_pdf() && !plan.writes_source_data() {
             self.message = "无改动：没有需要写入的内容".to_string();
             return Ok(());
@@ -338,11 +350,21 @@ impl PdfReaderApp {
             return Err("另存为路径与原 PDF 或数据文件重叠，请换一个路径".into());
         }
         let keep_backup = in_place && self.backup_before_inplace;
+        let rebuild = matches!(plan, SavePlan::Rebuild);
+        let backup_original_notes = keep_backup || rebuild || self.sidecar_base.relinking();
         let mut files = Vec::new();
-        let mut source_base = if write_source {
-            self.sidecar_base.clone().map_err(|error| {
-                format!("{error}。已保护原数据文件，请另存为新路径并只写新数据文件。")
-            })?
+        let mut source_base = if rebuild {
+            let SidecarState::Skipped(original) = &self.sidecar_base else {
+                return Err("只能重新建立已明确跳过的数据文件".into());
+            };
+            Some(original.clone())
+        } else if write_source {
+            self.sidecar_base
+                .baseline()
+                .map(|text| text.map(str::to_owned))
+                .map_err(|error| {
+                    format!("{error}。已保护原数据文件，请另存为新路径并只写新数据文件。")
+                })?
         } else {
             None
         };
@@ -354,14 +376,19 @@ impl PdfReaderApp {
                 &source_data,
                 source_base.take(),
                 &data,
-                keep_backup,
+                backup_original_notes,
             )?);
             if !plan.writes_pdf() {
                 let backups = commit(files, source_guard, || snapshot.verify(&source))?;
-                self.sidecar_base = Ok(Some(data));
+                self.sidecar_base = SidecarState::Loaded(data);
                 self.save_point.data_saved(self.data_fingerprint());
+                let action = if rebuild {
+                    "已重新建立数据文件"
+                } else {
+                    "已保存自定义数据"
+                };
                 self.message = format!(
-                    "已保存自定义数据：{}{}",
+                    "{action}：{}{}",
                     source_data.display(),
                     backup_note(&backups)
                 );
@@ -372,7 +399,7 @@ impl PdfReaderApp {
         // 已绑定的原存档必须同步刷新，不能让外部新建或受保护的 JSON 留给修改后的 PDF。
         if in_place
             && !write_source
-            && (self.sidecar_base.is_err() || read_sidecar(&source_data)?.is_some())
+            && (self.sidecar_base.baseline().is_err() || read_sidecar(&source_data)?.is_some())
         {
             return Err(
                 "原数据文件受保护或已被外部新建，不能单独替换 PDF。请另存到新路径。".into(),
@@ -422,7 +449,7 @@ impl PdfReaderApp {
                 &target_data,
                 target_base,
                 &text,
-                keep_backup,
+                in_place && backup_original_notes,
             )?);
             text
         } else {
@@ -471,7 +498,11 @@ impl PdfReaderApp {
                 );
             }
         } else {
-            self.message = format!("已另存为并切换到：{}（原 PDF 未改动）", target.display());
+            self.message = format!(
+                "已另存为并切换到：{}（原 PDF 未改动）{}",
+                target.display(),
+                backup_note(&backups)
+            );
         }
         Ok(())
     }

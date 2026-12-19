@@ -241,7 +241,7 @@ fn preview_outside_the_document_protects_the_whole_sidecar() {
     fs::write(&sidecar, &invalid).unwrap();
     let mut app = reader();
     app.open(&path, None);
-    assert!(app.session.is_some() && app.sidecar_base.is_err());
+    assert!(app.session.is_some() && app.sidecar_base.baseline().is_err());
     assert!(app.custom_previews.is_empty() && !app.is_dirty());
     add_text_preview(&mut app, "另存");
     assert!(app.save_in_place_now().is_err());
@@ -394,7 +394,7 @@ fn strict_sidecar_validates_links_and_mark_pairing_before_restore() {
     ] {
         fs::write(&notes, &invalid).unwrap();
         app.open(&pdf, None);
-        assert!(app.sidecar_base.is_err(), "{invalid}");
+        assert!(app.sidecar_base.baseline().is_err(), "{invalid}");
         assert!(!app.is_dirty());
         assert!(app
             .dest_marks

@@ -53,7 +53,7 @@ impl PdfReaderApp {
 
     /// 顶栏的三行内容（正常模式与全屏悬浮共用）。
     pub(super) fn toolbar_rows(&mut self, ui: &mut egui::Ui, session: &DocumentSession) {
-        self.toolbar_row_file(ui);
+        self.toolbar_row_file(ui, session);
         self.toolbar_row_view(ui);
         self.toolbar_row_nav(ui, session);
     }
@@ -94,7 +94,7 @@ impl PdfReaderApp {
 }
 
 impl PdfReaderApp {
-    pub(super) fn toolbar_row_file(&mut self, ui: &mut egui::Ui) {
+    fn toolbar_row_file(&mut self, ui: &mut egui::Ui, session: &DocumentSession) {
         // ---- 第 0 行：文件（路径 + 保存自定义数据）----
         ui.horizontal(|ui| {
             let path_text = self
@@ -138,6 +138,17 @@ impl PdfReaderApp {
                         self.open_save_as_dialog();
                         ui.close();
                     }
+                    if self.sidecar_base.skipped()
+                        && ui
+                            .add_enabled(
+                                can_save_as && !session.opened().document.info().encrypted,
+                                egui::Button::new("重新建立数据文件…"),
+                            )
+                            .clicked()
+                    {
+                        self.request_rebuild();
+                        ui.close();
+                    }
                     let can_summary = !self.annotations.is_empty();
                     let summary = ui.add_enabled(can_summary, egui::Button::new("导出注释摘要…"));
                     let summary = if can_summary {
@@ -165,7 +176,7 @@ impl PdfReaderApp {
                     }
                     ui.separator();
                     ui.checkbox(&mut self.backup_before_inplace, "原地保存时保留 .bak 备份")
-                        .on_hover_text("保留此次替换的 PDF 和数据文件的旧副本，默认关闭");
+                        .on_hover_text("默认关闭。重新关联或重建数据文件时始终备份旧 JSON。");
                     ui.separator();
                     ui.menu_button("最近打开", |ui| {
                         let documents = self.settings.documents.clone();

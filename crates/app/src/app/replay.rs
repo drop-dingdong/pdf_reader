@@ -1060,6 +1060,7 @@ pub fn run(
 
     // 打开文档：直接走 app 自己的入口（与命令行/拖放同一条路径）
     app.open(&script.pdf, None);
+    app.skip_sidecar();
     let mut report = Report {
         script: script.name.clone(),
         actions: Vec::new(),

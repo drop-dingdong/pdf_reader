@@ -168,7 +168,10 @@ DocumentSession::request_page/request_tiles/request_region
 存档从 v6 开始要求 `pdf_sha256`。快照按需计算一次 SHA-256，克隆快照共享结果。
 [`save/sidecar.rs`](../crates/app/src/app/save/sidecar.rs) 用目标原有的 PDF 核验待覆盖存档。
 同步原路径时取原快照的指纹，写入新 PDF 或原地替换时取暂存结果的指纹，再按原事务顺序提交。
-打开和保存后重开都在导入笔记前核对，失败时不接受错配的 JSON 为新基线。
+[`document/relink.rs`](../crates/app/src/app/document/relink.rs) 在普通打开时暂存只有指纹不符的候选文档，确认前复核两份文件。
+`SidecarState` 区分缺失、可写、受保护、待重新关联和已跳过。待重新关联的原文用于比较冲突，数据保存点仍为空。
+已跳过的原文只有 `SavePlan::Rebuild` 能替换。重建仅写 JSON，复用普通保存的校验、独立备份、替换与回滚。
+目标覆盖、暂存文件校验和保存后重开都严格核对指纹，不能接受人工豁免。
 
 文件长度和修改时间用于界面预警。写原 PDF 或原 JSON 时，在暂存前、提交前及替换原 PDF 前分块核对完整内容。
 仅写原 JSON 或另存时同步原 JSON，还会在替换后复查源 PDF。若内容冲突，只能另存到不同路径且不写原 JSON。
@@ -277,8 +280,9 @@ app::compact::run_child → app --compact <in> <out>
 | INV-44 | 源 PDF 被替换或移走后，独立副本仍使用打开时的页面和当前编辑，保留原路径及其 JSON 的状态 | `missing_or_replaced_source_can_only_save_the_opened_pdf_to_a_separate_copy` |
 | INV-45 | 存档存在未知字段、错误类型、重复 ID 或无效的文档关联时，原文受保护，禁止部分导入。覆盖已有目标时按目标 PDF 校验 | `strict_sidecar_protects_unknown_data_on_open_and_copy`、`strict_sidecar_validates_links_and_mark_pairing_before_restore`、`strict_sidecar_checks_existing_copy_against_its_own_page_count` |
 | INV-46 | 写自定义数据 JSON 前先验证生成的文本可以载入。校验失败不替换文件，不更新保存点 | `strict_sidecar_blocks_unreadable_output_before_json_only_save` |
-| INV-47 | v6 存档必须匹配打开的 PDF 全文字节。路径和修改时间不参与指纹，旧存档迁移在保存时绑定 | `bound_sidecar_follows_renames_but_rejects_same_shape_replacement`、`bound_sidecar_migrates_v5_only_when_saved_and_preserves_record_ids` |
+| INV-47 | 自动导入 v6 存档必须匹配打开的 PDF 全文字节。路径和修改时间不参与指纹，旧存档迁移在保存时绑定 | `bound_sidecar_follows_renames_but_rejects_same_shape_replacement`、`bound_sidecar_migrates_v5_only_when_saved_and_preserves_record_ids` |
 | INV-48 | PDF 注释写回同步更新已有存档的指纹。保存副本不能覆盖错配存档或遗留与新 PDF 不匹配的旧笔记 | `annotation_only_save_rebinds_existing_notes_to_the_new_pdf`、`bound_sidecar_prevents_overwriting_a_mismatched_target`、`bound_sidecar_does_not_leave_notes_with_a_different_pdf_when_target_write_is_off` |
+| INV-49 | 仅普通打开且只有指纹不符时允许手动加载。确认前复核两份文件，取消保留原会话。加载本身不落盘，首次改写原 JSON 或确认重建均强制备份 | `relink_cancel_and_stale_choices_preserve_previous_session`、`relink_backs_up_once_only_after_explicit_save`、`relink_default_skip_requires_separate_rebuild_and_preserves_pdf_edits`、`relink_never_bypasses_page_validation` |
 
 ## 9. 架构层面的已知限制
 
@@ -295,5 +299,5 @@ app::compact::run_child → app --compact <in> <out>
   测试已拆到 `view/tests.rs`；生产模块拆分评估见
   [view-split-evaluation.md](view-split-evaluation.md)。
 - 无头回放只覆盖主视图渲染主线；UI 对话框、浮窗、便签、保存提示依赖人工验收。
-- v1–v5 无指纹，无法识别所有历史错配。v6 指纹只验证内容配对，外部程序改写 PDF 后需找回原版本才能再次匹配。
+- v1–v5 无指纹，无法识别所有历史错配。v6 指纹只验证内容配对，外部程序改写 PDF 后，手动关联需要用户核对页面内容。预览坐标和历史截图不会自动校正。
 - 性能基线只能在同类机器上比较，未接 CI。

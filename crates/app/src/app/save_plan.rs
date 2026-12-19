@@ -70,6 +70,8 @@ impl Default for CopyOptions {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SavePlan {
     InPlace(Changes),
+    /// 仅在跳过旧笔记并二次确认后，备份并重建原 JSON。
+    Rebuild,
     Copy(CopyOptions),
 }
 
@@ -92,6 +94,7 @@ impl SavePlan {
     pub fn writes_pdf(self) -> bool {
         match self {
             Self::InPlace(changes) => changes.pdf,
+            Self::Rebuild => false,
             Self::Copy(_) => true,
         }
     }
@@ -99,6 +102,7 @@ impl SavePlan {
     pub fn writes_source_data(self) -> bool {
         match self {
             Self::InPlace(changes) => changes.data,
+            Self::Rebuild => true,
             Self::Copy(options) => options.write_original,
         }
     }
@@ -107,13 +111,14 @@ impl SavePlan {
     pub fn writes_target_data(self) -> bool {
         match self {
             Self::InPlace(changes) => changes.data,
+            Self::Rebuild => true,
             Self::Copy(options) => options.write_target,
         }
     }
 
     pub fn allow_overwrite(self) -> bool {
         match self {
-            Self::InPlace(_) => true,
+            Self::InPlace(_) | Self::Rebuild => true,
             Self::Copy(options) => options.overwrite,
         }
     }
