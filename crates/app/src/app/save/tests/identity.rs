@@ -28,6 +28,8 @@ fn inline_body_survives_new_ink_save_undo_and_redo() {
         let beta = id_for(app, "beta");
         let access = app.annotation_access(app.annotations.get(beta).unwrap());
         assert!(access.inline && !access.readonly && !access.restyle);
+        app.open_annotation_note(beta, egui::pos2(360.0, 180.0));
+        let window = app.floats[0].id;
         assert!(app.commit_body_edit(FloatOwner::Annotation(beta), "新正文"));
         app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
         app.save_in_place_now().unwrap();
@@ -41,7 +43,10 @@ fn inline_body_survives_new_ink_save_undo_and_redo() {
         app.redo_edit();
         assert_eq!(id_for(app, "新正文"), beta);
         app.save_in_place_now().unwrap();
+        assert_eq!(app.floats[0].id, window);
+        assert_eq!(app.floats[0].owner, FloatOwner::Annotation(beta));
         app.open(pdf, None);
+        assert!(app.floats.is_empty());
         assert_eq!(app.annotations.len(), 4);
         assert!(app
             .annotation_pdf
@@ -248,6 +253,8 @@ fn missing_owned_body_update_rolls_back_both_files_and_can_retry() {
         let notes = persist::sidecar_path(pdf);
         let before = (fs::read(pdf).unwrap(), fs::read(&notes).unwrap());
         let id = id_for(app, "old");
+        app.open_annotation_note(id, egui::pos2(300.0, 180.0));
+        let window = app.floats[0].id;
         let reference = app.annotations.get(id).unwrap().pdf_ref.unwrap();
         assert!(app.commit_body_edit(FloatOwner::Annotation(id), "new"));
         // 模拟正文差分遗漏，条数与 ID 仍全部一致。
@@ -260,11 +267,86 @@ fn missing_owned_body_update_rolls_back_both_files_and_can_retry() {
         assert_eq!((fs::read(pdf).unwrap(), fs::read(&notes).unwrap()), before);
         assert!(app.is_dirty());
         assert_eq!(id_for(app, "new"), id);
+        assert_eq!(app.floats[0].id, window);
         app.annotation_pdf
             .opened_pdf_bodies
             .insert(reference, Some("old".into()));
         app.save_in_place_now().unwrap();
         assert!(!app.is_dirty());
         assert_eq!(id_for(app, "new"), id);
+        assert_eq!(app.floats[0].id, window);
+    });
+}
+
+#[test]
+fn ctrl_s_reloads_pdf_without_losing_float_layout_or_owners() {
+    use crate::app::test_support::frame;
+    with_annotations(|app, pdf| {
+        let ctx = egui::Context::default();
+        let before = fs::read(pdf).unwrap();
+        let beta = id_for(app, "beta");
+        let owner = FloatOwner::Annotation(beta);
+        app.markdown_floats = true;
+        app.open_annotation_note(beta, egui::pos2(350.0, 250.0));
+        let id = app.floats[0].id;
+        add_text_preview(app, "preview");
+        app.activate_custom_preview(app.custom_previews[0].key(), None);
+        app.add_test_float();
+        let image = ctx.load_texture(
+            "snapshot",
+            egui::ColorImage::filled([2, 2], egui::Color32::RED),
+            Default::default(),
+        );
+        app.floats[2].content = FloatContent::Image(image.clone());
+        assert!(app.commit_body_edit(owner, "changed"));
+        for _ in 0..2 {
+            frame(app, &ctx, Default::default());
+        }
+        let layout = |app: &PdfReaderApp| {
+            app.floats
+                .iter()
+                .map(|w| (w.id, w.owner, w.origin, w.rect, w.body))
+                .collect::<Vec<_>>()
+        };
+        let original = layout(app);
+        let next = app.next_float_id;
+        assert_eq!(original.len(), 3);
+        assert!(app.markdown.viewports.contains_key(&id));
+        frame(
+            app,
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::S,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+                ..Default::default()
+            },
+        );
+        assert!(!app.is_dirty(), "{} {:?}", app.message, app.error);
+        assert_ne!(fs::read(pdf).unwrap(), before);
+        assert!(app.markdown.viewports.contains_key(&id));
+        frame(app, &ctx, Default::default());
+        assert_eq!(layout(app), original);
+        assert_eq!(app.next_float_id, next);
+        assert!(matches!(&app.floats[2].content, FloatContent::Image(t) if t.id()==image.id()));
+        app.open_annotation_note(beta, egui::Pos2::ZERO);
+        assert_eq!(app.floats.len(), 3);
+        assert_eq!(app.floats[2].id, id);
+        assert!(app.commit_body_edit(owner, "updated"));
+        app.save_in_place_now().unwrap();
+        frame(app, &ctx, Default::default());
+        assert!(matches!(&app.floats[2].content, FloatContent::Text(t) if t=="updated"));
+        assert!(app.delete_annotation(beta));
+        app.save_in_place_now().unwrap();
+        assert_eq!(app.floats.len(), 2);
+        assert!(!app.floats.iter().any(|w| w.owner == owner));
+        app.save_as_to(pdf.with_file_name("copy.pdf"), CopyOptions::default())
+            .unwrap();
+        assert!(app.floats.is_empty() && app.markdown.viewports.is_empty());
+        assert_eq!(app.next_float_id, 1);
     });
 }

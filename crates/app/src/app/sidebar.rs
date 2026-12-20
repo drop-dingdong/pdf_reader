@@ -171,25 +171,26 @@ impl PdfReaderApp {
             });
     }
 
-    // 菜单与排序共用一行，搜索单独一行。窄侧栏也必须能打开筛选。
+    // 搜索框占用剩余宽度。最窄侧栏把排序选项放进筛选菜单，保留输入空间。
     fn annotation_list_controls(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("annotation-list-view")
-                .selected_text(self.annotation_view.label())
-                .width(88.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.annotation_view,
-                        AnnotationListView::ByPage,
-                        "按页",
-                    );
-                    ui.selectable_value(
-                        &mut self.annotation_view,
-                        AnnotationListView::Recent,
-                        "最近修改",
-                    );
-                });
+        ui.horizontal(|ui| {
+            let compact = ui.available_width() < 210.0;
+            let order = |ui: &mut egui::Ui, view: &mut AnnotationListView| {
+                for option in [AnnotationListView::ByPage, AnnotationListView::Recent] {
+                    ui.selectable_value(view, option, option.label());
+                }
+            };
+            if !compact {
+                egui::ComboBox::from_id_salt("annotation-list-view")
+                    .selected_text(self.annotation_view.label())
+                    .width(88.0)
+                    .show_ui(ui, |ui| order(ui, &mut self.annotation_view));
+            }
             ui.menu_button("筛选", |ui| {
+                if compact {
+                    order(ui, &mut self.annotation_view);
+                    ui.separator();
+                }
                 ui.checkbox(&mut self.annotation_show_highlight, "高亮");
                 ui.checkbox(&mut self.annotation_show_underline, "下划线");
                 ui.checkbox(&mut self.annotation_show_strike, "删除线");
@@ -199,21 +200,22 @@ impl PdfReaderApp {
                 ui.checkbox(&mut self.annotation_only_external, "仅外部");
                 ui.checkbox(&mut self.annotation_only_readonly, "仅只读");
             });
-        });
-        ui.horizontal(|ui| {
-            let reserve = if self.annotation_search.is_empty() {
-                0.0
-            } else {
-                30.0
-            };
-            ui.add(
+            // 输入首字符时，下一帧再为清空按钮分配空间并显示它。
+            let show_clear = !self.annotation_search.is_empty();
+            let reserve = if show_clear { 30.0 } else { 0.0 };
+            let width = (ui.available_width() - reserve).max(40.0);
+            ui.add_sized(
+                [width, ui.spacing().interact_size.y],
                 egui::TextEdit::singleline(&mut self.annotation_search)
-                    .hint_text("搜索正文/作者")
-                    .desired_width((ui.available_width() - reserve).max(40.0)),
-            );
-            if !self.annotation_search.is_empty()
-                && ui.small_button("×").on_hover_text("清空搜索").clicked()
-            {
+                    .id(egui::Id::unique("annotation-search"))
+                    .hint_text(if width < 100.0 {
+                        "搜索"
+                    } else {
+                        "搜索正文/作者"
+                    }),
+            )
+            .on_hover_text("搜索正文/作者");
+            if show_clear && ui.small_button("×").on_hover_text("清空搜索").clicked() {
                 self.annotation_search.clear();
             }
         });
@@ -653,4 +655,50 @@ fn narrow_sidebar_keeps_readonly_filter_clickable() {
     click(&mut app, &ctx, "筛选");
     click(&mut app, &ctx, "仅只读");
     assert!(app.annotation_only_readonly);
+    click(&mut app, &ctx, "筛选");
+    click(&mut app, &ctx, "最近修改");
+    assert_eq!(app.annotation_view, AnnotationListView::Recent);
+}
+
+#[test]
+fn annotation_search_and_filter_share_one_row() {
+    let mut app = crate::app::test_support::reader();
+    app.annotation_view = AnnotationListView::Recent;
+    let ctx = egui::Context::default();
+    for width in [140.0, 210.0, 244.0, 500.0] {
+        for query in ["", "a long annotation search query"] {
+            app.annotation_search = query.into();
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.set_width(width);
+                app.annotation_list_controls(ui);
+            };
+            // read_response 读取上一帧的控件矩形。
+            ctx.run_ui(Default::default(), &mut draw)
+                .drop_without_applying_deltas();
+            let output = ctx.run_ui(Default::default(), draw);
+            let search = ctx
+                .read_response(egui::Id::unique("annotation-search"))
+                .unwrap()
+                .rect;
+            let position = |label: &str| {
+                output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+            };
+            let filter = position("筛选").unwrap();
+            assert!(filter.x < search.left() && search.y_range().contains(filter.y));
+            assert!(search.right() <= width + 1.0, "{width} {search:?}");
+            if !query.is_empty() {
+                let clear = position("×").unwrap();
+                assert!(
+                    search.y_range().contains(clear.y) && clear.x <= width,
+                    "{width} {clear:?}"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
 }

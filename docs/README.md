@@ -10,6 +10,7 @@
 | 项目现在能做什么、门禁状态、最近完成的东西 | [status.md](status.md) |
 | 下一步准备做什么、哪些是暂缓项、哪些是明确不做的 | [roadmap.md](roadmap.md) |
 | 分层、线程模型、坐标系、**不变量清单**、写回/整理/设置的架构约束 | [architecture.md](architecture.md) |
+| 整体架构复查、复现样本与修复顺序 | [architecture-review.md](architecture-review.md) |
 | 渲染与分块：比例/波段、网格、渲染键、缓存、画法决策 | [rendering.md](rendering.md) |
 | UI：面板、每帧顺序、交互状态机、浮窗/侧栏/便签/拖拽、保存提示 | [app-ui.md](app-ui.md) |
 | 浮窗链接语法/身份规则/外部注释策略/失败语义 | [float-links.md](float-links.md) |

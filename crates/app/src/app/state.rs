@@ -206,9 +206,12 @@ impl MarkdownState {
         self.prepared.remove(&id);
     }
 
-    pub(super) fn reset_for_session(&mut self) {
+    pub(super) fn reset_hover(&mut self) {
         self.hover_cache = Default::default();
         self.hover_key = None;
+    }
+
+    pub(super) fn clear_float_caches(&mut self) {
         self.caches.clear();
         self.viewports.clear();
         self.prepared.clear();

@@ -298,8 +298,11 @@ app::compact::run_child → app --compact <in> <out>
 | INV-55 | 顶层正文和修改时间字段按 PDF 名称解码后替换。重开时自有注释逐条核对 ID、页码及正文，漏写时回滚并保留编辑 | `escaped_contents_clear_and_update_in_inline_and_indirect_annotations`、`missing_owned_body_update_rolls_back_both_files_and_can_retry` |
 | INV-56 | 所有待写文件在首个替换前核对完整内容，各自替换前再查。同步原 JSON 也要核对，Unix 拒绝被换成链接或不同文件的暂存 | `changed_staged_notes_abort_entire_save_as_before_install`、`changed_pdf_stage_is_rejected_even_without_reopen`、`staging_rejects_replaced_files_and_links_with_identical_contents` |
 | INV-57 | Unix 下暂存目录与新文件限制为本人访问。覆盖及独立备份保留对应目标的普通权限位 | `permissions_preserved_on_pdf_notes_backups_and_new_copy`、`failed_commit_restores_original_access_mode`、`private_stages_and_exclusive_creation_protect_existing_files` |
+| INV-58 | 原地写回 PDF 通过核验后，正式浮窗保留 ID、来源、层次、位置、尺寸和窗口缓存。重新打开或切换副本时清空。失败保留旧会话 | `ctrl_s_reloads_pdf_without_losing_float_layout_or_owners`、`inline_body_survives_new_ink_save_undo_and_redo`、`missing_owned_body_update_rolls_back_both_files_and_can_retry` |
 
 ## 9. 架构层面的已知限制
+
+复现样本、风险与处理顺序见[整体架构复查](architecture-review.md)。
 
 - 会话常驻一份 PDF 字节。写回时需要额外内存和临时磁盘空间，完整核对时间随文件大小增长。
 - 保存锁只协调使用相同用户目录、临时目录和路径标识的本程序实例。外部应用仍可能在最终核验与文件替换之间改写文件，进程中断时也无法保证多文件一起恢复。

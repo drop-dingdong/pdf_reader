@@ -104,6 +104,9 @@ impl PdfReaderApp {
             transition,
         } = document;
         let reopening = matches!(transition, Transition::AfterSave(_));
+        // 原地写回通过身份、页码和正文核验后仍是同一份文档。替换渲染会话
+        // 不影响浮窗所持有的注释 ID、预览键、引用点和独立截图纹理。
+        let keep_floats = matches!(transition, Transition::AfterSave(SavePlan::InPlace(_)));
         let pending_data = match transition {
             Transition::Open(saved) => {
                 let notes = DocumentNotes::restore(&session, saved.map(|notes| *notes));
@@ -152,6 +155,11 @@ impl PdfReaderApp {
             }
         };
         self.clear_session_interactions();
+        if !keep_floats {
+            self.floats.clear();
+            self.next_float_id = 1;
+            self.markdown.clear_float_caches();
+        }
         self.pending_layout = None;
         if self.horizontal_layout {
             session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
@@ -177,7 +185,7 @@ impl PdfReaderApp {
         self.reset_save_point(pending_data);
     }
 
-    /// 命令、手势与缓存都绑定旧 session 的页号或对象 ID，即使原路径重开也失效。
+    /// 清除绑定旧渲染会话的命令、手势和临时提示。正式浮窗由文档切换策略处理。
     fn clear_session_interactions(&mut self) {
         self.commands.clear();
         self.events.clear();
@@ -196,11 +204,9 @@ impl PdfReaderApp {
         self.highlight_float = None;
         self.hover_tip = None;
         self.scroll_quiet_until = None;
-        self.floats.clear();
-        self.next_float_id = 1;
         self.editing_title = None;
         self.editing_body = None;
-        self.markdown.reset_for_session();
+        self.markdown.reset_hover();
         self.password_for = None;
         self.password_input.clear();
         self.open_path_input.clear();
