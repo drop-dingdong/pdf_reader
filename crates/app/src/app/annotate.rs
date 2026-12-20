@@ -232,16 +232,16 @@ impl PdfReaderApp {
         Some(id)
     }
 
-    /// 该页的旧注释索引是否完整；没有记录（新建文档/测试）按可用处理。
+    /// 已打开的文档必须有明确的逐页核验结果。无文档的内存模型没有 PDF 索引。
     pub(super) fn annotation_page_writable(&self, page: PageIndex) -> bool {
         !self.annotation_pdf.annotations_disabled
-            && !self.annotation_pdf.index_unavailable
+            && self.annotation_pdf.index_error.is_none()
             && self
                 .annotation_pdf
                 .page_index
                 .get(&page.get())
                 .copied()
-                .unwrap_or(true)
+                .unwrap_or(self.pdf_source.is_none())
     }
 
     pub(super) fn add_annotation_with_style(

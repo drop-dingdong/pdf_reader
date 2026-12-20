@@ -27,6 +27,8 @@ pub enum Sample {
     Strip,
     /// 两个内联便签与一条多笔墨迹。
     Annotations,
+    /// 两页分别为读取不完整与确认没有注释。
+    AnnotationIndex,
 }
 
 impl Sample {
@@ -40,6 +42,7 @@ impl Sample {
             Self::Preview => "preview",
             Self::Strip => "strip",
             Self::Annotations => "annotations",
+            Self::AnnotationIndex => "annotation-index",
         }
     }
 
@@ -53,6 +56,7 @@ impl Sample {
             "preview" => Some(Self::Preview),
             "strip" | "tall" => Some(Self::Strip),
             "annotations" => Some(Self::Annotations),
+            "annotation-index" => Some(Self::AnnotationIndex),
             _ => None,
         }
     }
@@ -67,11 +71,12 @@ impl Sample {
             Self::Preview => "preview.pdf",
             Self::Strip => "strip_tall.pdf",
             Self::Annotations => "annotations.pdf",
+            Self::AnnotationIndex => "annotation-index.pdf",
         }
     }
 
     /// 全部样本（脚本自检用）。
-    pub fn all() -> [Self; 7] {
+    pub fn all() -> [Self; 8] {
         [
             Self::A4,
             Self::Rotated,
@@ -80,6 +85,7 @@ impl Sample {
             Self::Preview,
             Self::Strip,
             Self::Annotations,
+            Self::AnnotationIndex,
         ]
     }
 
@@ -88,6 +94,7 @@ impl Sample {
         match self {
             Self::A4 | Self::Preview => backend_pdfium::fixtures::many_page_pdf(3, 595.28, 841.89),
             Self::Annotations => backend_pdfium::fixtures::annotation_identity_pdf(),
+            Self::AnnotationIndex => backend_pdfium::fixtures::annotation_index_pdf(),
             Self::Rotated => backend_pdfium::fixtures::two_page_pdf(),
             // A0：2384×3370 pt，100% 时 2384×3370 px ≈ 8MP > 4MP，必然分块
             Self::Large => backend_pdfium::fixtures::many_page_pdf(1, 2383.94, 3370.39),

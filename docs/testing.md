@@ -264,6 +264,21 @@ cargo build -p app
 PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test -p app --lib save::tests::
 ```
 
+## 9. 注释索引与空页保护
+
+两项独立测试。用当前代码在新目录生成样本。
+
+```bash
+d=$(mktemp -d)
+cargo run -p app -- --sample annotations "$d/escaped.pdf"
+cargo run -p app -- --sample annotation-index "$d/pages.pdf"
+```
+
+1. 打开 `escaped.pdf`，侧栏应有 alpha、beta 和 two strokes。修改 beta 正文并提交，删除 alpha，Ctrl+S，再 Ctrl+Z 撤销删除，再次保存并重新打开。应有三条，alpha 恢复，beta 保持修改，两笔墨迹完整。
+2. 打开 `pages.pdf`，两页看起来都是白纸。第一页有一条尺寸无效的便签，第二页完全没有注释。打开时应提示有一页只读。选择便签，点第一页应提示只读且不打开输入框，继续点第二页应弹出输入框。输入文字并提交，Ctrl+S 后重开。第二页便签存在，第一页仍受保护。
+
+自动验证覆盖整份读取失败、页数错误、原始下标或类型不一致、重开丢失索引、重复引用和来自多种阅读器的样本。无需手动损坏文件。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

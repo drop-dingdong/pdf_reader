@@ -2,7 +2,7 @@
 use super::*;
 use backend_pdfium::{
     pdf_index::PageAnnot,
-    readback::{ReadAnnotation, Readback},
+    readback::{CheckedIndex, ReadAnnotation, Readback},
 };
 use pdfcore::annotation::{Annotation, AnnotationId};
 use std::collections::BTreeMap;
@@ -18,13 +18,8 @@ fn by_page(readback: &Readback) -> BTreeMap<u32, Vec<&ReadAnnotation>> {
     pages
 }
 
-fn visible_entries(pages: &[Vec<PageAnnot>], page: u32) -> Vec<&PageAnnot> {
-    pages
-        .get(page as usize)
-        .into_iter()
-        .flatten()
-        .filter(|a| a.visible_supported())
-        .collect()
+fn checked_page(index: &CheckedIndex, page: u32) -> Option<&[PageAnnot]> {
+    index.as_ref().ok()?.get(page as usize)?.as_deref().ok()
 }
 
 fn restore_properties(annotation: &mut Annotation, item: &ReadAnnotation) {
@@ -83,6 +78,15 @@ impl PdfReaderApp {
         document: &PreparedDocument,
     ) -> Result<Vec<AnnotationId>> {
         let state = &self.annotation_pdf;
+        // 空页也必须检查。写回不能让原本可靠的页面悄悄退化为只读。
+        for (&page, &complete) in &state.page_index {
+            if complete && checked_page(&document.ref_pages, page).is_none() {
+                return Err(CoreError::CorruptDocument(format!(
+                    "保存后第 {} 页注释索引无法核对，已中止提交",
+                    page + 1
+                )));
+            }
+        }
         let current: std::collections::HashMap<_, _> =
             self.annotations.iter().map(|a| (a.id, a)).collect();
         let mut expected: Vec<_> = state
@@ -103,12 +107,8 @@ impl PdfReaderApp {
             CoreError::CorruptDocument("外部注释位置、对象、几何或正文不一致，已中止提交".into())
         };
         for (page, items) in by_page(&document.readback) {
-            let refs = visible_entries(&document.ref_pages, page);
-            let indexed = self.annotation_page_writable(PageIndex::new(page));
-            if indexed && refs.len() != items.len() {
-                return Err(mismatch());
-            }
-            for (position, item) in items.into_iter().enumerate() {
+            let refs = checked_page(&document.ref_pages, page);
+            for item in items {
                 if item.id.is_some() {
                     continue;
                 }
@@ -121,8 +121,11 @@ impl PdfReaderApp {
                 {
                     return Err(mismatch());
                 }
-                if indexed {
-                    let reference = refs[position].reference;
+                if self.annotation_page_writable(item.page) {
+                    let reference = refs
+                        .and_then(|r| r.get(item.array_index))
+                        .ok_or_else(mismatch)?
+                        .reference;
                     let original = state
                         .removed
                         .get(&old.id)
@@ -146,7 +149,7 @@ impl PdfReaderApp {
     pub(in crate::app) fn merge_readback(
         &mut self,
         readback: &Readback,
-        ref_pages: &[Vec<PageAnnot>],
+        ref_pages: &CheckedIndex,
         external_ids: Vec<AnnotationId>,
     ) -> usize {
         let mut external_ids = external_ids.into_iter();
@@ -157,29 +160,33 @@ impl PdfReaderApp {
         self.annotation_pdf.opened_id_by_ref.clear();
         self.annotation_pdf.inline_refs.clear();
         self.annotation_pdf.opened_inline_bodies.clear();
-        self.annotation_pdf.index_unavailable = false;
+        self.annotation_pdf.index_error = ref_pages.as_ref().err().cloned();
         self.annotation_pdf.page_index.clear();
-        // 先默认每页索引可用；下面发现 readback/ref 数不匹配时再降级。
-        for page in 0..ref_pages.len() {
-            self.annotation_pdf.page_index.insert(page as u32, true);
+        if let Ok(pages) = ref_pages {
+            for (p, entries) in pages.iter().enumerate() {
+                self.annotation_pdf
+                    .page_index
+                    .insert(p as u32, entries.is_ok());
+                if let Err(error) = entries {
+                    eprintln!("[注释] 第 {} 页只读：{error}", p + 1);
+                }
+            }
         }
         // 先把读回结果和对象号配对；**先导入带标记的注释，再给外部注释分配 id**，
         // 否则外部 id 可能先占用了后面 pd-fr 标记要用的 id，把注释覆盖掉。
         let mut entries: Vec<ReadAnnotationEntry<'_>> = Vec::new();
         for (page, items) in by_page(readback) {
-            let page_entries = visible_entries(ref_pages, page);
-            let refs_ok = page_entries.len() == items.len();
-            self.annotation_pdf.page_index.insert(page, refs_ok);
+            let page_entries = checked_page(ref_pages, page);
             for (position, item) in items.into_iter().enumerate() {
-                // refs_ok=false 时 reference=None，但仍保留 item 进入 entries。
-                let entry = refs_ok.then(|| page_entries.get(position)).flatten();
+                // 不完整页仍保留可读内容，但不生成可供写回的引用或内联位置。
+                let entry = page_entries.and_then(|entries| entries.get(item.array_index));
                 let reference = entry.and_then(|entry| entry.reference).map(|reference| {
                     pdfcore::annotation::PdfObjectRef {
                         num: reference.num,
                         gen: reference.gen,
                     }
                 });
-                let inline = (refs_ok && reference.is_none() && entry.is_some())
+                let inline = (reference.is_none() && entry.is_some())
                     .then_some((PageIndex::new(page), position));
                 if let Some(inline) = inline {
                     self.annotation_pdf
@@ -201,8 +208,6 @@ impl PdfReaderApp {
             }
         }
 
-        self.annotation_pdf.index_unavailable =
-            ref_pages.is_empty() && !readback.annotations.is_empty();
         let mut restored = 0;
         let mut seen_ids: std::collections::HashSet<u64> = std::collections::HashSet::new();
         // 第一遍：带 pd-fr 标记的注释（id 固定，先占住 id 空间）

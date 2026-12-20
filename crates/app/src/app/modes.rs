@@ -20,6 +20,13 @@ impl PdfReaderApp {
                 content: String::new(),
             });
         } else if self.interaction.note() {
+            if !self.annotation_page_writable(page) {
+                self.message = format!(
+                    "第 {} 页注释只读，请在可编辑的页面添加便签",
+                    page.display_number()
+                );
+                return;
+            }
             let half = NOTE_ICON_SIZE * 0.5;
             self.note_dialog = Some(NoteDraft {
                 page,

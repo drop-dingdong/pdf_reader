@@ -7,6 +7,7 @@
 //!
 //! 不依赖 PDFium；解析失败返回错误，调用方决定是否退回“无对象号”。
 
+use crate::pdf_dict::{field_range, fields, name_is, unique_range};
 use std::collections::HashMap;
 
 use flate2::read::ZlibDecoder;
@@ -91,7 +92,7 @@ pub struct PdfObjectRef {
 pub(crate) struct PageObject {
     pub reference: PdfObjectRef,
     pub dict: Vec<u8>,
-    pub annots: Vec<PageAnnot>,
+    pub annots: PageAnnotations,
 }
 
 /// 页面 `/Annots` 里的一条（包括 Popup 等不支持的子类型）。
@@ -102,6 +103,8 @@ pub struct PageAnnot {
     /// PDF 子类型编号（Highlight=9、Underline=10、StrikeOut=12、Ink=15、Popup=16）；
     /// 未知/无 `/Subtype` 为 `None`。
     pub subtype: Option<u32>,
+    /// 本程序写入的直接字符串标记。
+    pub marker: Option<u64>,
     /// `/Popup` 子对象引用。
     pub popup: Option<PdfObjectRef>,
     /// Hidden/NoView 等不显示标志。
@@ -131,6 +134,14 @@ pub fn page_annotation_refs(pdf: &[u8]) -> Result<Vec<Vec<Option<PdfObjectRef>>>
 
 /// 每页的 `/Annots` 条目（含 subtype/Popup/隐藏标志）。
 pub fn page_annotations(pdf: &[u8]) -> Result<Vec<Vec<PageAnnot>>, String> {
+    annotation_index(pdf)?.into_iter().collect()
+}
+
+/// 页面树完整时，允许单页索引失败而不丢失其他页。
+pub type PageAnnotations = Result<Vec<PageAnnot>, String>;
+
+/// 外层错误为页树不可用，内层错误只影响对应的一页。
+pub fn annotation_index(pdf: &[u8]) -> Result<Vec<PageAnnotations>, String> {
     Ok(page_objects(pdf)?
         .into_iter()
         .map(|page| page.annots)
@@ -271,100 +282,118 @@ fn annots_of(
     dict: &[u8],
     arrays: &HashMap<(u32, u16), Vec<u8>>,
     objects: &HashMap<(u32, u16), RawObject>,
-) -> Vec<PageAnnot> {
-    let Some(array) = array_value(dict, b"/Annots", arrays) else {
-        return Vec::new();
+) -> PageAnnotations {
+    let Some(range) = field_range(dict, b"Annots")? else {
+        return Ok(Vec::new());
+    };
+    let value = &dict[range];
+    let array = if value.starts_with(b"[") {
+        &value[1..value.len() - 1]
+    } else if value == b"null" {
+        return Ok(Vec::new());
+    } else {
+        let r = parse_ref_at(value, &mut 0).ok_or("页 /Annots 不是数组或引用")?;
+        arrays
+            .get(&(r.num, r.gen))
+            .ok_or("找不到 /Annots 数组对象")?
+            .as_slice()
     };
     let mut out = Vec::new();
     let mut cursor = 0;
-    let content = &array;
-    while cursor < content.len() {
-        skip_space(content, &mut cursor);
-        if cursor >= content.len() {
+    loop {
+        skip_space(array, &mut cursor);
+        if cursor == array.len() {
             break;
         }
-        let (reference, entry_dict) = if content[cursor..].starts_with(b"<<") {
-            let Some(end) = balanced_end(content, cursor) else {
-                break;
-            };
-            let entry = content[cursor..end].to_vec();
-            cursor = end;
-            (None, entry)
-        } else if let Some(reference) = parse_ref_at(content, &mut cursor) {
-            let Some(object) = get_object(objects, reference) else {
-                out.push(PageAnnot {
-                    reference: Some(reference),
-                    subtype: None,
-                    popup: None,
-                    hidden: false,
-                });
-                continue;
-            };
-            (Some(reference), object.dict.clone())
+        let (reference, entry) = if array[cursor..].starts_with(b"<<") {
+            let start = cursor;
+            cursor = balanced_end(array, cursor).ok_or("注释字典不完整")?;
+            (None, &array[start..cursor])
         } else {
-            break;
+            let r = parse_ref_at(array, &mut cursor).ok_or("注释数组条目无法识别")?;
+            let object = get_object(objects, r).ok_or("找不到注释对象")?;
+            (Some(r), object.dict.as_slice())
         };
-        let subtype = subtype_of(&entry_dict);
-        let mut popup_cursor = find_from(&entry_dict, 0, b"/Popup").unwrap_or(entry_dict.len());
-        let popup = if popup_cursor < entry_dict.len() {
-            popup_cursor += b"/Popup".len();
-            parse_ref_at(&entry_dict, &mut popup_cursor)
-        } else {
-            None
-        };
-        out.push(PageAnnot {
-            reference,
-            subtype,
-            popup,
-            hidden: is_hidden(&entry_dict),
-        });
+        out.push(annotation_entry(reference, entry)?);
     }
-    out
+    Ok(out)
 }
 
-fn subtype_of(dict: &[u8]) -> Option<u32> {
-    let index = find_from(dict, 0, b"/Subtype")?;
-    let mut cursor = index + b"/Subtype".len();
-    skip_space(dict, &mut cursor);
-    let start = cursor;
-    if dict.get(cursor) == Some(&b'/') {
-        cursor += 1;
-    }
-    while cursor < dict.len() && !is_delimiter(dict[cursor]) {
-        cursor += 1;
-    }
-    match &dict[start..cursor] {
-        b"/Text" => Some(1),
-        b"/Highlight" => Some(9),
-        b"/Underline" => Some(10),
-        b"/StrikeOut" => Some(12),
-        b"/Ink" => Some(15),
-        b"/Popup" => Some(16),
-        _ => None,
-    }
-}
-
-fn is_hidden(dict: &[u8]) -> bool {
-    let Some(index) = find_from(dict, 0, b"/F") else {
-        return false;
+fn annotation_entry(reference: Option<PdfObjectRef>, dict: &[u8]) -> Result<PageAnnot, String> {
+    let entries = fields(dict)?;
+    let value = |key: &[u8]| unique_range(&entries, key).map(|range| range.map(|r| &dict[r]));
+    let subtype = match value(b"Subtype")? {
+        None => None,
+        Some(raw) => {
+            let name = raw.strip_prefix(b"/").ok_or("注释子类型不是直接名称")?;
+            [
+                (b"Text".as_slice(), 1),
+                (b"Highlight", 9),
+                (b"Underline", 10),
+                (b"StrikeOut", 12),
+                (b"Ink", 15),
+                (b"Popup", 16),
+            ]
+            .into_iter()
+            .find(|(k, _)| name_is(name, k))
+            .map(|(_, code)| code)
+        }
     };
-    let mut cursor = index + b"/F".len();
-    skip_space(dict, &mut cursor);
-    let start = cursor;
-    while cursor < dict.len() && dict[cursor].is_ascii_digit() {
-        cursor += 1;
-    }
-    let flags: u32 = std::str::from_utf8(&dict[start..cursor])
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(0);
-    flags & (2 | 32) != 0
+    let flags = match value(b"F")? {
+        None | Some(b"null") => 0,
+        Some(raw) => std::str::from_utf8(raw)
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .ok_or("注释标志不完整")?,
+    };
+    let popup = value(b"Popup")?.and_then(|v| parse_ref_at(v, &mut 0));
+    let marker = value(b"NM")?.and_then(direct_marker);
+    Ok(PageAnnot {
+        reference,
+        subtype,
+        popup,
+        hidden: flags & (2 | 32) != 0,
+        marker,
+    })
 }
 
-fn parse_ref_at(bytes: &[u8], cursor: &mut usize) -> Option<PdfObjectRef> {
+/// 只解析本程序的短 ASCII 标记。PDFium 也能把同一标记保存为 UTF-16BE 十六进制字符串。
+fn direct_marker(value: &[u8]) -> Option<u64> {
+    let mut decoded = Vec::new();
+    let bytes = if let Some(hex) = value.strip_prefix(b"<").and_then(|v| v.strip_suffix(b">")) {
+        let mut digits = hex.iter().copied().filter(|b| !b.is_ascii_whitespace());
+        while let Some(hi) = digits.next() {
+            if decoded.len() >= 64 {
+                return None;
+            }
+            let lo = digits.next().unwrap_or(b'0');
+            decoded.push(((hi as char).to_digit(16)? * 16 + (lo as char).to_digit(16)?) as u8);
+        }
+        decoded.as_slice()
+    } else {
+        value.strip_prefix(b"(")?.strip_suffix(b")")?
+    };
+    if bytes.len() > 64 {
+        return None;
+    }
+    if let Some(wide) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        let (pairs, []) = wide.as_chunks::<2>() else {
+            return None;
+        };
+        let text: String = pairs
+            .iter()
+            .map(|&pair| char::from_u32(u16::from_be_bytes(pair) as u32))
+            .collect::<Option<_>>()?;
+        crate::writeback::marker_id(&text)
+    } else {
+        crate::writeback::marker_id(std::str::from_utf8(bytes).ok()?)
+    }
+}
+
+pub(crate) fn parse_ref_at(bytes: &[u8], cursor: &mut usize) -> Option<PdfObjectRef> {
     let start = *cursor;
-    let mut tokens = Vec::new();
-    while *cursor < bytes.len() && tokens.len() < 3 {
+    let mut tokens: [&[u8]; 3] = [&[]; 3];
+    for token in &mut tokens {
         skip_space(bytes, cursor);
         let token_start = *cursor;
         while *cursor < bytes.len() && !is_delimiter(bytes[*cursor]) {
@@ -373,9 +402,9 @@ fn parse_ref_at(bytes: &[u8], cursor: &mut usize) -> Option<PdfObjectRef> {
         if token_start == *cursor {
             return None;
         }
-        tokens.push(&bytes[token_start..*cursor]);
+        *token = &bytes[token_start..*cursor];
     }
-    if tokens.len() != 3 || tokens[2] != b"R" {
+    if tokens[2] != b"R" {
         *cursor = start;
         return None;
     }
@@ -636,8 +665,9 @@ fn last_ref_after(bytes: &[u8], key: &[u8]) -> Option<PdfObjectRef> {
     parse_ref_at(rest, &mut cursor)
 }
 
-fn is_delimiter(byte: u8) -> bool {
+pub(crate) fn is_delimiter(byte: u8) -> bool {
     byte.is_ascii_whitespace()
+        || byte == 0
         || matches!(
             byte,
             b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
@@ -646,10 +676,10 @@ fn is_delimiter(byte: u8) -> bool {
 
 pub(crate) fn skip_space(bytes: &[u8], index: &mut usize) {
     while *index < bytes.len() {
-        if bytes[*index].is_ascii_whitespace() {
+        if bytes[*index].is_ascii_whitespace() || bytes[*index] == 0 {
             *index += 1;
         } else if bytes[*index] == b'%' {
-            while *index < bytes.len() && bytes[*index] != b'\n' {
+            while *index < bytes.len() && !matches!(bytes[*index], b'\n' | b'\r') {
                 *index += 1;
             }
         } else {
@@ -763,6 +793,23 @@ mod tests {
             );
             assert_eq!(pages.len(), 2, "{name}: 应有 2 页");
         }
+    }
+
+    #[test]
+    fn escaped_fields_and_direct_marker_encodings_match() {
+        for marker in [
+            "(pd-fr:42)",
+            "<70642d66 723a3432>",
+            "<FEFF00700064002D00660072003A00340032>",
+        ] {
+            let dict=format!("<< /Foo ( /F 2 /NM \\(pd-fr:7\\)) /A << /Subtype /Ink >> /Sub#74ype /Te#78t /#46 4 /N#4d {marker} /Pop#75p 12 0 R >>");
+            let item = annotation_entry(None, dict.as_bytes()).unwrap();
+            assert!(item.visible_supported());
+            assert_eq!(item.subtype, Some(1));
+            assert_eq!(item.marker, Some(42));
+            assert_eq!(item.popup.unwrap().num, 12);
+        }
+        assert!(annotation_entry(None, b"<< /F 4 /#46 2 >>").is_err());
     }
 
     #[test]

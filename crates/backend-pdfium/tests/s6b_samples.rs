@@ -278,3 +278,34 @@ fn foxit_sample_reads_all_four_kinds() {
         1
     );
 }
+
+#[test]
+fn raw_annotation_positions_match_pdfium_in_reader_samples() {
+    let _guard = LOCK.lock().unwrap();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    for name in [
+        "adobe.pdf",
+        "evince.pdf",
+        "firefox.pdf",
+        "foxit.pdf",
+        "foxit_edit.pdf",
+        "okular.pdf",
+        "okular_edit.pdf",
+        "okular_without_content.pdf",
+        "okular.compact.pdf",
+    ] {
+        let pdf = std::fs::read(fixture(name)).unwrap();
+        let data = read(name);
+        let pages = data
+            .check_index(
+                data.page_counts.len() as u32,
+                backend_pdfium::pdf_index::annotation_index(&pdf),
+            )
+            .unwrap();
+        for (page, entries) in pages.into_iter().enumerate() {
+            assert!(entries.is_ok(), "{name} page {page}: {entries:?}");
+        }
+    }
+}

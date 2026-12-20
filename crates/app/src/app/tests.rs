@@ -370,6 +370,7 @@ mod annotation_body_tests {
         use pdfcore::annotation::AnnotationKind;
         let mut readback = Readback {
             annotations: vec![ReadAnnotation {
+                array_index: 0,
                 page: PageIndex::FIRST,
                 id: Some(1),
                 kind: AnnotationKind::Highlight {
@@ -383,8 +384,7 @@ mod annotation_body_tests {
                 modified: None,
                 ink_strokes: Vec::new(),
             }],
-            skipped: 0,
-            extra_ink_strokes: 0,
+            ..Default::default()
         };
         PdfReaderApp::normalize_readback_geometry(&mut readback, &[Point::new(36.0, 36.0)]);
         let quad = readback.annotations[0].kind.quads()[0];
@@ -685,6 +685,7 @@ mod annotation_body_tests {
         let mut app = app();
         let readback = backend_pdfium::readback::Readback {
             annotations: vec![backend_pdfium::readback::ReadAnnotation {
+                array_index: 0,
                 page: PageIndex::FIRST,
                 id: Some(7),
                 kind: AnnotationKind::Highlight {
@@ -698,12 +699,13 @@ mod annotation_body_tests {
                 modified: None,
                 ink_strokes: Vec::new(),
             }],
-            skipped: 0,
-            extra_ink_strokes: 0,
+            ..Default::default()
         };
-        assert_eq!(app.merge_readback(&readback, &[], vec![]), 1);
+        let index = readback.check_index(1, Err("索引缺失".into()));
+        assert_eq!(app.merge_readback(&readback, &index, vec![]), 1);
         assert_eq!(app.annotations.len(), 1, "没有 ref 也要保留读回注释");
-        assert!(app.annotation_pdf.index_unavailable);
+        assert!(app.annotation_pdf.index_error.is_some());
+        assert!(app.export_items().unwrap().is_empty());
     }
 
     #[test]
@@ -738,8 +740,9 @@ mod annotation_body_tests {
     #[test]
     fn notes_pair_with_objects_and_duplicates_are_renumbered() {
         let mut app = app();
-        let note = |page: PageIndex, id: Option<u64>, body: &str| {
+        let note = |array_index, page: PageIndex, id: Option<u64>, body: &str| {
             backend_pdfium::readback::ReadAnnotation {
+                array_index,
                 page,
                 id,
                 kind: AnnotationKind::Note {
@@ -757,19 +760,23 @@ mod annotation_body_tests {
         let entry = |num: u32| backend_pdfium::pdf_index::PageAnnot {
             reference: Some(backend_pdfium::pdf_index::PdfObjectRef { num, gen: 0 }),
             subtype: Some(1),
+            marker: (num != 70).then_some(5),
             popup: None,
             hidden: false,
         };
         let readback = backend_pdfium::readback::Readback {
             annotations: vec![
-                note(PageIndex::FIRST, Some(5), "旧正文"),
-                note(PageIndex::FIRST, Some(5), "新正文"),
-                note(PageIndex::new(1), None, "外部便签"),
+                note(0, PageIndex::FIRST, Some(5), "旧正文"),
+                note(1, PageIndex::FIRST, Some(5), "新正文"),
+                note(0, PageIndex::new(1), None, "外部便签"),
             ],
-            skipped: 0,
-            extra_ink_strokes: 0,
+            page_counts: vec![Some(2), Some(1)],
+            ..Default::default()
         };
-        let refs = vec![vec![entry(50), entry(60)], vec![entry(70)]];
+        let refs = readback.check_index(
+            2,
+            Ok(vec![Ok(vec![entry(50), entry(60)]), Ok(vec![entry(70)])]),
+        );
         let _ = app.merge_readback(&readback, &refs, vec![]);
 
         let first = app
@@ -3196,6 +3203,7 @@ mod external_annotation_tests {
         let annotation = |id: Option<u64>, body: &str, reference: PdfObjectRef| {
             (
                 ReadAnnotation {
+                    array_index: (reference.num - 11) as usize,
                     page: PageIndex::FIRST,
                     id,
                     kind: AnnotationKind::Highlight {
@@ -3210,6 +3218,7 @@ mod external_annotation_tests {
                     ink_strokes: Vec::new(),
                 },
                 PageAnnot {
+                    marker: id,
                     reference: Some(reference),
                     subtype: Some(9),
                     popup: None,
@@ -3223,10 +3232,14 @@ mod external_annotation_tests {
             annotation(Some(1), "自有", PdfObjectRef { num: 13, gen: 0 }),
         ];
         let readback = Readback {
+            page_counts: vec![Some(3)],
             annotations: entries.iter().map(|(item, _)| item.clone()).collect(),
             ..Readback::default()
         };
-        let refs = vec![entries.iter().map(|(_, entry)| *entry).collect()];
+        let refs = readback.check_index(
+            1,
+            Ok(vec![Ok(entries.iter().map(|(_, entry)| *entry).collect())]),
+        );
         let _ = app.merge_readback(&readback, &refs, vec![]);
         assert_eq!(app.annotations.len(), 3, "三条都要存在，不能被 id 覆盖");
         assert_eq!(

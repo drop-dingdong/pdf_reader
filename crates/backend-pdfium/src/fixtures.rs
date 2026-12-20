@@ -151,13 +151,25 @@ pub fn annotation_identity_pdf() -> Vec<u8> {
     assemble_pdf(vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 4 0 R /Annots [ \
-        << /Type /Annot /Subtype /Text /Rect [80 720 100 740] /Conten#74s (alpha) >> \
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 4 0 R /TestDict << /Annots [] >> /Ann#6Fts [ \
+        << /Type /Annot /Sub#74ype /Te#78t /Rect [80 720 100 740] /Conten#74s (alpha) >> \
         5 0 R \
         << /Type /Annot /Subtype /Text /Rect [80 620 100 640] /Contents (beta) >> ] >>".into(),
         stream_object("q Q\n"),
         "<< /Type /Annot /Subtype /Ink /Rect [165 465 425 555] /InkList [[200 550 390 550] [170 470 420 470]] \
         /BS << /W 4 >> /C [0.1 0.25 0.8] /#43ontents (two strokes) /T (Writer) /NM (external-ink) >>".into(),
+    ])
+}
+
+/// 第一页有一条无法构造几何的便签，第二页没有任何注释。测试逐页只读保护。
+pub fn annotation_index_pdf() -> Vec<u8> {
+    assemble_pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Annots [5 0 R] >>"
+            .into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [80 720 80 720] /Contents (unreadable) >>".into(),
     ])
 }
 

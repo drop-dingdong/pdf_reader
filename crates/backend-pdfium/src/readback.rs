@@ -5,6 +5,9 @@
 //!
 //! 读回是**增强**：单条坏注释跳过并计数，不影响打开文档。
 
+mod index;
+pub use index::CheckedIndex;
+
 use std::ffi::{c_uint, c_ulong, c_void, CString};
 use std::path::Path;
 
@@ -19,6 +22,8 @@ use crate::writeback::{
 /// 一条从 PDF 读回的注释（与模型解耦：id 可能缺失，由调用方决定合并策略）。
 #[derive(Debug, Clone)]
 pub struct ReadAnnotation {
+    /// 原始 /Annots 数组下标，包括隐藏条目和其他类型。
+    pub array_index: usize,
     /// 所在页。
     pub page: PageIndex,
     /// `/NM = pd-fr:<id>` 里的 id；外部注释为 `None`。
@@ -44,15 +49,17 @@ pub struct ReadAnnotation {
 /// 一次读回的结果。
 #[derive(Debug, Default, Clone)]
 pub struct Readback {
+    /// 每页原始条目数。None 表示加载、计数或读取条目失败，Some(0) 才是空数组。
+    pub page_counts: Vec<Option<usize>>,
     /// 读到的注释。
     pub annotations: Vec<ReadAnnotation>,
-    /// 无法读取而跳过的注释数（坏 QuadPoints、空 InkList…）。
+    /// 加载失败的页、无法读取或几何读取不完整的注释数。
     pub skipped: usize,
     /// 外部多笔迹注释里的额外 path 总数（信息性；S6b 会把所有 path 都读进 `ink_strokes`）。
     pub extra_ink_strokes: usize,
 }
 
-/// 打开 `path`，逐页读回四种注释；`password` 用于加密文档。
+/// 打开 `path`，逐页读回五种注释；`password` 用于加密文档。
 pub fn read(path: &Path, password: Option<&str>) -> Result<Readback, String> {
     read_source(pdfcore::prelude::Source::Path(path), password)
 }
@@ -96,28 +103,42 @@ fn read_source(
 }
 
 unsafe fn read_document(ffi: &Ffi, document: *mut c_void) -> Result<Readback, String> {
-    let page_count = (ffi.page_count)(document).max(0);
+    let page_count = (ffi.page_count)(document);
+    if page_count <= 0 {
+        return Err("注释读回无法取得有效页数".into());
+    }
     let mut out = Readback::default();
     for page_index in 0..page_count {
+        let skipped = out.skipped;
         let page = (ffi.load_page)(document, page_index);
         if page.is_null() {
+            out.page_counts.push(None);
             out.skipped += 1;
             continue;
         }
-        let count = (ffi.annot_count)(page).max(0);
+        let count = (ffi.annot_count)(page);
+        if count < 0 {
+            out.skipped += 1;
+        }
         for annot_index in 0..count {
             let annot = (ffi.get_annot)(page, annot_index);
             if annot.is_null() {
                 out.skipped += 1;
                 continue;
             }
-            if let Some(annotation) =
-                read_annotation(ffi, annot, PageIndex::new(page_index as u32), &mut out)
-            {
+            if let Some(annotation) = read_annotation(
+                ffi,
+                annot,
+                PageIndex::new(page_index as u32),
+                annot_index as usize,
+                &mut out,
+            ) {
                 out.annotations.push(annotation);
             }
             (ffi.close_annot)(annot);
         }
+        out.page_counts
+            .push((out.skipped == skipped).then_some(count as usize));
         (ffi.close_page)(page);
     }
     Ok(out)
@@ -127,6 +148,7 @@ unsafe fn read_annotation(
     ffi: &Ffi,
     annot: *mut c_void,
     page: PageIndex,
+    array_index: usize,
     out: &mut Readback,
 ) -> Option<ReadAnnotation> {
     // 隐藏 / 不显示的不读（位 2 = Hidden，位 6 = NoView）
@@ -145,9 +167,11 @@ unsafe fn read_annotation(
     let mut ink_strokes: Vec<Vec<Point>> = Vec::new();
     let kind = match subtype {
         ANNOT_HIGHLIGHT | ANNOT_UNDERLINE | ANNOT_STRIKEOUT => {
-            let quads = read_quads(ffi, annot);
-            if quads.is_empty() {
+            let (quads, complete) = read_quads(ffi, annot);
+            if !complete {
                 out.skipped += 1;
+            }
+            if quads.is_empty() {
                 return None;
             }
             match subtype {
@@ -175,11 +199,12 @@ unsafe fn read_annotation(
             }
         }
         _ => {
-            ink_strokes = read_ink(ffi, annot);
-            let Some(points) = ink_strokes.first().cloned() else {
+            let (strokes, complete) = read_ink(ffi, annot);
+            if !complete {
                 out.skipped += 1;
-                return None;
-            };
+            }
+            ink_strokes = strokes;
+            let points = ink_strokes.first().cloned()?;
             if ink_strokes.len() > 1 {
                 out.extra_ink_strokes += ink_strokes.len() - 1;
             }
@@ -201,11 +226,15 @@ unsafe fn read_annotation(
     // 用模型的构造函数做一次几何校验；顺手拿到种类默认色/透明度作回退。
     // `/NM` 同时决定“这条注释是不是本程序写的”：内部注释的显式 `/CA 1.0`
     // 要按 100% 处理，外部注释则保留旧的兼容回退（高亮 1.0 → 0.35）。
-    let model = Annotation::new(page, kind.clone())?;
+    let Some(model) = Annotation::new(page, kind.clone()) else {
+        out.skipped += 1;
+        return None;
+    };
     let id = read_marker(ffi, annot);
     let (color, opacity) = read_color_and_opacity(ffi, annot, &model, id.is_some());
 
     Some(ReadAnnotation {
+        array_index,
         author: read_string(ffi, annot, "T"),
         created: read_string(ffi, annot, "CreationDate").and_then(|text| parse_pdf_date(&text)),
         modified: read_string(ffi, annot, "M").and_then(|text| parse_pdf_date(&text)),
@@ -344,7 +373,7 @@ fn unit(token: &str) -> Option<u8> {
     number(token).map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-unsafe fn read_quads(ffi: &Ffi, annot: *mut c_void) -> Vec<Rect> {
+unsafe fn read_quads(ffi: &Ffi, annot: *mut c_void) -> (Vec<Rect>, bool) {
     let count = (ffi.count_attachment_points)(annot);
     let mut quads = Vec::new();
     for index in 0..count {
@@ -365,12 +394,14 @@ unsafe fn read_quads(ffi: &Ffi, annot: *mut c_void) -> Vec<Rect> {
             quads.push(Rect::new(left, bottom, right - left, top - bottom));
         }
     }
-    quads
+    let complete = !quads.is_empty() && quads.len() == count;
+    (quads, complete)
 }
 
 /// 读出所有 path（S6b：外部墨迹可能一条注释多条 path）。
-unsafe fn read_ink(ffi: &Ffi, annot: *mut c_void) -> Vec<Vec<Point>> {
+unsafe fn read_ink(ffi: &Ffi, annot: *mut c_void) -> (Vec<Vec<Point>>, bool) {
     let paths = (ffi.ink_list_count)(annot);
+    let mut complete = paths > 0;
     let mut strokes = Vec::new();
     for path_index in 0..paths {
         let count = (ffi.ink_list_path)(annot, path_index, std::ptr::null_mut(), 0);
@@ -385,11 +416,13 @@ unsafe fn read_ink(ffi: &Ffi, annot: *mut c_void) -> Vec<Vec<Point>> {
             .filter(|point| point.x.is_finite() && point.y.is_finite())
             .map(|point| Point::new(point.x, point.y))
             .collect();
+        complete &= points.len() == count as usize && written == count;
         if points.len() >= 2 {
             strokes.push(points);
         }
     }
-    strokes
+    complete &= strokes.len() == paths as usize;
+    (strokes, complete)
 }
 
 unsafe fn read_string(ffi: &Ffi, annot: *mut c_void, key: &str) -> Option<String> {

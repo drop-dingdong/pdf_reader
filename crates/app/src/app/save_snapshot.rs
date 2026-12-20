@@ -22,7 +22,9 @@ impl PdfReaderApp {
 
     fn new_pdf_annotations(&self) -> impl Iterator<Item = &pdfcore::annotation::Annotation> {
         self.annotations.iter().filter(|annotation| {
-            !self.annotation_pdf.external_ids.contains(&annotation.id)
+            // 未配对的只读原件也没有 pdf_ref，不能按新增注释导出。
+            self.annotation_page_writable(annotation.page)
+                && !self.annotation_pdf.external_ids.contains(&annotation.id)
                 && !self.annotation_pdf.removed.contains_key(&annotation.id)
                 && !self.annotation_pdf.inline_refs.contains_key(&annotation.id)
                 && annotation.pdf_ref.is_none()

@@ -244,35 +244,36 @@ impl PdfReaderApp {
             self.message
                 .push_str("（检测到重复注释标记，保存后将重建）");
         }
-        if let Some(version) = self.annotation_pdf.version {
-            if self.annotation_pdf.annotations_disabled {
-                self.message.push_str(&format!(
-                    "（PDF {}：低于 1.5，注释功能不启用，文档仍可阅读）",
-                    version.label()
-                ));
-            } else {
-                let partial = self
-                    .annotation_pdf
-                    .page_index
-                    .values()
-                    .filter(|complete| !**complete)
-                    .count();
-                if partial > 0 {
-                    if partial == self.annotation_pdf.page_index.len() {
-                        self.message
-                            .push_str("（注释对象索引不完整：全部注释只读）");
-                    } else {
-                        self.message.push_str(&format!(
-                            "（{partial} 页注释索引不完整：这些页面只读，其他页面仍可标注）"
-                        ));
-                    }
-                } else if version.major >= 2 {
-                    self.message.push_str("（PDF 2.0：注释按统一模型读取）");
+        if let Some(error) = &self.annotation_pdf.index_error {
+            self.message.push_str(&format!("（{error}，全部注释只读）"));
+        } else if let Some(version) = self
+            .annotation_pdf
+            .version
+            .filter(|_| self.annotation_pdf.annotations_disabled)
+        {
+            self.message.push_str(&format!(
+                "（PDF {}：低于 1.5，注释功能不启用，文档仍可阅读）",
+                version.label()
+            ));
+        } else {
+            let partial = self
+                .annotation_pdf
+                .page_index
+                .values()
+                .filter(|complete| !**complete)
+                .count();
+            if partial > 0 {
+                if partial == self.annotation_pdf.page_index.len() {
+                    self.message
+                        .push_str("（注释读取或索引不完整，全部注释只读）");
+                } else {
+                    self.message.push_str(&format!(
+                        "（{partial} 页注释读取或索引不完整，这些页面只读，其他页面仍可标注）"
+                    ));
                 }
+            } else if self.annotation_pdf.version.is_some_and(|v| v.major >= 2) {
+                self.message.push_str("（PDF 2.0：注释按统一模型读取）");
             }
-        } else if self.annotation_pdf.index_unavailable {
-            self.message
-                .push_str("（注释对象索引不完整：已按只读载入）");
         }
     }
 }

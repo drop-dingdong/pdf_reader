@@ -350,3 +350,80 @@ fn ctrl_s_reloads_pdf_without_losing_float_layout_or_owners() {
         assert_eq!(app.next_float_id, 1);
     });
 }
+
+#[test]
+fn unreadable_note_is_protected_while_empty_page_can_save() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = Sample::AnnotationIndex.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    assert!(app.session.is_some() && app.annotations.is_empty());
+    assert!(app.message.contains("1 页注释"), "{}", app.message);
+    let rect = Rect::new(40.0, 40.0, 18.0, 18.0);
+    assert!(!app.add_note_annotation(PageIndex::FIRST, rect, "blocked"));
+    assert!(!app.is_dirty());
+    app.enter_note_mode();
+    let session = app.session.take().unwrap();
+    app.render.visible = vec![PageIndex::FIRST, PageIndex::new(1)];
+    for page in [PageIndex::FIRST, PageIndex::new(1)] {
+        app.finish_point_selection(&session, session.placement(page).unwrap().rect.center());
+        if page == PageIndex::FIRST {
+            assert!(app.note_dialog.is_none() && app.message.contains("只读"));
+        }
+    }
+    app.session = Some(session);
+    let note = app.note_dialog.as_mut().unwrap();
+    assert_eq!(note.page, PageIndex::new(1));
+    note.text = "accepted".into();
+    assert!(app.commit_note_draft());
+    if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    app.save_in_place_now().unwrap();
+    app.open(&pdf, None);
+    assert!(!app.annotation_page_writable(PageIndex::FIRST));
+    assert!(app.annotation_page_writable(PageIndex::new(1)));
+    assert_eq!(
+        app.annotations.get(id_for(&app, "accepted")).unwrap().page,
+        PageIndex::new(1)
+    );
+    let bytes = fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(&Sample::AnnotationIndex.pdf_bytes()));
+    let entries = backend_pdfium::pdf_index::page_annotations(&bytes).unwrap();
+    assert_eq!(entries[0][0].reference.unwrap().num, 5);
+    assert_eq!(entries[1].len(), 1);
+}
+
+#[test]
+fn broken_page_index_does_not_block_independent_incremental_edit() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("partial.pdf");
+    // 制造两个等价的顶层键，保持交叉引用偏移不变。
+    let source = String::from_utf8(Sample::AnnotationIndex.pdf_bytes()).unwrap();
+    let changed = source.replacen("/Resources << >> /Annots", "/Ann#6fts []     /Annots", 1);
+    assert_eq!(source.len(), changed.len());
+    fs::write(&pdf, &changed).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    assert!(!app.annotation_page_writable(PageIndex::FIRST));
+    assert!(app.add_note_annotation(
+        PageIndex::new(1),
+        Rect::new(40., 40., 18., 18.),
+        "independent"
+    ));
+    app.save_in_place_now().unwrap();
+    let bytes = fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(changed.as_bytes()));
+    let pages = backend_pdfium::pdf_index::annotation_index(&bytes).unwrap();
+    assert!(pages[0].as_ref().unwrap_err().contains("重复"));
+    assert_eq!(pages[1].as_ref().unwrap().len(), 1);
+    assert_eq!(app.annotations.len(), 1);
+}

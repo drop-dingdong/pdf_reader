@@ -1,8 +1,8 @@
 //! 候选会话的创建和读回校验。只有原生读回前的渲染同步需要借用当前会话。
 use super::*;
 use backend_pdfium::{
-    pdf_index::{PageAnnot, PdfVersion},
-    readback::Readback,
+    pdf_index::PdfVersion,
+    readback::{CheckedIndex, Readback},
     PdfiumBackend,
 };
 use std::collections::BTreeMap;
@@ -31,9 +31,26 @@ pub(super) struct PreparedDocument {
     pub session: DocumentSession,
     pub version: Option<PdfVersion>,
     pub readback: Readback,
-    pub ref_pages: Vec<Vec<PageAnnot>>,
+    pub ref_pages: CheckedIndex,
     pub base: SidecarState,
     pub transition: Transition,
+}
+
+/// 普通打开允许只读降级。写回重开时读取失败必须由事务回滚，不能安装空模型。
+pub(super) fn check_annotations(
+    page_count: u32,
+    index: std::result::Result<Vec<backend_pdfium::pdf_index::PageAnnotations>, String>,
+    result: std::result::Result<Readback, String>,
+    after_save: bool,
+) -> Result<(Readback, CheckedIndex)> {
+    match result {
+        Ok(readback) => {
+            let pages = readback.check_index(page_count, index);
+            Ok((readback, pages))
+        }
+        Err(error) if after_save => Err(CoreError::Backend(error)),
+        Err(error) => Ok((Readback::default(), Err(format!("注释读取失败：{error}")))),
+    }
 }
 
 impl PreparedDocument {
@@ -85,8 +102,7 @@ impl PreparedDocument {
             Box::new(RangeSelection::new()),
         )?;
 
-        let ref_pages =
-            backend_pdfium::pdf_index::page_annotations(&source.bytes).unwrap_or_default();
+        let index = backend_pdfium::pdf_index::annotation_index(&source.bytes);
         let sidecar = load_notes(path, session.opened(), &source, &request);
         let (base, saved) = match sidecar {
             Ok(notes) => notes,
@@ -127,16 +143,12 @@ impl PreparedDocument {
         if let Some(old) = previous {
             old.cancel_and_wait_for_renders();
         }
-        let mut readback = match backend_pdfium::readback::read_bytes(&source.bytes, password) {
-            Ok(readback) => readback,
-            Err(error) if matches!(request, LoadRequest::AfterSave { .. }) => {
-                return Err(CoreError::Backend(error))
-            }
-            Err(error) => {
-                eprintln!("[readback] {error}");
-                Readback::default()
-            }
-        };
+        let (mut readback, ref_pages) = check_annotations(
+            session.page_count(),
+            index,
+            backend_pdfium::readback::read_bytes(&source.bytes, password),
+            matches!(request, LoadRequest::AfterSave { .. }),
+        )?;
         let transition = match request {
             LoadRequest::Open { .. } => Transition::Open(saved.map(Box::new)),
             LoadRequest::AfterSave {

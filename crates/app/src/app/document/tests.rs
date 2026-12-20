@@ -412,3 +412,48 @@ fn strict_sidecar_validates_links_and_mark_pairing_before_restore() {
     assert_eq!(app.dest_marks[1][0].image_id, "dest-a");
     assert_eq!(app.custom_previews.len(), 1);
 }
+
+#[test]
+fn failed_readback_is_readonly_on_open_and_fatal_after_save() {
+    let read = |after_save| {
+        prepare::check_annotations(
+            1,
+            Ok(vec![Ok(vec![])]),
+            Err("无法加载注释".into()),
+            after_save,
+        )
+    };
+    let (data, index) = read(false).unwrap();
+    let mut app = reader();
+    app.merge_readback(&data, &index, vec![]);
+    app.describe_open("test", 0, false);
+    assert!(app.message.contains("注释读取失败") && app.message.contains("只读"));
+    assert!(!app.annotation_page_writable(PageIndex::FIRST));
+    assert!(!app.add_note_annotation(PageIndex::FIRST, Rect::new(1., 1., 18., 18.), "blocked"));
+    assert!(!app.history.can_undo());
+    assert!(read(true).is_err());
+}
+
+#[test]
+fn empty_page_losing_its_index_cannot_replace_the_session() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = Sample::A4.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    let mut candidate = PreparedDocument::read(
+        &pdf,
+        app.session.as_mut(),
+        LoadRequest::Open { password: None },
+    )
+    .unwrap();
+    assert!(app.verify_external_annotations(&candidate).is_ok());
+    candidate.ref_pages.as_mut().unwrap()[1] = Err("计数失败".into());
+    let error = app.verify_external_annotations(&candidate).unwrap_err();
+    assert!(error.to_string().contains("第 2 页"));
+    assert!(app.annotation_page_writable(PageIndex::new(1)));
+    assert!(!app.annotation_page_writable(PageIndex::new(3)));
+}

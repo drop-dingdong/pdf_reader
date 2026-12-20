@@ -4,7 +4,10 @@
 //! `<num> <gen> obj … endobj` 追加到文件末尾，再追加经典 xref + trailer `/Prev`。
 //! 页对象和 `/Annots` 引用不动；原对象/ObjStm 不动。
 
-use crate::pdf_index::{object_dict, trailer, PdfObjectRef};
+use crate::pdf_dict::{field_range, fields, name_is};
+use crate::pdf_index::{
+    balanced_end, object_dict, parse_ref_at, skip_space, trailer, PdfObjectRef,
+};
 
 /// 追加若干条正文更新；返回新字节。
 pub fn append_content_updates(
@@ -67,70 +70,22 @@ pub fn append_content_updates(
     Ok(out)
 }
 
-/// PDF 名称里的 #xx 表示一个字节。只比较键，不改写字符串或嵌套对象中的同名内容。
-fn name_is(mut encoded: &[u8], name: &[u8]) -> bool {
-    for &expected in name {
-        let Some((&first, rest)) = encoded.split_first() else {
-            return false;
-        };
-        let byte = if first == b'#' {
-            let [hi, lo, tail @ ..] = rest else {
-                return false;
-            };
-            let (Some(h), Some(l)) = ((*hi as char).to_digit(16), (*lo as char).to_digit(16))
-            else {
-                return false;
-            };
-            encoded = tail;
-            (h * 16 + l) as u8
-        } else {
-            encoded = rest;
-            first
-        };
-        if byte != expected {
-            return false;
-        }
-    }
-    encoded.is_empty()
-}
-
 /// 移除所有顶层正文和修改时间（包括转义和重复键），再写入唯一的新值。
 fn replace_contents(
     dict: &[u8],
     body: Option<&str>,
     modified: Option<i64>,
 ) -> Result<Vec<u8>, String> {
-    if !dict.starts_with(b"<<") || !dict.ends_with(b">>") {
-        return Err("注释对象不是字典".to_string());
-    }
     let mut out = Vec::with_capacity(dict.len() + 64);
-    let mut index = 2;
-    let close = dict.len() - 2;
     let mut keep_from = 0;
-    while index < close {
-        skip_space(dict, &mut index);
-        if index == close {
-            break;
-        }
-        if index > close || dict[index] != b'/' {
-            return Err("注释字典里出现非键 token".to_string());
-        }
-        let start = index;
-        index = token_end(dict, start + 1);
-        let key = &dict[start + 1..index];
-        skip_space(dict, &mut index);
-        let end = value_end(dict, index)?;
-        if end > close || end <= index {
-            return Err("注释字典的值不完整".into());
-        }
-        if name_is(key, b"Contents") || name_is(key, b"M") {
-            out.extend_from_slice(&dict[keep_from..start]);
+    for field in fields(dict)? {
+        if name_is(field.key, b"Contents") || name_is(field.key, b"M") {
+            out.extend_from_slice(&dict[keep_from..field.start]);
             out.push(b' ');
-            keep_from = end;
+            keep_from = field.value.end;
         }
-        index = end;
     }
-    out.extend_from_slice(&dict[keep_from..close]);
+    out.extend_from_slice(&dict[keep_from..dict.len() - 2]);
     if let Some(body) = body {
         out.extend_from_slice(format!(" /Contents <{}>", utf16_hex(body)).as_bytes());
     }
@@ -149,100 +104,6 @@ fn utf16_hex(text: &str) -> String {
     out
 }
 
-fn value_end(bytes: &[u8], mut index: usize) -> Result<usize, String> {
-    skip_space(bytes, &mut index);
-    match bytes.get(index).copied() {
-        Some(b'(') => {
-            index += 1;
-            let mut depth = 1;
-            while index < bytes.len() && depth > 0 {
-                match bytes[index] {
-                    b'\\' => index += 2,
-                    b'(' => {
-                        depth += 1;
-                        index += 1;
-                    }
-                    b')' => {
-                        depth -= 1;
-                        index += 1;
-                    }
-                    _ => index += 1,
-                }
-            }
-            Ok(index)
-        }
-        Some(b'<') if bytes.get(index + 1) == Some(&b'<') => balanced(bytes, index),
-        Some(b'<') => {
-            index += 1;
-            while index < bytes.len() && bytes[index] != b'>' {
-                index += 1;
-            }
-            Ok((index + 1).min(bytes.len()))
-        }
-        Some(b'[') => balanced(bytes, index),
-        Some(b'/') => {
-            index += 1;
-            while index < bytes.len() && !is_delimiter(bytes[index]) {
-                index += 1;
-            }
-            Ok(index)
-        }
-        Some(_) => {
-            // 先吃掉第一个 token；若后面是 `<num> <num> R`，整个引用一起吃掉。
-            let first_end = token_end(bytes, index);
-            let mut second = first_end;
-            skip_space(bytes, &mut second);
-            if bytes.get(second).is_some_and(|byte| byte.is_ascii_digit()) {
-                let second_end = token_end(bytes, second);
-                let mut third = second_end;
-                skip_space(bytes, &mut third);
-                if bytes.get(third) == Some(&b'R')
-                    && bytes.get(third + 1).is_none_or(|byte| is_delimiter(*byte))
-                {
-                    return Ok(third + 1);
-                }
-            }
-            Ok(first_end)
-        }
-        None => Err("缺少值".to_string()),
-    }
-}
-
-fn token_end(bytes: &[u8], start: usize) -> usize {
-    let mut index = start;
-    while index < bytes.len() && !is_delimiter(bytes[index]) {
-        index += 1;
-    }
-    index
-}
-
-fn balanced(bytes: &[u8], start: usize) -> Result<usize, String> {
-    // 与读取页索引时使用同一个扫描器，忽略字符串和注释里的括号。
-    crate::pdf_index::balanced_end(bytes, start).ok_or_else(|| "括号不配对".to_owned())
-}
-
-fn skip_space(bytes: &[u8], index: &mut usize) {
-    while *index < bytes.len() {
-        if bytes[*index].is_ascii_whitespace() {
-            *index += 1;
-        } else if bytes[*index] == b'%' {
-            while *index < bytes.len() && !matches!(bytes[*index], b'\n' | b'\r') {
-                *index += 1;
-            }
-        } else {
-            break;
-        }
-    }
-}
-
-fn is_delimiter(byte: u8) -> bool {
-    byte.is_ascii_whitespace()
-        || matches!(
-            byte,
-            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-        )
-}
-
 /// 删除若干注释：复制页对象，从 `/Annots` 去掉引用（含 Popup），追加页对象 + xref。
 pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, String> {
     use std::collections::{HashMap, HashSet};
@@ -254,7 +115,10 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
     let mut locations: HashMap<PdfObjectRef, usize> = HashMap::new();
     let mut deleted: HashSet<PdfObjectRef> = deletes.iter().copied().collect();
     for (page, object) in pages.iter().enumerate() {
-        for entry in &object.annots {
+        let Ok(annots) = &object.annots else {
+            continue;
+        };
+        for entry in annots {
             if let Some(reference) = entry.reference {
                 locations.insert(reference, page);
                 if deleted.contains(&reference) {
@@ -278,8 +142,10 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
     }
     let mut entries: Vec<(PdfObjectRef, usize)> = Vec::new();
     for object in &pages {
-        if !object
-            .annots
+        let Ok(annots) = &object.annots else {
+            continue;
+        };
+        if !annots
             .iter()
             .filter_map(|entry| entry.reference)
             .any(|reference| deleted.contains(&reference))
@@ -329,48 +195,9 @@ fn rewrite_annots(
     dict: &[u8],
     deleted: &std::collections::HashSet<PdfObjectRef>,
 ) -> Result<Vec<u8>, String> {
-    let key = b"/Annots";
-    let index = find_from(dict, 0, key).ok_or_else(|| "页对象缺 /Annots".to_string())?;
-    let mut cursor = index + key.len();
-    skip_space(dict, &mut cursor);
-    let value_start = cursor;
-    let value_end = value_end(dict, cursor)?;
-    let (array, replace_start, replace_end) = if dict.get(value_start) == Some(&b'[') {
-        let end = balanced(dict, value_start)?;
-        (dict[value_start + 1..end - 1].to_vec(), value_start, end)
-    } else {
-        let mut ref_cursor = value_start;
-        let reference = parse_ref_at(dict, &mut ref_cursor)
-            .ok_or_else(|| "页 /Annots 不是数组也不是引用".to_string())?;
-        let array = crate::pdf_index::array_object(pdf, reference)?
-            .ok_or_else(|| format!("数组对象 {reference:?} 不存在"))?;
-        (array, value_start, value_end)
-    };
-
-    let mut kept: Vec<Vec<u8>> = Vec::new();
-    for entry in split_entries(&array)? {
-        if let Some(reference) = entry_ref(&entry) {
-            if deleted.contains(&reference) {
-                continue;
-            }
-        }
-        kept.push(entry);
-    }
-    let mut new_array = Vec::with_capacity(array.len());
-    new_array.push(b'[');
-    for (index, entry) in kept.iter().enumerate() {
-        if index > 0 {
-            new_array.push(b' ');
-        }
-        new_array.extend_from_slice(entry);
-    }
-    new_array.push(b']');
-
-    let mut out = Vec::with_capacity(dict.len() + new_array.len());
-    out.extend_from_slice(&dict[..replace_start]);
-    out.extend_from_slice(&new_array);
-    out.extend_from_slice(&dict[replace_end..]);
-    Ok(out)
+    let (mut entries, range) = annots_entries(pdf, dict)?;
+    entries.retain(|entry| !entry_ref(entry).is_some_and(|r| deleted.contains(&r)));
+    replace_annots(dict, range, &entries)
 }
 
 fn split_entries(array: &[u8]) -> Result<Vec<Vec<u8>>, String> {
@@ -382,7 +209,7 @@ fn split_entries(array: &[u8]) -> Result<Vec<Vec<u8>>, String> {
             break;
         }
         if array[index..].starts_with(b"<<") {
-            let end = balanced(array, index)?;
+            let end = balanced_end(array, index).ok_or("Annots 字典不完整")?;
             entries.push(array[index..end].to_vec());
             index = end;
         } else {
@@ -401,38 +228,6 @@ fn split_entries(array: &[u8]) -> Result<Vec<Vec<u8>>, String> {
 fn entry_ref(entry: &[u8]) -> Option<PdfObjectRef> {
     let mut cursor = 0;
     parse_ref_at(entry, &mut cursor)
-}
-
-fn parse_ref_at(bytes: &[u8], cursor: &mut usize) -> Option<PdfObjectRef> {
-    let start = *cursor;
-    let mut tokens: [&[u8]; 3] = [&[]; 3];
-    for token in &mut tokens {
-        skip_space(bytes, cursor);
-        let token_start = *cursor;
-        while *cursor < bytes.len() && !is_delimiter(bytes[*cursor]) {
-            *cursor += 1;
-        }
-        if token_start == *cursor {
-            *cursor = start;
-            return None;
-        }
-        *token = &bytes[token_start..*cursor];
-    }
-    if tokens[2] != b"R" {
-        *cursor = start;
-        return None;
-    }
-    Some(PdfObjectRef {
-        num: std::str::from_utf8(tokens[0]).ok()?.parse().ok()?,
-        gen: std::str::from_utf8(tokens[1]).ok()?.parse().ok()?,
-    })
-}
-
-fn find_from(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    bytes[from..]
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|offset| from + offset)
 }
 
 /// 一条待写入的新高亮。
@@ -523,6 +318,7 @@ pub fn append_new_highlights(pdf: &[u8], highlights: &[NewHighlight]) -> Result<
 
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
+        page.annots.as_ref().map_err(Clone::clone)?;
         let new_dict = append_annots(pdf, &page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
@@ -537,54 +333,13 @@ pub fn append_new_highlights(pdf: &[u8], highlights: &[NewHighlight]) -> Result<
 }
 
 fn append_annots(pdf: &[u8], dict: &[u8], new_refs: &[PdfObjectRef]) -> Result<Vec<u8>, String> {
-    let key = b"/Annots";
-    let Some(index) = find_from(dict, 0, key) else {
-        let insert_at = dict.len().saturating_sub(2);
-        let mut out = dict.to_vec();
-        let mut array = String::from(" /Annots [");
-        for (i, reference) in new_refs.iter().enumerate() {
-            if i > 0 {
-                array.push(' ');
-            }
-            array.push_str(&format!("{} {} R", reference.num, reference.gen));
-        }
-        array.push(']');
-        out.splice(insert_at..insert_at, array.into_bytes());
-        return Ok(out);
-    };
-    let mut cursor = index + key.len();
-    skip_space(dict, &mut cursor);
-    let value_start = cursor;
-    let value_end = value_end(dict, cursor)?;
-    let (array, replace_start, replace_end) = if dict.get(value_start) == Some(&b'[') {
-        let end = balanced(dict, value_start)?;
-        (dict[value_start + 1..end - 1].to_vec(), value_start, end)
-    } else {
-        let mut ref_cursor = value_start;
-        let reference = parse_ref_at(dict, &mut ref_cursor)
-            .ok_or_else(|| "页 /Annots 不是数组也不是引用".to_string())?;
-        let array = crate::pdf_index::array_object(pdf, reference)?
-            .ok_or_else(|| format!("数组对象 {reference:?} 不存在"))?;
-        (array, value_start, value_end)
-    };
-    let mut entries = split_entries(&array)?;
-    for reference in new_refs {
-        entries.push(format!("{} {} R", reference.num, reference.gen).into_bytes());
-    }
-    let mut new_array = Vec::new();
-    new_array.push(b'[');
-    for (i, entry) in entries.iter().enumerate() {
-        if i > 0 {
-            new_array.push(b' ');
-        }
-        new_array.extend_from_slice(entry);
-    }
-    new_array.push(b']');
-    let mut out = Vec::with_capacity(dict.len() + new_array.len());
-    out.extend_from_slice(&dict[..replace_start]);
-    out.extend_from_slice(&new_array);
-    out.extend_from_slice(&dict[replace_end..]);
-    Ok(out)
+    let (mut entries, range) = annots_entries(pdf, dict)?;
+    entries.extend(
+        new_refs
+            .iter()
+            .map(|r| format!("{} {} R", r.num, r.gen).into_bytes()),
+    );
+    replace_annots(dict, range, &entries)
 }
 
 fn append_xref(
@@ -1038,6 +793,7 @@ pub fn append_new_annotations(
 
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
+        page.annots.as_ref().map_err(Clone::clone)?;
         let new_dict = append_annots(pdf, &page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
@@ -1179,6 +935,7 @@ pub fn append_new_markups(pdf: &[u8], markups: &[NewMarkup]) -> Result<Vec<u8>, 
 
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
+        page.annots.as_ref().map_err(Clone::clone)?;
         let new_dict = append_annots(pdf, &page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
@@ -1386,6 +1143,7 @@ pub fn append_new_inks(pdf: &[u8], inks: &[NewInk]) -> Result<Vec<u8>, String> {
 
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
+        page.annots.as_ref().map_err(Clone::clone)?;
         let new_dict = append_annots(pdf, &page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
@@ -1528,17 +1286,18 @@ pub fn capture_removed_annotations(
     let mut result = Vec::with_capacity(positions.len());
     for &(page, position) in positions {
         let object = pages.get(page as usize).ok_or("注释页号越界")?;
+        let annots = object.annots.as_ref().map_err(Clone::clone)?;
         if let std::collections::btree_map::Entry::Vacant(slot) = arrays.entry(page) {
             let (raw, _) = annots_entries(pdf, &object.dict)?;
-            if raw.len() != object.annots.len() {
+            if raw.len() != annots.len() {
                 return Err("页 /Annots 条目数与索引不一致".into());
             }
-            slot.insert((raw, supported_positions(&object.annots)));
+            slot.insert((raw, supported_positions(annots)));
         }
         let (raw, supported) = &arrays[&page];
         let index = *supported.get(position).ok_or("待删除注释位置越界")?;
         let entry = &raw[index];
-        let item = &object.annots[index];
+        let item = &annots[index];
         if entry_ref(entry) != item.reference
             || (item.reference.is_none() && !entry.starts_with(b"<<"))
         {
@@ -1546,7 +1305,7 @@ pub fn capture_removed_annotations(
         }
         // append_deletes 仅连带移除间接注释在页数组中的 Popup。
         let popup = item.popup.filter(|popup| {
-            item.reference.is_some() && object.annots.iter().any(|a| a.reference == Some(*popup))
+            item.reference.is_some() && annots.iter().any(|a| a.reference == Some(*popup))
         });
         result.push(RemovedAnnotation {
             page,
@@ -1598,8 +1357,9 @@ fn patch_page_annotations(
             .get(page_index)
             .ok_or_else(|| format!("页号 {page_index} 越界"))?;
         let (mut raw, range) = annots_entries(pdf, &page.dict)?;
-        let supported = supported_positions(&page.annots);
-        if raw.len() != page.annots.len() {
+        let annots = page.annots.as_ref().map_err(Clone::clone)?;
+        let supported = supported_positions(annots);
+        if raw.len() != annots.len() {
             return Err("页 /Annots 条目数与索引不一致".to_string());
         }
         let mut remove = std::collections::BTreeSet::new();
@@ -1640,7 +1400,7 @@ fn patch_page_annotations(
         }
         for annotation in restored.iter().filter(|a| a.page as usize == page_index) {
             if let Some(reference) = annotation.reference() {
-                if page.annots.iter().any(|a| a.reference == Some(reference))
+                if annots.iter().any(|a| a.reference == Some(reference))
                     || object_dict(pdf, reference)?.is_none()
                 {
                     return Err("待恢复的注释引用重复或原对象已不存在".into());
@@ -1648,7 +1408,7 @@ fn patch_page_annotations(
             }
             raw.push(annotation.entry.clone());
             if let Some(popup) = annotation.popup {
-                if !page.annots.iter().any(|a| a.reference == Some(popup)) {
+                if !annots.iter().any(|a| a.reference == Some(popup)) {
                     raw.push(format!("{} {} R", popup.num, popup.gen).into_bytes());
                 }
             }
@@ -1673,23 +1433,22 @@ fn patch_page_annotations(
 type AnnotsEntries = (Vec<Vec<u8>>, (usize, usize));
 
 fn annots_entries(pdf: &[u8], dict: &[u8]) -> Result<AnnotsEntries, String> {
-    let key = b"/Annots";
-    let index = find_from(dict, 0, key).ok_or_else(|| "页没有 /Annots".to_string())?;
-    let mut cursor = index + key.len();
-    skip_space(dict, &mut cursor);
-    let start = cursor;
-    let end = value_end(dict, cursor)?;
-    let array = if dict.get(start) == Some(&b'[') {
-        let close = balanced(dict, start)?;
-        dict[start + 1..close - 1].to_vec()
+    let Some(range) = field_range(dict, b"Annots")? else {
+        let insert = dict.len() - 2;
+        return Ok((Vec::new(), (insert, insert)));
+    };
+    let value = &dict[range.clone()];
+    let array = if value.starts_with(b"[") {
+        value[1..value.len() - 1].to_vec()
+    } else if value == b"null" {
+        Vec::new()
     } else {
-        let mut ref_cursor = start;
-        let reference = parse_ref_at(dict, &mut ref_cursor)
+        let reference = parse_ref_at(value, &mut 0)
             .ok_or_else(|| "页 /Annots 不是数组也不是引用".to_string())?;
         crate::pdf_index::array_object(pdf, reference)?
             .ok_or_else(|| format!("数组对象 {reference:?} 不存在"))?
     };
-    Ok((split_entries(&array)?, (start, end)))
+    Ok((split_entries(&array)?, (range.start, range.end)))
 }
 
 fn replace_annots(
@@ -1697,7 +1456,11 @@ fn replace_annots(
     range: (usize, usize),
     entries: &[Vec<u8>],
 ) -> Result<Vec<u8>, String> {
-    let mut array = vec![b'['];
+    let mut array = if range.0 == range.1 {
+        b" /Annots [".to_vec()
+    } else {
+        vec![b'[']
+    };
     for (index, entry) in entries.iter().enumerate() {
         if index > 0 {
             array.push(b' ');
@@ -1763,6 +1526,34 @@ mod contents_tests {
             b"<< /Contents [1 >>",
         ] {
             assert!(replace_contents(dict, None, None).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod annotation_array_tests {
+    use super::*;
+    #[test]
+    fn only_the_escaped_top_level_array_is_changed() {
+        let page=b"<< /Test (/Annots [5 0 R]) /Other << /Annots [] >> /AnnotsExtra [8 0 R] % /Annots []\r/Ann#6fts [6 0 R] >>";
+        let reference = PdfObjectRef { num: 42, gen: 0 };
+        let updated = append_annots(&[], page, &[reference]).unwrap();
+        let expected = String::from_utf8_lossy(page).replace("[6 0 R]", "[6 0 R 42 0 R]");
+        assert_eq!(updated, expected.as_bytes());
+        assert_eq!(
+            rewrite_annots(&[], &updated, &[reference].into()).unwrap(),
+            page
+        );
+    }
+
+    #[test]
+    fn ambiguous_and_broken_arrays_cannot_be_extended() {
+        for page in [
+            b"<< /Annots [] /Ann#6Fts [] >>".as_slice(),
+            b"<< /Annots 9 0 R >>",
+            b"<< /Annots [1 0 R bad] >>",
+        ] {
+            assert!(append_annots(&[], page, &[PdfObjectRef { num: 1, gen: 0 }]).is_err());
         }
     }
 }

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use pdfcore::annotation::{Annotation, AnnotationKind, TEXT_MARK_LINE_WIDTH, UNDERLINE_GAP};
 use pdfcore::prelude::{PageIndex, Point, Rect};
 
-use crate::pdf_index::{page_annotations, PdfObjectRef};
+use crate::pdf_index::{annotation_index, PageAnnotations, PdfObjectRef};
 
 // ============================================================ 对外类型
 
@@ -200,22 +200,17 @@ pub fn write_incremental_with_meta(
 }
 
 fn inline_deleted_counts(
-    source: &std::path::Path,
+    pages: &[PageAnnotations],
     inline: &crate::pdf_patch::InlineChanges,
-    page_count: usize,
 ) -> WritebackResult<Vec<usize>> {
-    if inline.deletes.is_empty() {
-        return Ok(vec![0; page_count]);
-    }
-    let bytes = std::fs::read(source)
-        .map_err(|error| WritebackError::Io(format!("读取源文件失败：{error}")))?;
-    let pages = crate::pdf_index::page_annotations(&bytes).map_err(WritebackError::Invalid)?;
-    let mut counts = vec![0usize; page_count];
+    let mut counts = vec![0usize; pages.len()];
     for delete in &inline.deletes {
         let page = pages
             .get(delete.page as usize)
             .ok_or_else(|| WritebackError::Invalid(format!("页号 {} 越界", delete.page)))?;
         let supported = page
+            .as_ref()
+            .map_err(|e| WritebackError::Invalid(e.clone()))?
             .iter()
             .filter(|entry| entry.visible_supported())
             .count();
@@ -289,11 +284,17 @@ fn write_with_mode(
     let ffi = Ffi::load()?;
     let source_bytes = std::fs::read(&spec.source)
         .map_err(|error| WritebackError::Io(format!("读取源文件失败：{error}")))?;
-    let page_entries = page_annotations(&source_bytes)
+    let page_entries = annotation_index(&source_bytes)
         .map_err(|error| WritebackError::Invalid(format!("解析注释对象号失败：{error}")))?;
     let mut locations: HashMap<PdfObjectRef, (usize, usize)> = HashMap::new();
     let mut popups: HashMap<PdfObjectRef, PdfObjectRef> = HashMap::new();
     for (page, entries) in page_entries.iter().enumerate() {
+        let entries = match entries {
+            Ok(entries) => entries,
+            // 增量写回只修改指定页。全量重写时每页都要有可靠索引。
+            Err(_) if incremental => continue,
+            Err(e) => return Err(WritebackError::Invalid(e.clone())),
+        };
         for (index, entry) in entries.iter().enumerate() {
             if let Some(reference) = entry.reference {
                 locations.insert(reference, (page, index));
@@ -316,6 +317,22 @@ fn write_with_mode(
             page_updates.entry(page).or_default().push(update);
         }
     }
+    // 删除统一在保存后用 pdf_patch 改页对象；这里只校验对象存在。
+    let mut deleted_counts = inline_deleted_counts(&page_entries, inline)?;
+    for reference in &spec.deletes {
+        let Some(&(page, _)) = locations.get(reference) else {
+            return Err(WritebackError::Invalid(format!(
+                "要删除的注释对象 {reference:?} 不在当前 PDF 中（可能已被外部修改）"
+            )));
+        };
+        deleted_counts[page] += 1;
+        if let Some(popup) = popups.get(reference) {
+            if let Some(&(popup_page, _)) = locations.get(popup) {
+                deleted_counts[popup_page] += 1;
+            }
+        }
+    }
+
     let source = CString::new(spec.source.to_string_lossy().as_ref())
         .map_err(|_| WritebackError::Invalid("源路径含 NUL 字节".to_string()))?;
 
@@ -351,23 +368,11 @@ fn write_with_mode(
 
         let page_count = (ffi.page_count)(document).max(0) as usize;
 
-        expected = vec![0usize; page_count];
-        // 删除统一在保存后用 pdf_patch 改页对象；这里只校验对象存在。
-        let mut deleted_counts = inline_deleted_counts(&spec.source, inline, page_count)?;
-        for reference in &spec.deletes {
-            let Some(&(page, _)) = locations.get(reference) else {
-                return Err(WritebackError::Invalid(format!(
-                    "要删除的注释对象 {reference:?} 不在当前 PDF 中（可能已被外部修改）"
-                )));
-            };
-            deleted_counts[page] += 1;
-            if let Some(popup) = popups.get(reference) {
-                if let Some(&(popup_page, _)) = locations.get(popup) {
-                    deleted_counts[popup_page] += 1;
-                }
-            }
+        if page_count != page_entries.len() {
+            (ffi.close_document)(document);
+            return Err(WritebackError::Invalid("注释索引与 PDF 页数不一致".into()));
         }
-
+        expected = vec![0usize; page_count];
         // 写之前先确认页号合法，避免写了一半才失败
         for page in &spec.pages {
             let index = page.page.get() as usize;
@@ -397,11 +402,10 @@ fn write_with_mode(
                         message: format!("第 {} 页加载失败", index + 1),
                     });
                 }
-                source_counts.push((ffi.annot_count)(handle).max(0) as usize);
+                source_counts.push(checked_count(&ffi, document, handle, index)?);
                 (ffi.close_page)(handle);
             }
-            let inline_deletes = inline_deleted_counts(&spec.source, inline, page_count)?;
-            for (slot, deleted) in source_counts.iter_mut().zip(inline_deletes) {
+            for (slot, deleted) in source_counts.iter_mut().zip(deleted_counts) {
                 *slot = slot.saturating_sub(deleted);
             }
             let mut new_markups = Vec::new();
@@ -516,30 +520,6 @@ fn write_with_mode(
             if !spec.deletes.is_empty() {
                 bytes = crate::pdf_patch::append_deletes(&bytes, &spec.deletes)
                     .map_err(WritebackError::Invalid)?;
-                let pages = crate::pdf_index::page_objects(&source_bytes)
-                    .map_err(WritebackError::Invalid)?;
-                let mut page_of: HashMap<PdfObjectRef, usize> = HashMap::new();
-                let mut popups: HashMap<PdfObjectRef, PdfObjectRef> = HashMap::new();
-                for (page, object) in pages.iter().enumerate() {
-                    for entry in &object.annots {
-                        if let Some(reference) = entry.reference {
-                            page_of.insert(reference, page);
-                            if let Some(popup) = entry.popup {
-                                popups.insert(reference, popup);
-                            }
-                        }
-                    }
-                }
-                for reference in &spec.deletes {
-                    if let Some(&page) = page_of.get(reference) {
-                        source_counts[page] = source_counts[page].saturating_sub(1);
-                    }
-                    if let Some(popup) = popups.get(reference) {
-                        if let Some(&page) = page_of.get(popup) {
-                            source_counts[page] = source_counts[page].saturating_sub(1);
-                        }
-                    }
-                }
             }
             if !new_markups.is_empty() || !new_inks.is_empty() || !new_notes.is_empty() {
                 bytes = crate::pdf_patch::append_new_annotations(
@@ -585,7 +565,7 @@ fn write_with_mode(
                     message: format!("第 {} 页加载失败", index + 1),
                 });
             }
-            let count = (ffi.annot_count)(handle).max(0) as usize;
+            let count = checked_count(&ffi, document, handle, index)?;
             let wanted = desired.get(&(index as u32));
             let mut present: std::collections::HashSet<u64> = std::collections::HashSet::new();
             if let Some(updates) = page_updates.get(&index) {
@@ -709,7 +689,29 @@ fn modified_by_ref(meta: &AnnotationMetadata) -> HashMap<PdfObjectRef, i64> {
 ///
 /// 同样要求调用方已初始化 PDFium，且只在子进程/串行测试里调用。
 pub fn count_annotations(path: &Path) -> WritebackResult<Vec<usize>> {
-    let ffi = Ffi::load()?;
+    count_with_ffi(path, &Ffi::load()?)
+}
+
+/// 负数是 PDFium 计数失败。出错时释放当前页面和文档，调用方必须直接返回。
+unsafe fn checked_count(
+    ffi: &Ffi,
+    document: *mut c_void,
+    page: *mut c_void,
+    index: usize,
+) -> WritebackResult<usize> {
+    let count = (ffi.annot_count)(page);
+    if count < 0 {
+        (ffi.close_page)(page);
+        (ffi.close_document)(document);
+        return Err(WritebackError::Pdfium {
+            stage: "FPDFPage_GetAnnotCount",
+            message: format!("第 {} 页注释计数失败", index + 1),
+        });
+    }
+    Ok(count as usize)
+}
+
+fn count_with_ffi(path: &Path, ffi: &Ffi) -> WritebackResult<Vec<usize>> {
     let c_path = CString::new(path.to_string_lossy().as_ref())
         .map_err(|_| WritebackError::Invalid("路径含 NUL 字节".to_string()))?;
     unsafe {
@@ -731,7 +733,7 @@ pub fn count_annotations(path: &Path) -> WritebackResult<Vec<usize>> {
                     message: format!("第 {} 页加载失败", index + 1),
                 });
             }
-            counts.push((ffi.annot_count)(page).max(0) as usize);
+            counts.push(checked_count(ffi, document, page, index as usize)?);
             (ffi.close_page)(page);
         }
         (ffi.close_document)(document);
@@ -1120,36 +1122,7 @@ unsafe fn save(ffi: &Ffi, document: *mut c_void, incremental: bool) -> Writeback
 }
 
 fn verify_counts(spec: &WritebackSpec, expected: &[usize], ffi: &Ffi) -> WritebackResult<()> {
-    let counts = {
-        let c_path = CString::new(spec.output.to_string_lossy().as_ref())
-            .map_err(|_| WritebackError::Invalid("输出路径含 NUL 字节".to_string()))?;
-        unsafe {
-            let document = (ffi.load_document)(c_path.as_ptr(), std::ptr::null());
-            if document.is_null() {
-                return Err(WritebackError::Pdfium {
-                    stage: "verify/FPDF_LoadDocument",
-                    message: "保存结果打不开".to_string(),
-                });
-            }
-            let page_count = (ffi.page_count)(document).max(0) as usize;
-            let mut counts = Vec::with_capacity(page_count);
-            for index in 0..page_count as c_int {
-                let page = (ffi.load_page)(document, index);
-                if page.is_null() {
-                    (ffi.close_document)(document);
-                    return Err(WritebackError::Pdfium {
-                        stage: "verify/FPDF_LoadPage",
-                        message: format!("第 {} 页", index + 1),
-                    });
-                }
-                counts.push((ffi.annot_count)(page).max(0) as usize);
-                (ffi.close_page)(page);
-            }
-            (ffi.close_document)(document);
-            counts
-        }
-    };
-
+    let counts = count_with_ffi(&spec.output, ffi)?;
     if counts.len() != expected.len() {
         return Err(WritebackError::Pdfium {
             stage: "verify",
