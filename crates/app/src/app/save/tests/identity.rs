@@ -206,3 +206,65 @@ fn single_stroke_export_cannot_truncate_a_multipath_original() {
     let access = app.annotation_access(app.annotations.get(id).unwrap());
     assert!(!access.move_ink && !access.restyle);
 }
+
+#[test]
+fn escaped_contents_clear_and_update_in_inline_and_indirect_annotations() {
+    with_annotations(|app, pdf| {
+        let a = id_for(app, "alpha");
+        let ink = id_for(app, "two strokes");
+        assert!(app.commit_body_edit(FloatOwner::Annotation(a), ""));
+        assert!(app.commit_body_edit(FloatOwner::Annotation(ink), ""));
+        app.save_in_place_now().unwrap();
+        for id in [a, ink] {
+            assert_eq!(app.annotations.get(id).unwrap().body, None);
+        }
+        assert!(app.commit_body_edit(FloatOwner::Annotation(a), "内联\n第二行"));
+        assert!(app.commit_body_edit(FloatOwner::Annotation(ink), "墨迹 🖋"));
+        app.save_in_place_now().unwrap();
+        app.open(pdf, None);
+        assert!(app
+            .annotation_pdf
+            .inline_refs
+            .contains_key(&id_for(app, "内联\n第二行")));
+        assert!(app
+            .annotations
+            .get(id_for(app, "墨迹 🖋"))
+            .unwrap()
+            .pdf_ref
+            .is_some());
+    });
+}
+
+#[test]
+fn missing_owned_body_update_rolls_back_both_files_and_can_retry() {
+    with_annotations(|app, pdf| {
+        assert!(app.add_note_annotation(
+            PageIndex::FIRST,
+            Rect::new(40.0, 40.0, 18.0, 18.0),
+            "old"
+        ));
+        add_text_preview(app, "preview");
+        app.save_in_place_now().unwrap();
+        let notes = persist::sidecar_path(pdf);
+        let before = (fs::read(pdf).unwrap(), fs::read(&notes).unwrap());
+        let id = id_for(app, "old");
+        let reference = app.annotations.get(id).unwrap().pdf_ref.unwrap();
+        assert!(app.commit_body_edit(FloatOwner::Annotation(id), "new"));
+        // 模拟正文差分遗漏，条数与 ID 仍全部一致。
+        app.annotation_pdf
+            .opened_pdf_bodies
+            .insert(reference, Some("new".into()));
+        app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+        let err = app.save_in_place_now().unwrap_err();
+        assert!(err.contains("正文不一致"), "{err}");
+        assert_eq!((fs::read(pdf).unwrap(), fs::read(&notes).unwrap()), before);
+        assert!(app.is_dirty());
+        assert_eq!(id_for(app, "new"), id);
+        app.annotation_pdf
+            .opened_pdf_bodies
+            .insert(reference, Some("old".into()));
+        app.save_in_place_now().unwrap();
+        assert!(!app.is_dirty());
+        assert_eq!(id_for(app, "new"), id);
+    });
+}

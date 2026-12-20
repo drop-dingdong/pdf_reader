@@ -672,7 +672,7 @@ pub(crate) fn balanced_end(bytes: &[u8], start: usize) -> Option<usize> {
     while index < bytes.len() {
         match bytes[index] {
             b'%' => {
-                while index < bytes.len() && bytes[index] != b'\n' {
+                while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
                     index += 1;
                 }
             }

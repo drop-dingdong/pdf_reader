@@ -5,7 +5,7 @@ use backend_pdfium::{
     readback::Readback,
     PdfiumBackend,
 };
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub(super) enum LoadRequest<'a> {
     Open {
@@ -16,7 +16,7 @@ pub(super) enum LoadRequest<'a> {
         plan: SavePlan,
         data: &'a str,
         annotation_count: usize,
-        owned_ids: BTreeSet<u64>,
+        owned_bodies: BTreeMap<u64, (PageIndex, Option<&'a str>)>,
     },
 }
 
@@ -142,15 +142,22 @@ impl PreparedDocument {
             LoadRequest::AfterSave {
                 plan,
                 annotation_count,
-                owned_ids,
+                owned_bodies,
                 ..
             } => {
-                let found: BTreeSet<_> = readback
-                    .annotations
-                    .iter()
-                    .filter_map(|item| item.id)
-                    .collect();
-                if owned_ids != found || annotation_count != readback.annotations.len() {
+                let mut remaining = owned_bodies;
+                for annotation in &readback.annotations {
+                    if let Some(id) = annotation.id {
+                        if remaining.remove(&id)
+                            != Some((annotation.page, annotation.body.as_deref()))
+                        {
+                            return Err(CoreError::CorruptDocument(format!(
+                                "保存后注释 #{id} 的标识、页码或正文不一致，已中止提交"
+                            )));
+                        }
+                    }
+                }
+                if !remaining.is_empty() || annotation_count != readback.annotations.len() {
                     return Err(CoreError::CorruptDocument(
                         "保存前后的注释数量或标识不一致，已中止提交".into(),
                     ));

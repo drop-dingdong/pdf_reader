@@ -410,7 +410,7 @@ fn export_with_refs_and_executable(
 
     // 临时文件放在目标同目录：rename 必须同文件系统才是原子的
     let temporary = temporary_path(output);
-    let _ = std::fs::remove_file(&temporary);
+    crate::private_file::create(&temporary).map_err(|e| format!("创建导出暂存文件失败：{e}"))?;
 
     // 导出副本也用增量：保留源文件的对象流/外部注释结构。
     // 用户实测：全量重写 Adobe 的 PDF 后，Okular 另存会报“文件有问题”。
@@ -444,9 +444,10 @@ fn run_child_refs(
         std::process::id(),
         unique_suffix()
     ));
-    std::fs::write(
+    crate::private_file::write(
         &job_path,
-        job_json_with_refs_and_inline(pdf, temporary, items, updates, deletes, inline, incremental),
+        job_json_with_refs_and_inline(pdf, temporary, items, updates, deletes, inline, incremental)
+            .as_bytes(),
     )
     .map_err(|error| format!("写 job {} 失败：{error}", job_path.display()))?;
     let child = std::process::Command::new(executable)
@@ -519,7 +520,7 @@ pub fn stage_in_place_with_refs_and_inline(
         .unwrap_or_else(std::env::current_exe)
         .map_err(|error| format!("找不到自身可执行文件：{error}"))?;
     let temporary = temporary_path(&pdf);
-    let _ = std::fs::remove_file(&temporary);
+    crate::private_file::create(&temporary).map_err(|e| format!("创建写回暂存文件失败：{e}"))?;
     if let Err(error) = run_child_refs(
         &executable,
         &pdf,

@@ -25,8 +25,7 @@ pub fn append_content_updates(
     for (reference, body) in updates {
         let dict = object_dict(pdf, *reference)?
             .ok_or_else(|| format!("对象 {reference:?} 不在源文件里"))?;
-        let dict = replace_contents(&dict, body.as_deref())?;
-        let dict = stamp_modified(&dict, modified.get(reference).copied())?;
+        let dict = replace_contents(&dict, body.as_deref(), modified.get(reference).copied())?;
         let offset = out.len();
         out.extend_from_slice(format!("{} {} obj\n", reference.num, reference.gen).as_bytes());
         out.extend_from_slice(&dict);
@@ -68,95 +67,77 @@ pub fn append_content_updates(
     Ok(out)
 }
 
-/// 替换/删除注释字典的 `/Contents`；其它键原样保留。
-fn replace_contents(dict: &[u8], body: Option<&str>) -> Result<Vec<u8>, String> {
-    if !dict.starts_with(b"<<") || !dict.ends_with(b">>") {
-        return Err("注释对象不是字典".to_string());
+/// PDF 名称里的 #xx 表示一个字节。只比较键，不改写字符串或嵌套对象中的同名内容。
+fn name_is(mut encoded: &[u8], name: &[u8]) -> bool {
+    for &expected in name {
+        let Some((&first, rest)) = encoded.split_first() else {
+            return false;
+        };
+        let byte = if first == b'#' {
+            let [hi, lo, tail @ ..] = rest else {
+                return false;
+            };
+            let (Some(h), Some(l)) = ((*hi as char).to_digit(16), (*lo as char).to_digit(16))
+            else {
+                return false;
+            };
+            encoded = tail;
+            (h * 16 + l) as u8
+        } else {
+            encoded = rest;
+            first
+        };
+        if byte != expected {
+            return false;
+        }
     }
-    let mut index = 2;
-    let close = dict.len() - 2;
-    let mut old_range = None;
-    while index < close {
-        skip_space(dict, &mut index);
-        if index >= close {
-            break;
-        }
-        if dict[index] != b'/' {
-            return Err("注释字典里出现非键 token".to_string());
-        }
-        let key_start = index;
-        index += 1;
-        while index < close && !is_delimiter(dict[index]) {
-            index += 1;
-        }
-        let key = &dict[key_start..index];
-        skip_space(dict, &mut index);
-        let value_end = value_end(dict, index)?;
-        if key == b"/Contents" {
-            old_range = Some((key_start, value_end));
-            break;
-        }
-        index = value_end;
-    }
-
-    let mut out = Vec::with_capacity(dict.len() + 64);
-    match old_range {
-        Some((start, end)) => {
-            out.extend_from_slice(&dict[..start]);
-            out.extend_from_slice(&dict[end..]);
-        }
-        None => out.extend_from_slice(dict),
-    }
-    if let Some(body) = body {
-        let insert_at = out.len() - 2;
-        let hex = utf16_hex(body);
-        out.splice(
-            insert_at..insert_at,
-            format!(" /Contents <{hex}>").into_bytes(),
-        );
-    }
-    stamp_modified(&out, None)
+    encoded.is_empty()
 }
 
-/// 更新注释字典的 `/M`（修改时间）；没有就插入。
-fn stamp_modified(dict: &[u8], modified: Option<i64>) -> Result<Vec<u8>, String> {
+/// 移除所有顶层正文和修改时间（包括转义和重复键），再写入唯一的新值。
+fn replace_contents(
+    dict: &[u8],
+    body: Option<&str>,
+    modified: Option<i64>,
+) -> Result<Vec<u8>, String> {
     if !dict.starts_with(b"<<") || !dict.ends_with(b">>") {
         return Err("注释对象不是字典".to_string());
+    }
+    let mut out = Vec::with_capacity(dict.len() + 64);
+    let mut index = 2;
+    let close = dict.len() - 2;
+    let mut keep_from = 0;
+    while index < close {
+        skip_space(dict, &mut index);
+        if index == close {
+            break;
+        }
+        if index > close || dict[index] != b'/' {
+            return Err("注释字典里出现非键 token".to_string());
+        }
+        let start = index;
+        index = token_end(dict, start + 1);
+        let key = &dict[start + 1..index];
+        skip_space(dict, &mut index);
+        let end = value_end(dict, index)?;
+        if end > close || end <= index {
+            return Err("注释字典的值不完整".into());
+        }
+        if name_is(key, b"Contents") || name_is(key, b"M") {
+            out.extend_from_slice(&dict[keep_from..start]);
+            out.push(b' ');
+            keep_from = end;
+        }
+        index = end;
+    }
+    out.extend_from_slice(&dict[keep_from..close]);
+    if let Some(body) = body {
+        out.extend_from_slice(format!(" /Contents <{}>", utf16_hex(body)).as_bytes());
     }
     let date = modified
         .map(pdf_date_from_secs)
         .unwrap_or_else(pdf_date_now);
-    let value = format!("/M ({date})");
-    let mut index = 2;
-    let close = dict.len() - 2;
-    while index < close {
-        skip_space(dict, &mut index);
-        if index >= close {
-            break;
-        }
-        if dict[index] != b'/' {
-            break;
-        }
-        let start = index;
-        index += 1;
-        while index < close && !is_delimiter(dict[index]) {
-            index += 1;
-        }
-        let key = &dict[start..index];
-        skip_space(dict, &mut index);
-        let end = value_end(dict, index)?;
-        if key == b"/M" {
-            let mut out = Vec::with_capacity(dict.len() + value.len());
-            out.extend_from_slice(&dict[..start]);
-            out.extend_from_slice(value.as_bytes());
-            out.extend_from_slice(&dict[end..]);
-            return Ok(out);
-        }
-        index = end;
-    }
-    let mut out = dict.to_vec();
-    let insert_at = out.len() - 2;
-    out.splice(insert_at..insert_at, format!(" {value}").into_bytes());
+    out.extend_from_slice(format!(" /M ({date})>>").as_bytes());
     Ok(out)
 }
 
@@ -190,7 +171,7 @@ fn value_end(bytes: &[u8], mut index: usize) -> Result<usize, String> {
             }
             Ok(index)
         }
-        Some(b'<') if bytes.get(index + 1) == Some(&b'<') => balanced(bytes, index, b'<', b'>'),
+        Some(b'<') if bytes.get(index + 1) == Some(&b'<') => balanced(bytes, index),
         Some(b'<') => {
             index += 1;
             while index < bytes.len() && bytes[index] != b'>' {
@@ -198,7 +179,7 @@ fn value_end(bytes: &[u8], mut index: usize) -> Result<usize, String> {
             }
             Ok((index + 1).min(bytes.len()))
         }
-        Some(b'[') => balanced(bytes, index, b'[', b']'),
+        Some(b'[') => balanced(bytes, index),
         Some(b'/') => {
             index += 1;
             while index < bytes.len() && !is_delimiter(bytes[index]) {
@@ -235,21 +216,9 @@ fn token_end(bytes: &[u8], start: usize) -> usize {
     index
 }
 
-fn balanced(bytes: &[u8], start: usize, open: u8, close: u8) -> Result<usize, String> {
-    let mut index = start;
-    let mut depth = 0usize;
-    while index < bytes.len() {
-        if bytes[index] == open {
-            depth += 1;
-        } else if bytes[index] == close {
-            depth -= 1;
-            if depth == 0 {
-                return Ok(index + 1);
-            }
-        }
-        index += 1;
-    }
-    Err("括号不配对".to_string())
+fn balanced(bytes: &[u8], start: usize) -> Result<usize, String> {
+    // 与读取页索引时使用同一个扫描器，忽略字符串和注释里的括号。
+    crate::pdf_index::balanced_end(bytes, start).ok_or_else(|| "括号不配对".to_owned())
 }
 
 fn skip_space(bytes: &[u8], index: &mut usize) {
@@ -257,7 +226,7 @@ fn skip_space(bytes: &[u8], index: &mut usize) {
         if bytes[*index].is_ascii_whitespace() {
             *index += 1;
         } else if bytes[*index] == b'%' {
-            while *index < bytes.len() && bytes[*index] != b'\n' {
+            while *index < bytes.len() && !matches!(bytes[*index], b'\n' | b'\r') {
                 *index += 1;
             }
         } else {
@@ -367,7 +336,7 @@ fn rewrite_annots(
     let value_start = cursor;
     let value_end = value_end(dict, cursor)?;
     let (array, replace_start, replace_end) = if dict.get(value_start) == Some(&b'[') {
-        let end = balanced(dict, value_start, b'[', b']')?;
+        let end = balanced(dict, value_start)?;
         (dict[value_start + 1..end - 1].to_vec(), value_start, end)
     } else {
         let mut ref_cursor = value_start;
@@ -413,7 +382,7 @@ fn split_entries(array: &[u8]) -> Result<Vec<Vec<u8>>, String> {
             break;
         }
         if array[index..].starts_with(b"<<") {
-            let end = balanced(array, index, b'<', b'>')?;
+            let end = balanced(array, index)?;
             entries.push(array[index..end].to_vec());
             index = end;
         } else {
@@ -588,7 +557,7 @@ fn append_annots(pdf: &[u8], dict: &[u8], new_refs: &[PdfObjectRef]) -> Result<V
     let value_start = cursor;
     let value_end = value_end(dict, cursor)?;
     let (array, replace_start, replace_end) = if dict.get(value_start) == Some(&b'[') {
-        let end = balanced(dict, value_start, b'[', b']')?;
+        let end = balanced(dict, value_start)?;
         (dict[value_start + 1..end - 1].to_vec(), value_start, end)
     } else {
         let mut ref_cursor = value_start;
@@ -1541,7 +1510,7 @@ impl RemovedAnnotation {
 
     /// 内联正文需要在放回页数组之前更新。
     pub fn set_inline_body(&mut self, body: Option<&str>) -> Result<(), String> {
-        self.entry = replace_contents(&self.entry, body)?;
+        self.entry = replace_contents(&self.entry, body, None)?;
         Ok(())
     }
 }
@@ -1667,7 +1636,7 @@ fn patch_page_annotations(
                     update.position
                 ));
             }
-            raw[raw_index] = replace_contents(&raw[raw_index], update.body.as_deref())?;
+            raw[raw_index] = replace_contents(&raw[raw_index], update.body.as_deref(), None)?;
         }
         for annotation in restored.iter().filter(|a| a.page as usize == page_index) {
             if let Some(reference) = annotation.reference() {
@@ -1711,7 +1680,7 @@ fn annots_entries(pdf: &[u8], dict: &[u8]) -> Result<AnnotsEntries, String> {
     let start = cursor;
     let end = value_end(dict, cursor)?;
     let array = if dict.get(start) == Some(&b'[') {
-        let close = balanced(dict, start, b'[', b']')?;
+        let close = balanced(dict, start)?;
         dict[start + 1..close - 1].to_vec()
     } else {
         let mut ref_cursor = start;
@@ -1758,4 +1727,42 @@ pub fn pdf_author() -> Option<String> {
 
 fn pdf_text(value: &str) -> String {
     format!("<{}>", utf16_hex(value))
+}
+
+#[cfg(test)]
+mod contents_tests {
+    use super::*;
+
+    #[test]
+    fn escaped_top_level_keys_are_replaced_without_touching_nested_values() {
+        let dict = b"<< /A << /Contents (nested ] >>) /M (inner) >> /B [(lit) <ff>] /Conten#74s (old) /Contents 7 0 R /#4d (old-date) /#4D (again) /ContentsExtra (keep) >>";
+        let result = replace_contents(dict, Some("汉"), Some(0)).unwrap();
+        let text = std::str::from_utf8(&result).unwrap();
+        assert!(text.contains("/A << /Contents (nested ] >>) /M (inner) >> /B [(lit) <ff>]"));
+        assert!(text.contains("/ContentsExtra (keep)"));
+        assert!(text.contains("/Contents <FEFF6C49>"));
+        assert!(text.contains(&format!("/M ({})", pdf_date_from_secs(0))));
+        for unwanted in ["old", "7 0 R", "again", "#4d", "#4D", "Conten#74s"] {
+            assert!(!text.contains(unwanted), "{text}");
+        }
+        let cleared = replace_contents(&result, None, Some(1)).unwrap();
+        assert_eq!(
+            String::from_utf8(cleared)
+                .unwrap()
+                .matches("/Contents ")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn truncated_annotation_values_fail_closed() {
+        for dict in [
+            b"<< /Contents >>".as_slice(),
+            b"<< /Contents (bad >>",
+            b"<< /Contents [1 >>",
+        ] {
+            assert!(replace_contents(dict, None, None).is_err());
+        }
+    }
 }

@@ -224,7 +224,7 @@ cargo run -p app -- --sample annotations "$d/ink.pdf"
 cargo run -p app -- "$d/inline.pdf"
 ```
 
-1. **内联便签**。侧栏应有 alpha、beta 两条内联便签和一条墨迹。「仅只读」不应选中这两条便签。
+1. **内联便签**。侧栏应有 alpha、beta 两条内联便签和一条墨迹。缩窄侧栏，点「注释 → 筛选 → 仅只读」，这两条可编辑便签应从列表隐藏。
    关闭筛选，修改 beta 正文并按 Ctrl+Enter 提交，删除 alpha，按 Ctrl+S。
    留在同一窗口，连续按两次 Ctrl+Z，先恢复 alpha，再让 beta 恢复原文。
    两次 Ctrl+Shift+Z 应重新修改 beta、删除 alpha。再撤销两次，保存并重开，核对两条原文和墨迹均在。
@@ -241,6 +241,25 @@ PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test -p app --lib save::t
 
 `python3 scripts/make_inline_sample.py [out.pdf]` 生成含直接 `/Annots` 字典的高亮注释，
 用于验证外部内联注释的正文编辑/删除。
+
+### 正文与暂存完整性
+
+重新生成独立样本，避免沿用已经写回过的普通字段。样本的 alpha 便签和 two strokes 墨迹使用转义字段名。
+
+```bash
+d=$(mktemp -d)
+cargo run -p app -- --sample annotations "$d/check.pdf"
+cargo run -p app -- "$d/check.pdf"
+```
+
+1. 分别清空 alpha 与 two strokes 的正文，每次按 Ctrl+Enter 提交。按 Ctrl+S，退出并重开。
+   两条注释仍在，正文为空，beta 不变。给其中一条写入多行中文，再保存重开核对。
+2. 暂存替换、回滚、权限和读回漏写由自动化测试注入故障，无需人工改动保存中的文件。
+
+```bash
+cargo build -p app
+PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test -p app --lib save::tests::
+```
 
 ## 数据保存的连续操作验收
 

@@ -28,6 +28,7 @@ pub(crate) mod json;
 pub mod markdown;
 pub mod math;
 pub mod persist;
+mod private_file;
 pub mod settings;
 pub mod view;
 pub mod writeback;

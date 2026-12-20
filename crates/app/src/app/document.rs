@@ -73,11 +73,16 @@ impl PdfReaderApp {
             plan,
             data,
             annotation_count: self.annotations.len(),
-            owned_ids: self
+            owned_bodies: self
                 .annotations
                 .iter()
                 .filter(|item| !self.annotation_pdf.external_ids.contains(&item.id))
-                .map(|item| item.id.get())
+                .map(|item| {
+                    (
+                        item.id.get(),
+                        (item.page, item.body.as_deref().filter(|s| !s.is_empty())),
+                    )
+                })
                 .collect(),
         };
         let document = PreparedDocument::read(path, self.session.as_mut(), request)?;

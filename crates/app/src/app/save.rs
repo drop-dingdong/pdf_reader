@@ -49,17 +49,13 @@ impl PdfReaderApp {
     ///
     /// qpdf 退出码：0 正常，3 有警告；两者放行并记录。其它错误拒绝替换，
     /// 避免把最新版本换成结构性损坏的文件。qpdf 不存在时只记录跳过，不阻断保存。
-    fn check_staged_pdf(
-        &mut self,
-        path: &std::path::Path,
-        label: &str,
-    ) -> std::result::Result<(), String> {
+    fn check_staged_pdf(&mut self, bytes: &[u8], label: &str) -> std::result::Result<(), String> {
         if std::env::var_os("CHECK_PDF_FILE").is_none() {
             return Ok(());
         }
         // 旧流程直接对目标目录里的隐藏暂存名跑 qpdf，实测会 Permission denied；
         // 复制到系统临时目录后再检查即可通过。差别在 qpdf 打开的文件路径/文件系统
-        // 语义，不是 PDF 内容。副本保持 fs::copy 默认权限，不额外 chmod。
+        // 语义。检查副本也必须按私有权限独占创建。
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -68,13 +64,12 @@ impl PdfReaderApp {
             "pdf-reader-qpdf-check-{}-{suffix}.pdf",
             std::process::id()
         ));
-        if let Err(error) = std::fs::copy(path, &check_path) {
+        if let Err(error) = crate::private_file::write(&check_path, bytes) {
             self.push_message_log(&format!(
                 "qpdf 检查副本创建失败，跳过完整性检查：{label}（{error}）"
             ));
             return Ok(());
         }
-        // 不在这里 set_permissions；fs::copy 的默认权限已足够。副本不可读时只跳过。
         let output = match std::process::Command::new("qpdf")
             .arg("--check")
             .arg(&check_path)
@@ -242,7 +237,7 @@ impl PdfReaderApp {
             .unwrap_or_else(|| "文档".to_string());
         let text = crate::annotations_md::render(&file_name, &rows, unix_now());
         let target = annotation_summary_path(&pdf);
-        match std::fs::write(&target, text) {
+        match crate::private_file::write(&target, text.as_bytes()) {
             Ok(()) => {
                 self.message = format!("已导出 {} 条注释摘要 → {}", rows.len(), target.display())
             }
@@ -458,8 +453,13 @@ impl PdfReaderApp {
                 &inline,
                 pages,
             )?;
-            pdf.use_temporary(output);
-            document::PdfSource::read(pdf.path()).map_err(|e| format!("无法读取暂存 PDF：{e}"))?
+            pdf.use_temporary(output)?;
+            let written = document::PdfSource::read(pdf.path())
+                .map_err(|e| format!("无法读取暂存 PDF：{e}"))?;
+            if !written.bytes.starts_with(&snapshot.bytes) {
+                return Err("增量写回结果与打开的 PDF 快照不一致，已停止保存".into());
+            }
+            written
         };
         // 即使只改了注释，增量写回也会改变 PDF 指纹。最终字节确定后再生成配套 JSON。
         let data = if plan.writes_target_data() {
@@ -496,7 +496,7 @@ impl PdfReaderApp {
             String::new()
         };
         self.check_staged_pdf(
-            pdf.path(),
+            &expected.bytes,
             if in_place {
                 "原地写入"
             } else {

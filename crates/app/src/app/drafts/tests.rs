@@ -1,7 +1,7 @@
 use super::Draft;
 use crate::app::{
     replay::samples::Sample,
-    test_support::{add_text_preview, reader, Scratch},
+    test_support::{add_text_preview, click, frame, reader, Scratch},
     *,
 };
 
@@ -34,17 +34,6 @@ fn note() -> NoteDraft {
         rect: Rect::new(10.0, 20.0, 18.0, 18.0),
         text: "新便签".into(),
     }
-}
-
-fn frame(app: &mut PdfReaderApp, ctx: &egui::Context, input: egui::RawInput) -> bool {
-    let output = ctx.run_ui(input, |ui| app.frame(ui));
-    let stopped = output.viewport_output.values().any(|v| {
-        v.commands
-            .iter()
-            .any(|cmd| matches!(cmd, egui::ViewportCommand::CancelClose))
-    });
-    output.drop_without_applying_deltas();
-    stopped
 }
 
 fn escape() -> egui::RawInput {
@@ -270,38 +259,6 @@ fn empty_and_unchanged_inputs_do_not_prompt() {
     app.request_open("B.pdf".into());
     assert!(app.pending_open.is_some());
     assert!(app.save_flow.pending_edit_action.is_none());
-}
-
-// 点击实际绘制出的按钮，覆盖草稿确认框到文档保存框的跨帧切换。
-fn click(app: &mut PdfReaderApp, ctx: &egui::Context, label: &str) {
-    let mut button = None;
-    for _ in 0..3 {
-        let output = ctx.run_ui(Default::default(), |ui| app.frame(ui));
-        button = output.shapes.iter().find_map(|item| match &item.shape {
-            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
-            _ => None,
-        });
-        output.drop_without_applying_deltas();
-    }
-    let pos = button.unwrap_or_else(|| panic!("找不到按钮 {label}"));
-    for pressed in [true, false] {
-        frame(
-            app,
-            ctx,
-            egui::RawInput {
-                events: vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                ..Default::default()
-            },
-        );
-    }
 }
 
 #[test]

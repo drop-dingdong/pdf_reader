@@ -53,3 +53,46 @@ pub(super) fn add_text_preview(app: &mut PdfReaderApp, text: &str) {
         true,
     );
 }
+
+pub(super) fn frame(app: &mut PdfReaderApp, ctx: &egui::Context, input: egui::RawInput) -> bool {
+    let output = ctx.run_ui(input, |ui| app.frame(ui));
+    let stopped = output.viewport_output.values().any(|v| {
+        v.commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::CancelClose))
+    });
+    output.drop_without_applying_deltas();
+    stopped
+}
+
+// 在连续帧中点击实际绘制的按钮或菜单项。
+pub(super) fn click(app: &mut PdfReaderApp, ctx: &egui::Context, label: &str) {
+    let mut button = None;
+    for _ in 0..3 {
+        let output = ctx.run_ui(Default::default(), |ui| app.frame(ui));
+        button = output.shapes.iter().find_map(|item| match &item.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+    }
+    let pos = button.unwrap_or_else(|| panic!("找不到按钮 {label}"));
+    for pressed in [true, false] {
+        frame(
+            app,
+            ctx,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+}

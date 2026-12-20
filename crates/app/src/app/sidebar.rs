@@ -100,8 +100,8 @@ impl PdfReaderApp {
             .resizable(false)
             .exact_size(width)
             .show(ui, |ui| {
-                // 两个标签页：目录 / 自定义preview（Pin）。同一时刻只显示一个。
-                ui.horizontal(|ui| {
+                // 窄侧栏允许标签换行，避免最右侧的「注释」被裁掉。
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .selectable_label(self.sidebar_tab == SidebarPane::Outline, "目录")
                         .clicked()
@@ -171,13 +171,9 @@ impl PdfReaderApp {
             });
     }
 
-    /// 侧栏「注释」标签页：按页分组、类型/正文摘要、筛选与定位。
-    pub(super) fn draw_annotation_list(
-        &mut self,
-        ui: &mut egui::Ui,
-        session: &mut DocumentSession,
-    ) {
-        ui.horizontal(|ui| {
+    // 菜单与排序共用一行，搜索单独一行。窄侧栏也必须能打开筛选。
+    fn annotation_list_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("annotation-list-view")
                 .selected_text(self.annotation_view.label())
                 .width(88.0)
@@ -193,16 +189,6 @@ impl PdfReaderApp {
                         "最近修改",
                     );
                 });
-            ui.add(
-                egui::TextEdit::singleline(&mut self.annotation_search)
-                    .hint_text("搜索正文/作者")
-                    .desired_width(120.0),
-            );
-            if !self.annotation_search.is_empty()
-                && ui.small_button("×").on_hover_text("清空搜索").clicked()
-            {
-                self.annotation_search.clear();
-            }
             ui.menu_button("筛选", |ui| {
                 ui.checkbox(&mut self.annotation_show_highlight, "高亮");
                 ui.checkbox(&mut self.annotation_show_underline, "下划线");
@@ -214,6 +200,32 @@ impl PdfReaderApp {
                 ui.checkbox(&mut self.annotation_only_readonly, "仅只读");
             });
         });
+        ui.horizontal(|ui| {
+            let reserve = if self.annotation_search.is_empty() {
+                0.0
+            } else {
+                30.0
+            };
+            ui.add(
+                egui::TextEdit::singleline(&mut self.annotation_search)
+                    .hint_text("搜索正文/作者")
+                    .desired_width((ui.available_width() - reserve).max(40.0)),
+            );
+            if !self.annotation_search.is_empty()
+                && ui.small_button("×").on_hover_text("清空搜索").clicked()
+            {
+                self.annotation_search.clear();
+            }
+        });
+    }
+
+    /// 侧栏「注释」标签页：按页分组、类型/正文摘要、筛选与定位。
+    pub(super) fn draw_annotation_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &mut DocumentSession,
+    ) {
+        self.annotation_list_controls(ui);
         ui.separator();
 
         let query = self.annotation_search.trim().to_lowercase();
@@ -616,4 +628,29 @@ impl PdfReaderApp {
         // 悬浮条目 → 只显示临时浮窗（离开即关）；同时记录行矩形用于定位
         self.custom_hover = hovered;
     }
+}
+
+#[test]
+fn narrow_sidebar_keeps_readonly_filter_clickable() {
+    use crate::app::test_support::{click, reader, Scratch};
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = crate::app::replay::samples::Sample::Annotations
+        .write(&dir.0)
+        .unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    app.show_outline = true;
+    app.sidebar_width = SIDEBAR_MIN_WIDTH;
+    app.sidebar_tab = SidebarPane::Outline;
+    app.annotation_search = "alpha".into();
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "注释");
+    assert!(app.sidebar_tab == SidebarPane::Annotations);
+    click(&mut app, &ctx, "筛选");
+    click(&mut app, &ctx, "仅只读");
+    assert!(app.annotation_only_readonly);
 }

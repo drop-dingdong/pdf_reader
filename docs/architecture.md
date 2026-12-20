@@ -187,7 +187,7 @@ DocumentSession::request_page/request_tiles/request_region
 ```text
 取快照（新注释/正文更新/删除/内联/数据）
  → 暂存所有待写 JSON 及 PDF → 准备恢复副本 → 各文件复查后逐个替换（PDF 最后）
- → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证暂存字节、页数、页面几何、注释数量、内部 ID 与新 JSON
+ → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证暂存字节、页数、页面几何、注释数量、内部 ID、注释正文与新 JSON
  → 替换或重开失败时逆序恢复，保留旧会话和编辑；回滚失败时报告恢复副本路径
  → 重开：读回注释 + 重新配对对象号；保留历史并 reconcile；恢复预览/视图/脏位
 ```
@@ -295,6 +295,9 @@ app::compact::run_child → app --compact <in> <out>
 | INV-52 | 保存重开保留外部注释的会话 ID。内联修改使用源页位置，先于间接对象删除。外部正文、几何或可核对的对象引用不一致时回滚 | `inline_body_survives_new_ink_save_undo_and_redo`、`mixed_deletes_and_inline_update_use_original_positions`、`mismatched_readback_rolls_back_without_losing_edits_or_history` |
 | INV-53 | 每条 Ink 的有效路径共用一个身份。绘制、命中逐笔处理，删除后跨保存撤销复用原件，禁止按单笔截断重建 | `separate_strokes_share_bounds_without_a_connecting_segment`、`multipath_delete_restore_uses_original_across_copy_and_repeated_saves`、`single_stroke_export_cannot_truncate_a_multipath_original` |
 | INV-54 | 注释菜单、侧栏、正文编辑、拖动和历史共用可写性判断。只读、目标缺失或 ID 冲突时操作不生效 | `read_only_and_missing_annotations_cannot_create_history` |
+| INV-55 | 顶层正文和修改时间字段按 PDF 名称解码后替换。重开时自有注释逐条核对 ID、页码及正文，漏写时回滚并保留编辑 | `escaped_contents_clear_and_update_in_inline_and_indirect_annotations`、`missing_owned_body_update_rolls_back_both_files_and_can_retry` |
+| INV-56 | 所有待写文件在首个替换前核对完整内容，各自替换前再查。同步原 JSON 也要核对，Unix 拒绝被换成链接或不同文件的暂存 | `changed_staged_notes_abort_entire_save_as_before_install`、`changed_pdf_stage_is_rejected_even_without_reopen`、`staging_rejects_replaced_files_and_links_with_identical_contents` |
+| INV-57 | Unix 下暂存目录与新文件限制为本人访问。覆盖及独立备份保留对应目标的普通权限位 | `permissions_preserved_on_pdf_notes_backups_and_new_copy`、`failed_commit_restores_original_access_mode`、`private_stages_and_exclusive_creation_protect_existing_files` |
 
 ## 9. 架构层面的已知限制
 

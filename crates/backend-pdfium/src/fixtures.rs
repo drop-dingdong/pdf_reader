@@ -152,12 +152,12 @@ pub fn annotation_identity_pdf() -> Vec<u8> {
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 4 0 R /Annots [ \
-        << /Type /Annot /Subtype /Text /Rect [80 720 100 740] /Contents (alpha) >> \
+        << /Type /Annot /Subtype /Text /Rect [80 720 100 740] /Conten#74s (alpha) >> \
         5 0 R \
         << /Type /Annot /Subtype /Text /Rect [80 620 100 640] /Contents (beta) >> ] >>".into(),
         stream_object("q Q\n"),
         "<< /Type /Annot /Subtype /Ink /Rect [165 465 425 555] /InkList [[200 550 390 550] [170 470 420 470]] \
-        /BS << /W 4 >> /C [0.1 0.25 0.8] /Contents (two strokes) /T (Writer) /NM (external-ink) >>".into(),
+        /BS << /W 4 >> /C [0.1 0.25 0.8] /#43ontents (two strokes) /T (Writer) /NM (external-ink) >>".into(),
     ])
 }
 
