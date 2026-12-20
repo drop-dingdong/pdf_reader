@@ -300,11 +300,27 @@ impl PdfReaderApp {
         let target_exists = target_preview.exists();
         let target_sidecar = persist::sidecar_path(target_preview);
         let notes_exist = target_sidecar.exists();
-        if target_exists || notes_exist {
-            ui.checkbox(
-                &mut self.save_flow.copy_options.overwrite,
-                "目标已存在：覆盖它（同时按下面的勾选覆盖数据文件）",
-            );
+        let mut checked = matches!(self.save_flow.copy_options.overwrite, Overwrite::Copy(_));
+        if (target_exists || notes_exist || checked)
+            && ui
+                .checkbox(
+                    &mut checked,
+                    "目标已存在：覆盖它（同时按下面的勾选覆盖数据文件）",
+                )
+                .changed()
+        {
+            self.save_flow.save_as_error = None;
+            self.save_flow.copy_options.overwrite = if checked {
+                match save::CopyVersion::capture(target_preview) {
+                    Ok(version) => Overwrite::Copy(version),
+                    Err(error) => {
+                        self.save_flow.save_as_error = Some(error);
+                        Overwrite::Unconfirmed
+                    }
+                }
+            } else {
+                Overwrite::Unconfirmed
+            };
         }
         let source_sidecar = self
             .document_path
@@ -408,21 +424,25 @@ impl PdfReaderApp {
                     .hint_text("目标 .pdf 路径"),
             );
             if response.changed() {
-                self.save_flow.copy_options.overwrite = false;
+                self.save_flow.copy_options.overwrite = Overwrite::Unconfirmed;
                 self.save_flow.save_as_error = None;
             }
             let target_preview = copy_target(&draft);
             let same_path = self.document_path.as_ref() == Some(&target_preview);
             let blocked = same_path && self.pdf_conflict();
             if blocked {
-                self.save_flow.copy_options.overwrite = false;
+                self.save_flow.copy_options.overwrite = Overwrite::Unconfirmed;
                 ui.colored_label(ui.visuals().error_fg_color, PDF_CONFLICT_MESSAGE);
             } else if same_path {
                 let changes = self.changes();
-                ui.checkbox(
-                    &mut self.save_flow.copy_options.overwrite,
-                    "确认保存到原路径",
-                );
+                let mut checked =
+                    matches!(self.save_flow.copy_options.overwrite, Overwrite::Original);
+                ui.checkbox(&mut checked, "确认保存到原路径");
+                self.save_flow.copy_options.overwrite = if checked {
+                    Overwrite::Original
+                } else {
+                    Overwrite::Unconfirmed
+                };
                 if changes.pdf {
                     ui.label(self.annotation_change_summary());
                 }
@@ -474,10 +494,15 @@ impl PdfReaderApp {
                         self.save_flow.save_as_error = None;
                         self.resume_after_save(ctx);
                     }
-                    Err(error) => self.save_flow.save_as_error = Some(error),
+                    Err(error) => {
+                        self.save_flow.save_as = Some(draft);
+                        self.save_flow.copy_options.overwrite = Overwrite::Unconfirmed;
+                        self.save_flow.save_as_error = Some(error);
+                    }
                 }
             }
             Some(false) => {
+                self.save_flow.copy_options.overwrite = Overwrite::Unconfirmed;
                 self.save_flow.save_as = None;
                 self.save_flow.save_as_error = None;
             }

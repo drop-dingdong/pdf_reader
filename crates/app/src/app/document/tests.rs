@@ -111,7 +111,7 @@ fn invalid_pdf_and_failed_verification_leave_the_old_session_editable() {
     let no_notes = SavePlan::Copy(CopyOptions {
         write_original: false,
         write_target: false,
-        overwrite: false,
+        overwrite: Overwrite::Unconfirmed,
     });
     assert!(app
         .reopen_after_save(&b, no_notes, "", PdfSource::read(&b).unwrap())

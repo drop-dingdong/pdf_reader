@@ -177,6 +177,13 @@ DocumentSession::request_page/request_tiles/request_region
 仅写原 JSON 或另存时同步原 JSON，还会在替换后复查源 PDF。若内容冲突，只能另存到不同路径且不写原 JSON。
 回滚时核对已安装文件的属性和内容，若已有第三方改动就保留恢复副本并报告路径。
 
+[`save/target.rs`](../crates/app/src/app/save/target.rs) 按规范化的父目录和文件名标识路径。`Overwrite` 区分未确认、原路径确认和带有目标版本的副本确认。
+勾选副本覆盖时，`CopyVersion` 分别记录目标 PDF 与 JSON 的路径、存在状态及完整内容的摘要。保存开始和恢复副本准备好后均复查两份文件。
+替换 PDF 前再次核对目标 PDF，此时同一事务可能已替换 JSON。确认信息只用于本次另存，不写进 v6 存档。
+
+保存过程通过 `File::try_lock` 对每个文档的 PDF 和 JSON 一起加锁。同步原数据的另存还要取得源文档锁。任一锁忙则停止，不等待或强行解锁。
+文件句柄由保存调用持有，覆盖暂存、提交、重开与回滚。锁文件独立于被替换的文档，避免改名后另一进程锁到不同的文件对象。
+
 ```text
 取快照（新注释/正文更新/删除/内联/数据）
  → 暂存所有待写 JSON 及 PDF → 准备恢复副本 → 各文件复查后逐个替换（PDF 最后）
@@ -283,11 +290,13 @@ app::compact::run_child → app --compact <in> <out>
 | INV-47 | 自动导入 v6 存档必须匹配打开的 PDF 全文字节。路径和修改时间不参与指纹，旧存档迁移在保存时绑定 | `bound_sidecar_follows_renames_but_rejects_same_shape_replacement`、`bound_sidecar_migrates_v5_only_when_saved_and_preserves_record_ids` |
 | INV-48 | PDF 注释写回同步更新已有存档的指纹。保存副本不能覆盖错配存档或遗留与新 PDF 不匹配的旧笔记 | `annotation_only_save_rebinds_existing_notes_to_the_new_pdf`、`bound_sidecar_prevents_overwriting_a_mismatched_target`、`bound_sidecar_does_not_leave_notes_with_a_different_pdf_when_target_write_is_off` |
 | INV-49 | 仅普通打开且只有指纹不符时允许手动加载。确认前复核两份文件，取消保留原会话。加载本身不落盘，首次改写原 JSON 或确认重建均强制备份 | `relink_cancel_and_stale_choices_preserve_previous_session`、`relink_backs_up_once_only_after_explicit_save`、`relink_default_skip_requires_separate_rebuild_and_preserves_pdf_edits`、`relink_never_bypasses_page_validation` |
+| INV-50 | 副本覆盖确认仅适用于勾选时的目标文件对，目标内容或存在状态变化后不写入。失败保留编辑并重置确认 | `changed_copy_after_confirmation_preserves_all_files_and_edits`、`changed_copy_during_staging_stops_before_first_install`、`save_dialog_invalidates_stale_confirmation_and_keeps_path_for_retry` |
+| INV-51 | 采用相同锁目录的本程序进程不能并发写同一文档。无法取得全部锁时保留编辑，允许重试或另存独立副本 | `concurrent_save_rejects_another_process_and_allows_retry`、`directory_aliases_share_a_lock_across_file_replacement` |
 
 ## 9. 架构层面的已知限制
 
 - 会话常驻一份 PDF 字节。写回时需要额外内存和临时磁盘空间，完整核对时间随文件大小增长。
-- 未使用跨进程锁。最终核验与文件替换之间仍可能发生并发改写，进程中断时也无法保证多文件一起恢复。
+- 保存锁只协调使用相同用户目录、临时目录和路径标识的本程序实例。外部应用仍可能在最终核验与文件替换之间改写文件，进程中断时也无法保证多文件一起恢复。
 
 - 页面纹理的预算基于像素尺寸估算。每帧上传按张数限流，尚未按字节限流。
 - 本地 pdf.js 测试集扫描（不随仓库分发）见 [pdfjs-corpus.md](pdfjs-corpus.md)；

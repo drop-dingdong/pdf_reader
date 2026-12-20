@@ -3,7 +3,7 @@
 
 use super::{
     document::{matching_stamp, PdfSource},
-    pdf_file_stamp, read_sidecar, PdfFileStamp,
+    pdf_file_stamp, read_sidecar, Overwrite, PdfFileStamp,
 };
 use crate::export::{backup_path, staging_path_for};
 use std::fs::{self, File};
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 enum Original {
-    Pdf(Option<PdfFileStamp>),
+    Pdf(Option<PdfFileStamp>, Overwrite),
     Notes(Option<String>),
 }
 
@@ -37,12 +37,20 @@ fn stamp(path: &Path) -> Result<Option<PdfFileStamp>, String> {
 }
 
 impl StagedFile {
-    pub(super) fn pdf(target: &Path, overwrite: bool, keep_backup: bool) -> Result<Self, String> {
+    pub(super) fn pdf(
+        target: &Path,
+        overwrite: Overwrite,
+        keep_backup: bool,
+    ) -> Result<Self, String> {
         let old = stamp(target)?;
-        if old.is_some() && !overwrite {
+        if old.is_some() && matches!(overwrite, Overwrite::Unconfirmed) {
             return Err(format!("目标已存在，未覆盖：{}", target.display()));
         }
-        Ok(Self::new(target, Original::Pdf(old), keep_backup))
+        Ok(Self::new(
+            target,
+            Original::Pdf(old, overwrite),
+            keep_backup,
+        ))
     }
 
     pub(super) fn notes(
@@ -109,7 +117,7 @@ impl StagedFile {
     fn verify(&self) -> Result<bool, String> {
         let current = stamp(&self.target)?;
         let same = match &self.original {
-            Original::Pdf(old) => current == *old,
+            Original::Pdf(old, _) => current == *old,
             Original::Notes(old) => read_sidecar(&self.target)? == *old,
         };
         if !same {
@@ -143,6 +151,10 @@ impl StagedFile {
     fn install(&mut self) -> Result<(), String> {
         let new_stamp = pdf_file_stamp(&self.temporary).map_err(|e| e.to_string())?;
         self.verify()?;
+        // JSON 此时可能已由本事务替换，只核对尚未替换的 PDF。
+        if let Original::Pdf(_, Overwrite::Copy(version)) = self.original {
+            version.verify_pdf(&self.target)?;
+        }
         // rename 失败时绝不能先删除目标再重试。
         fs::rename(&self.temporary, &self.target)
             .map_err(|e| format!("替换 {} 失败：{e}", self.target.display()))?;
@@ -197,6 +209,11 @@ pub(super) fn commit(
 ) -> Result<Vec<PathBuf>, String> {
     for file in &mut files {
         file.prepare()?;
+    }
+    for file in &files {
+        if let Original::Pdf(_, Overwrite::Copy(version)) = file.original {
+            version.verify(&file.target)?;
+        }
     }
     // 备份和写回可能耗时。替换第一份文件前复查源 PDF，若 PDF 排在 JSON 后面，
     // 在替换原 PDF 前再检查一次。任何一步不匹配都沿用同一条回滚路径。

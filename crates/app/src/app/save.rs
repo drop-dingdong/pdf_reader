@@ -8,7 +8,9 @@ use eframe::egui;
 use std::path::PathBuf;
 
 mod sidecar;
+mod target;
 mod transaction;
+pub(super) use target::CopyVersion;
 use transaction::{commit, StagedFile};
 
 impl PdfReaderApp {
@@ -313,7 +315,7 @@ impl PdfReaderApp {
             self.message = "无改动：没有需要写入的内容".to_string();
             return Ok(());
         }
-        if !in_place && target.exists() && !plan.allow_overwrite() {
+        if matches!(plan.overwrite(), Overwrite::Unconfirmed) && target.exists() {
             return Err(format!("目标已存在，未覆盖：{}", target.display()));
         }
         if let Some(parent) = target.parent() {
@@ -348,6 +350,15 @@ impl PdfReaderApp {
                 || same_file(&target_data, &source_data))
         {
             return Err("另存为路径与原 PDF 或数据文件重叠，请换一个路径".into());
+        }
+        // PDF 与同名 JSON 共用一把锁。同步原件的另存需要两把锁，均只尝试一次，
+        // 避免两个窗口交叉另存时互相等待。句柄一直持有到重开或回滚结束。
+        let _target_lock = target::lock_document(&target)?;
+        let _source_lock = (!in_place && write_source)
+            .then(|| target::lock_document(&source))
+            .transpose()?;
+        if let Overwrite::Copy(version) = plan.overwrite() {
+            version.verify(&target)?;
         }
         let keep_backup = in_place && self.backup_before_inplace;
         let rebuild = matches!(plan, SavePlan::Rebuild);
@@ -395,7 +406,7 @@ impl PdfReaderApp {
                 return Ok(());
             }
         }
-        let mut pdf = StagedFile::pdf(&target, plan.allow_overwrite(), keep_backup)?;
+        let mut pdf = StagedFile::pdf(&target, plan.overwrite(), keep_backup)?;
         // 已绑定的原存档必须同步刷新，不能让外部新建或受保护的 JSON 留给修改后的 PDF。
         if in_place
             && !write_source
@@ -442,7 +453,12 @@ impl PdfReaderApp {
             let target_base = if in_place {
                 source_base
             } else {
-                sidecar::copy_base(&target, plan.allow_overwrite(), opened, &expected)?
+                sidecar::copy_base(
+                    &target,
+                    matches!(plan.overwrite(), Overwrite::Copy(_)),
+                    opened,
+                    &expected,
+                )?
             };
             let text = sidecar::encode(&notes, opened, &expected)?;
             files.push(StagedFile::notes(

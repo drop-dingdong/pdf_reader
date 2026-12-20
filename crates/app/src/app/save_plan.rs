@@ -50,10 +50,17 @@ impl SavePoint {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum Overwrite {
+    Unconfirmed,
+    Original,
+    Copy(super::save::CopyVersion),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) struct CopyOptions {
     pub write_original: bool,
     pub write_target: bool,
-    pub overwrite: bool,
+    pub overwrite: Overwrite,
 }
 
 impl Default for CopyOptions {
@@ -61,7 +68,7 @@ impl Default for CopyOptions {
         Self {
             write_original: true,
             write_target: true,
-            overwrite: false,
+            overwrite: Overwrite::Unconfirmed,
         }
     }
 }
@@ -83,9 +90,12 @@ impl SavePlan {
         options: CopyOptions,
     ) -> Result<Self, String> {
         if source != target {
+            if matches!(options.overwrite, Overwrite::Original) {
+                return Err("原路径确认不能用于覆盖副本".into());
+            }
             return Ok(Self::Copy(options));
         }
-        if !options.overwrite {
+        if !matches!(options.overwrite, Overwrite::Original) {
             return Err("目标与原文件相同；确认覆盖后才能写回原文件".into());
         }
         Ok(Self::InPlace(changes))
@@ -116,9 +126,9 @@ impl SavePlan {
         }
     }
 
-    pub fn allow_overwrite(self) -> bool {
+    pub fn overwrite(self) -> Overwrite {
         match self {
-            Self::InPlace(_) | Self::Rebuild => true,
+            Self::InPlace(_) | Self::Rebuild => Overwrite::Original,
             Self::Copy(options) => options.overwrite,
         }
     }
@@ -191,7 +201,7 @@ mod tests {
                 let changes = Changes { pdf, data };
                 assert!(SavePlan::for_target(path, path, changes, CopyOptions::default()).is_err());
                 let options = CopyOptions {
-                    overwrite: true,
+                    overwrite: Overwrite::Original,
                     write_original: !data,
                     write_target: !data,
                 };
@@ -209,7 +219,7 @@ mod tests {
             CopyOptions {
                 write_original,
                 write_target,
-                overwrite: false,
+                overwrite: Overwrite::Unconfirmed,
             }
             .warnings(dirty, true)
         };

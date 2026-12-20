@@ -56,12 +56,14 @@ fn save_as_failure_keeps_session_and_retry_writes_a_reopenable_copy() {
         true,
     );
     assert!(app.changes().data);
+    let confirmation = CopyVersion::capture(&copy).unwrap();
     fs::create_dir(&dest).unwrap();
+    assert!(CopyVersion::capture(&copy).is_err());
     assert!(app
         .save_as_to(
             copy.clone(),
             CopyOptions {
-                overwrite: true,
+                overwrite: Overwrite::Copy(confirmation),
                 ..Default::default()
             }
         )
@@ -85,7 +87,7 @@ fn save_as_failure_keeps_session_and_retry_writes_a_reopenable_copy() {
         copy.clone(),
         CopyOptions {
             write_original: false,
-            overwrite: true,
+            overwrite: Overwrite::Copy(CopyVersion::capture(&copy).unwrap()),
             ..Default::default()
         },
     )
@@ -107,7 +109,7 @@ fn save_as_failure_keeps_session_and_retry_writes_a_reopenable_copy() {
             .save_as_to(
                 pdf.clone(),
                 CopyOptions {
-                    overwrite: true,
+                    overwrite: Overwrite::Original,
                     ..Default::default()
                 }
             )
@@ -119,7 +121,7 @@ fn save_as_failure_keeps_session_and_retry_writes_a_reopenable_copy() {
                 pdf.clone(),
                 CopyOptions {
                     write_original: false,
-                    overwrite: true,
+                    overwrite: Overwrite::Copy(CopyVersion::capture(&pdf).unwrap()),
                     ..Default::default()
                 }
             )
@@ -155,7 +157,7 @@ fn missing_second_stage_never_deletes_target_or_commits_first_file() {
     fs::write(&a, "old").unwrap();
     fs::write(&b, "pdf").unwrap();
     let first = StagedFile::notes(&a, Some("old".into()), "modified", false).unwrap();
-    let second = StagedFile::pdf(&b, true, false).unwrap();
+    let second = StagedFile::pdf(&b, Overwrite::Original, false).unwrap();
     assert!(commit(vec![first, second], None, || panic!("不得重开")).is_err());
     assert_eq!(fs::read_to_string(a).unwrap(), "old");
     assert_eq!(fs::read_to_string(b).unwrap(), "pdf");
@@ -278,7 +280,7 @@ fn copy_options_and_pending_switch_follow_the_written_notes() {
                 CopyOptions {
                     write_original,
                     write_target,
-                    overwrite: false,
+                    overwrite: Overwrite::Unconfirmed,
                 },
             )
             .unwrap();
@@ -383,7 +385,7 @@ fn closing_after_copy_without_notes_waits_for_save_and_preserves_backup() {
         CopyOptions {
             write_original: false,
             write_target: false,
-            overwrite: false,
+            overwrite: Overwrite::Unconfirmed,
         },
     )
     .unwrap();
@@ -480,7 +482,7 @@ fn timestamp_change_alone_allows_notes_and_reopen_rejects_another_pdf() {
     let plan = SavePlan::Copy(CopyOptions {
         write_original: false,
         write_target: false,
-        overwrite: false,
+        overwrite: Overwrite::Unconfirmed,
     });
     let error = app
         .reopen_after_save(&target, plan, "", document::PdfSource::read(&a).unwrap())
@@ -529,7 +531,7 @@ fn same_stamp_replacement_blocks_notes_and_same_path_override() {
         .save_as_to(
             a.clone(),
             CopyOptions {
-                overwrite: true,
+                overwrite: Overwrite::Original,
                 ..Default::default()
             }
         )
@@ -628,15 +630,15 @@ fn strict_sidecar_protects_unknown_data_on_open_and_copy() {
     assert!(app.save_in_place_now().is_err());
     app.open_save_as_dialog();
     assert!(!app.save_flow.copy_options.write_original);
-    let options = CopyOptions {
-        overwrite: true,
-        ..app.save_flow.copy_options
-    };
     for invalid in [
         &bad[..],
         r#"{"version":2,"custom_images":[{"page":120,"point":[0,0],"rect":[1,2,3,4],"body":[4,5]}]}"#,
     ] {
         fs::write(&target_notes, invalid).unwrap();
+        let options = CopyOptions {
+            overwrite: Overwrite::Copy(CopyVersion::capture(&target).unwrap()),
+            ..app.save_flow.copy_options
+        };
         assert!(app.save_as_to(target.clone(), options).is_err());
         assert_eq!(fs::read_to_string(&target_notes).unwrap(), invalid);
         assert_eq!(fs::read(&target).unwrap(), original_target);
@@ -692,7 +694,7 @@ fn strict_sidecar_checks_existing_copy_against_its_own_page_count() {
     app.save_as_to(
         target.clone(),
         CopyOptions {
-            overwrite: true,
+            overwrite: Overwrite::Copy(CopyVersion::capture(&target).unwrap()),
             write_original: false,
             write_target: true,
         },
@@ -786,7 +788,7 @@ fn bound_sidecar_prevents_overwriting_a_mismatched_target() {
     fs::write(persist::sidecar_path(&target), &old).unwrap();
     add_text_preview(&mut app, "新笔记");
     let options = CopyOptions {
-        overwrite: true,
+        overwrite: Overwrite::Copy(CopyVersion::capture(&target).unwrap()),
         ..Default::default()
     };
     assert!(app.save_as_to(target.clone(), options).is_err());
@@ -815,7 +817,7 @@ fn bound_sidecar_does_not_leave_notes_with_a_different_pdf_when_target_write_is_
     app.open(&source, None);
     add_text_preview(&mut app, "新的笔记");
     let options = CopyOptions {
-        overwrite: true,
+        overwrite: Overwrite::Copy(CopyVersion::capture(&other).unwrap()),
         write_original: true,
         write_target: false,
     };
@@ -868,3 +870,5 @@ fn bound_sidecar_migrates_v5_only_when_saved_and_preserves_record_ids() {
     app.undo_edit();
     assert!(!app.in_place_writes().any());
 }
+
+mod conflicts;
