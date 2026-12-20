@@ -44,39 +44,50 @@ impl PdfReaderApp {
             self.message = "当前 PDF 版本低于 1.5，注释功能不启用".to_string();
             return false;
         }
-        let blocked_page = match &edit {
+        let allowed = match &edit {
             AppEdit::AddAnnotation { annotation } => {
-                !self.annotation_page_writable(annotation.page)
+                self.annotation_page_writable(annotation.page)
+                    && self.annotations.get(annotation.id).is_none()
             }
-            AppEdit::DeleteAnnotation { annotation } => {
-                !self.annotation_page_writable(annotation.page)
-            }
-            AppEdit::RestyleAnnotation { before, .. } | AppEdit::MoveAnnotation { before, .. } => {
-                !self.annotation_page_writable(before.page)
-            }
-            AppEdit::SetBody { page, .. } => !self.annotation_page_writable(*page),
-            _ => false,
+            AppEdit::DeleteAnnotation { annotation } => self.annotation_editable(annotation.id),
+            AppEdit::RestyleAnnotation { before, .. } => self
+                .annotations
+                .get(before.id)
+                .is_some_and(|a| self.annotation_access(a).restyle),
+            AppEdit::MoveAnnotation { before, .. } => self
+                .annotations
+                .get(before.id)
+                .is_some_and(|a| self.annotation_access(a).move_ink),
+            AppEdit::SetBody { id, page, .. } => self
+                .annotations
+                .get(*id)
+                .is_some_and(|a| a.page == *page && !self.annotation_access(a).readonly),
+            _ => true,
         };
-        if blocked_page {
-            self.message = "该页注释索引不完整，只读；不能修改此页注释".to_string();
+        if !allowed {
+            self.message = "注释只读、标识不匹配或不支持此操作，未修改文档".into();
             return false;
         }
         let description = edit.describe();
         match &edit {
             AppEdit::AddAnnotation { annotation } => {
-                self.annotations.insert(annotation.clone());
-                // 外部注释被删除并写回后，对象已不在 PDF 里；撤销恢复时必须
-                // 当作新注释重新写回，而不是继续按旧对象号做“外部更新”。
-                // 删除并写回后，旧对象已不在 PDF；撤销恢复时必须按新注释写回。
-                // 这不只对外部注释成立：自有注释的旧 pdf_ref 同样会失效。
-                if let Some(reference) = annotation.pdf_ref {
-                    if !self.annotation_pdf.opened_pdf_refs.contains(&reference) {
-                        self.annotation_pdf.external_ids.remove(&annotation.id);
-                        if let Some(restored) = self.annotations.get_mut(annotation.id) {
-                            restored.pdf_ref = None;
-                        }
+                let mut restored = annotation.clone();
+                if let Some(original) = self.annotation_pdf.removed.get(&annotation.id) {
+                    if original.external {
+                        self.annotation_pdf.external_ids.insert(annotation.id);
                     }
+                    restored.pdf_ref = None;
+                } else if annotation
+                    .pdf_ref
+                    .is_some_and(|r| !self.annotation_pdf.opened_pdf_refs.contains(&r))
+                {
+                    if self.annotation_pdf.external_ids.contains(&annotation.id) {
+                        self.message = "外部注释原件不可用，无法恢复".into();
+                        return false;
+                    }
+                    restored.pdf_ref = None;
                 }
+                self.annotations.insert(restored);
             }
             AppEdit::DeleteAnnotation { annotation } => {
                 self.annotations.remove(annotation.id);
@@ -111,7 +122,9 @@ impl PdfReaderApp {
                 self.annotations.insert(after.clone());
             }
             AppEdit::SetBody { id, after, .. } => {
-                self.annotations.set_body(*id, after.clone());
+                if !self.annotations.set_body(*id, after.clone()) {
+                    return false;
+                }
                 if let Some(annotation) = self.annotations.get_mut(*id) {
                     annotation.modified = Some(unix_now());
                 }

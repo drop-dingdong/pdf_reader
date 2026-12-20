@@ -25,6 +25,10 @@ impl PdfReaderApp {
         if self.editing_body.is_some() || self.body_source(owner).is_none() {
             return;
         }
+        if matches!(owner, FloatOwner::Annotation(id) if !self.annotation_editable(id)) {
+            self.message = "此注释只读，无法编辑正文".into();
+            return;
+        }
         self.body_edit_session = self.body_edit_session.wrapping_add(1).max(1);
         self.editing_body = Some(BodyDraft {
             owner,

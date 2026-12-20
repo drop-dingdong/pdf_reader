@@ -217,7 +217,7 @@ fn inline_deleted_counts(
             .ok_or_else(|| WritebackError::Invalid(format!("页号 {} 越界", delete.page)))?;
         let supported = page
             .iter()
-            .filter(|entry| !entry.hidden && matches!(entry.subtype, Some(1 | 9 | 10 | 12 | 15)))
+            .filter(|entry| entry.visible_supported())
             .count();
         if delete.position >= supported {
             return Err(WritebackError::Invalid(format!(
@@ -508,6 +508,11 @@ fn write_with_mode(
             let mut bytes =
                 crate::pdf_patch::append_content_updates(&source_bytes, &updates, &modified)
                     .map_err(WritebackError::Invalid)?;
+            // 内联位置以源页为准，必须在删除其它对象使下标前移之前应用。
+            if !inline.is_empty() {
+                bytes = crate::pdf_patch::append_inline_changes(&bytes, inline)
+                    .map_err(WritebackError::Invalid)?;
+            }
             if !spec.deletes.is_empty() {
                 bytes = crate::pdf_patch::append_deletes(&bytes, &spec.deletes)
                     .map_err(WritebackError::Invalid)?;
@@ -545,10 +550,6 @@ fn write_with_mode(
                     &meta.by_id,
                 )
                 .map_err(WritebackError::Invalid)?;
-            }
-            if !inline.is_empty() {
-                bytes = crate::pdf_patch::append_inline_changes(&bytes, inline)
-                    .map_err(WritebackError::Invalid)?;
             }
             std::fs::write(&spec.output, &bytes).map_err(|error| {
                 WritebackError::Io(format!(
@@ -658,12 +659,13 @@ fn write_with_mode(
             bytes = crate::pdf_patch::append_content_updates(&bytes, &updates, &modified)
                 .map_err(WritebackError::Invalid)?;
         }
-        if !spec.deletes.is_empty() {
-            bytes = crate::pdf_patch::append_deletes(&bytes, &spec.deletes)
-                .map_err(WritebackError::Invalid)?;
-        }
+        // 内联位置以源页为准，必须在删除其它对象使下标前移之前应用。
         if !inline.is_empty() {
             bytes = crate::pdf_patch::append_inline_changes(&bytes, inline)
+                .map_err(WritebackError::Invalid)?;
+        }
+        if !spec.deletes.is_empty() {
+            bytes = crate::pdf_patch::append_deletes(&bytes, &spec.deletes)
                 .map_err(WritebackError::Invalid)?;
         }
         // PDFium 新建的注释是内联字典；Okular 保存这类注释会丢修改（D-142）。

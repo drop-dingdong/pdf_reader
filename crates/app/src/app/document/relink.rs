@@ -103,7 +103,7 @@ impl PdfReaderApp {
                 } else {
                     document.base = SidecarState::Relinking(original);
                 }
-                self.install_document(*document);
+                self.install_document(*document, Vec::new());
             }
             (PromptKind::Rebuild, Decision::Rebuild) => {
                 if let Err(error) = self.rebuild_sidecar() {

@@ -107,14 +107,8 @@ impl PdfReaderApp {
                 let annotation = self.annotations.get(id)?;
                 if annotation.kind.ink().is_some() {
                     let page = annotation.page;
-                    if self.annotation_pdf.external_ids.contains(&id) {
-                        self.message = "外部注释暂不支持移动".into();
-                        return None;
-                    }
-                    if self.annotation_pdf.annotations_disabled
-                        || !self.annotation_page_writable(page)
-                    {
-                        self.message = "该页只读，不能移动墨迹".into();
+                    if !self.annotation_access(annotation).move_ink {
+                        self.message = "只读或外部墨迹不支持移动".into();
                         return None;
                     }
                     let start = session.placement(page)?.content_to_page(content);

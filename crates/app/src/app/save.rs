@@ -7,6 +7,7 @@ use document::SidecarState;
 use eframe::egui;
 use std::path::PathBuf;
 
+mod originals;
 mod sidecar;
 mod target;
 mod transaction;
@@ -212,6 +213,7 @@ impl PdfReaderApp {
                 let (kind, _) = annotation_kind_label(&annotation.kind);
                 let bounds = annotation.bounds();
                 let external = self.annotation_pdf.external_ids.contains(&annotation.id);
+                let access = self.annotation_access(annotation);
                 crate::annotations_md::Row {
                     page: annotation.page.get(),
                     y: bounds.map(|rect| rect.y).unwrap_or(0.0),
@@ -225,7 +227,8 @@ impl PdfReaderApp {
                         crate::image_store::materialize_markdown(body, &self.markdown.images)
                     }),
                     external,
-                    readonly: external && annotation.pdf_ref.is_none(),
+                    readonly: access.readonly,
+                    inline: access.inline,
                 }
             })
             .collect();
@@ -417,19 +420,29 @@ impl PdfReaderApp {
             );
         }
         let pages = opened.page_count();
-        let (ref_updates, ref_deletes) = self.pdf_ref_changes();
+        let (mut ref_updates, ref_deletes) = self.pdf_ref_changes();
+        let removed = self.removed_after_save(&snapshot.bytes)?;
+        let restored = self.restored_entries(&mut ref_updates)?;
         let (inline_updates, inline_deletes) = self.inline_changes();
         let inline = backend_pdfium::pdf_patch::InlineChanges {
             updates: inline_updates,
             deletes: inline_deletes,
         };
-        let items = self.export_items();
-        let new_count = items.len();
+        let items = self.export_items()?;
+        let new_count = items.len() + restored.len();
         let updated = ref_updates.len() + inline.updates.len();
         let deleted = ref_deletes.len() + inline.deletes.len();
         // 即使原路径已经被替换，写回子进程和纯复制也只能使用本次打开的字节。
-        pdf.write_pdf(&snapshot.bytes)?;
+        if restored.is_empty() {
+            pdf.write_pdf(&snapshot.bytes)?;
+        } else {
+            pdf.write_pdf(&backend_pdfium::pdf_patch::restore_annotations(
+                &snapshot.bytes,
+                &restored,
+            )?)?;
+        }
         let expected = if !in_place
+            && restored.is_empty()
             && items.is_empty()
             && ref_updates.is_empty()
             && ref_deletes.is_empty()
@@ -499,6 +512,7 @@ impl PdfReaderApp {
             self.reopen_after_save(&target, plan, &data, expected)
                 .map_err(|e| format!("无法重开 {}：{e}", target.display()))
         })?;
+        self.annotation_pdf.removed = removed;
         if in_place {
             let backup_note = backup_note(&backups);
             if write_source {

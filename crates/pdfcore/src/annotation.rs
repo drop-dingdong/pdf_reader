@@ -173,6 +173,8 @@ pub struct Annotation {
     pub page: PageIndex,
     /// 种类与几何（页面空间）。
     pub kind: AnnotationKind,
+    /// PDF /InkList 中首笔以外的独立折线，共用一条注释的属性与身份。
+    pub extra_ink_strokes: Vec<Vec<Point>>,
     /// 颜色（RGB）。
     pub color: [u8; 3],
     /// 不透明度（`0.0..=1.0`）。
@@ -207,6 +209,7 @@ impl Annotation {
             id: AnnotationId(0),
             page,
             kind,
+            extra_ink_strokes: Vec::new(),
             color,
             opacity,
             body: None,
@@ -215,6 +218,15 @@ impl Annotation {
             modified: None,
             pdf_ref: None,
         })
+    }
+
+    /// 按 /InkList 顺序遍历各笔，笔与笔之间没有连接线。
+    pub fn ink_strokes(&self) -> impl Iterator<Item = &[Point]> {
+        self.kind
+            .ink()
+            .into_iter()
+            .map(|(points, _)| points)
+            .chain(self.extra_ink_strokes.iter().map(Vec::as_slice))
     }
 
     /// 覆盖全部几何的包围盒（页面空间）。
@@ -229,7 +241,7 @@ impl Annotation {
             let first = *points.first()?;
             let mut min = first;
             let mut max = first;
-            for point in points {
+            for point in self.ink_strokes().flatten() {
                 min.x = min.x.min(point.x);
                 min.y = min.y.min(point.y);
                 max.x = max.x.max(point.x);
@@ -264,10 +276,11 @@ impl Annotation {
             );
             return expanded.contains(point);
         }
-        if let Some((points, width)) = self.kind.ink() {
+        if let Some((_, width)) = self.kind.ink() {
             let radius = (width * 0.5).max(tolerance);
-            return points
-                .windows(2)
+            return self
+                .ink_strokes()
+                .flat_map(|points| points.windows(2))
                 .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= radius);
         }
         self.kind.quads().iter().any(|quad| {
@@ -384,6 +397,25 @@ mod tests {
 
     fn quad(x: f32, y: f32, width: f32, height: f32) -> Rect {
         Rect::new(x, y, width, height)
+    }
+
+    #[test]
+    fn separate_strokes_share_bounds_without_a_connecting_segment() {
+        let line = |y| vec![Point::new(0.0, y), Point::new(20.0, y)];
+        let mut ink = Annotation::new(
+            PageIndex::FIRST,
+            AnnotationKind::Ink {
+                points: line(0.0),
+                width: 2.0,
+            },
+        )
+        .unwrap();
+        ink.extra_ink_strokes.push(line(20.0));
+        assert_eq!(ink.bounds(), Some(Rect::new(-1.0, -1.0, 22.0, 22.0)));
+        for y in [0.0, 20.0] {
+            assert!(ink.contains(Point::new(10.0, y), 0.0));
+        }
+        assert!(!ink.contains(Point::new(10.0, 10.0), 0.0));
     }
 
     #[test]

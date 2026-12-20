@@ -108,6 +108,13 @@ pub struct PageAnnot {
     pub hidden: bool,
 }
 
+impl PageAnnot {
+    /// 读回配对、页内位置更新和撤销恢复必须使用同一组可见注释。
+    pub fn visible_supported(&self) -> bool {
+        !self.hidden && matches!(self.subtype, Some(1 | 9 | 10 | 12 | 15))
+    }
+}
+
 struct RawObject {
     offset: usize,
     dict: Vec<u8>,

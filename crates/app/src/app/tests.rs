@@ -701,7 +701,7 @@ mod annotation_body_tests {
             skipped: 0,
             extra_ink_strokes: 0,
         };
-        assert_eq!(app.merge_readback(&readback, &[]), 1);
+        assert_eq!(app.merge_readback(&readback, &[], vec![]), 1);
         assert_eq!(app.annotations.len(), 1, "没有 ref 也要保留读回注释");
         assert!(app.annotation_pdf.index_unavailable);
     }
@@ -770,7 +770,7 @@ mod annotation_body_tests {
             extra_ink_strokes: 0,
         };
         let refs = vec![vec![entry(50), entry(60)], vec![entry(70)]];
-        let _ = app.merge_readback(&readback, &refs);
+        let _ = app.merge_readback(&readback, &refs, vec![]);
 
         let first = app
             .annotations
@@ -1189,6 +1189,7 @@ mod annotation_body_tests {
             id: AnnotationId(id),
             label: "高亮",
             readonly: false,
+            inline: false,
             external: false,
             summary: String::new(),
             preview: String::new(),
@@ -3173,22 +3174,13 @@ mod external_annotation_tests {
     }
 
     #[test]
-    fn undoing_external_delete_after_save_requeues_it_as_new() {
-        let (mut app, id, _reference) = app_with_external();
-        // 模拟“删除已经写入 PDF”：当前 PDF 里已经没有这个对象
+    fn missing_external_original_does_not_create_a_lossy_copy_or_advance_history() {
+        let (mut app, id, _) = app_with_external();
         app.annotation_pdf.opened_pdf_refs.clear();
-        let annotation = app.annotations.get(id).cloned().expect("标注");
-        app.apply_edit(AppEdit::DeleteAnnotation { annotation }, true);
+        assert!(app.delete_annotation(id));
         app.undo_edit();
-        assert!(
-            !app.annotation_pdf.external_ids.contains(&id),
-            "恢复的注释不能继续当外部对象"
-        );
-        assert_eq!(
-            app.annotations.get(id).and_then(|a| a.pdf_ref),
-            None,
-            "要作为新注释重新写回"
-        );
+        assert!(app.annotations.get(id).is_none());
+        assert!(app.history.can_undo());
     }
 
     #[test]
@@ -3235,7 +3227,7 @@ mod external_annotation_tests {
             ..Readback::default()
         };
         let refs = vec![entries.iter().map(|(_, entry)| *entry).collect()];
-        let _ = app.merge_readback(&readback, &refs);
+        let _ = app.merge_readback(&readback, &refs, vec![]);
         assert_eq!(app.annotations.len(), 3, "三条都要存在，不能被 id 覆盖");
         assert_eq!(
             app.annotation_pdf.external_ids.len(),

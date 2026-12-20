@@ -1521,7 +1521,92 @@ impl InlineChanges {
 
 /// 改写内联注释：复制页对象，修改/删除 `/Annots` 里的内联字典，再追加页对象 + xref。
 pub fn append_inline_changes(pdf: &[u8], changes: &InlineChanges) -> Result<Vec<u8>, String> {
-    if changes.is_empty() {
+    patch_page_annotations(pdf, changes, &[])
+}
+
+/// 增量删除只移除页数组中的条目。保存原条目供同一文档会话撤销，
+/// 不解析或重建外观、笔画、作者等第三方字段。
+#[derive(Clone)]
+pub struct RemovedAnnotation {
+    page: u32,
+    entry: Vec<u8>,
+    popup: Option<PdfObjectRef>,
+}
+
+impl RemovedAnnotation {
+    /// 间接对象仍在增量 PDF 内，正文修改可继续按原引用写回。
+    pub fn reference(&self) -> Option<PdfObjectRef> {
+        entry_ref(&self.entry)
+    }
+
+    /// 内联正文需要在放回页数组之前更新。
+    pub fn set_inline_body(&mut self, body: Option<&str>) -> Result<(), String> {
+        self.entry = replace_contents(&self.entry, body)?;
+        Ok(())
+    }
+}
+
+/// 位置与 InlineChanges 相同，均按该页可见且支持的注释计数。
+pub fn capture_removed_annotations(
+    pdf: &[u8],
+    positions: &[(u32, usize)],
+) -> Result<Vec<RemovedAnnotation>, String> {
+    if positions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pages = crate::pdf_index::page_objects(pdf)?;
+    let mut arrays = std::collections::BTreeMap::new();
+    let mut result = Vec::with_capacity(positions.len());
+    for &(page, position) in positions {
+        let object = pages.get(page as usize).ok_or("注释页号越界")?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = arrays.entry(page) {
+            let (raw, _) = annots_entries(pdf, &object.dict)?;
+            if raw.len() != object.annots.len() {
+                return Err("页 /Annots 条目数与索引不一致".into());
+            }
+            slot.insert((raw, supported_positions(&object.annots)));
+        }
+        let (raw, supported) = &arrays[&page];
+        let index = *supported.get(position).ok_or("待删除注释位置越界")?;
+        let entry = &raw[index];
+        let item = &object.annots[index];
+        if entry_ref(entry) != item.reference
+            || (item.reference.is_none() && !entry.starts_with(b"<<"))
+        {
+            return Err("待删除注释与页索引不一致".into());
+        }
+        // append_deletes 仅连带移除间接注释在页数组中的 Popup。
+        let popup = item.popup.filter(|popup| {
+            item.reference.is_some() && object.annots.iter().any(|a| a.reference == Some(*popup))
+        });
+        result.push(RemovedAnnotation {
+            page,
+            entry: entry.clone(),
+            popup,
+        });
+    }
+    Ok(result)
+}
+
+/// 将已撤销删除的记录追加到原页末尾，不改变其余内联注释的写回位置。
+pub fn restore_annotations(pdf: &[u8], restored: &[RemovedAnnotation]) -> Result<Vec<u8>, String> {
+    patch_page_annotations(pdf, &InlineChanges::default(), restored)
+}
+
+fn supported_positions(annots: &[crate::pdf_index::PageAnnot]) -> Vec<usize> {
+    annots
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| entry.visible_supported().then_some(index))
+        .collect()
+}
+
+fn patch_page_annotations(
+    pdf: &[u8],
+    changes: &InlineChanges,
+    restored: &[RemovedAnnotation],
+) -> Result<Vec<u8>, String> {
+    if changes.is_empty() && restored.is_empty() {
         return Ok(pdf.to_vec());
     }
     let pages = crate::pdf_index::page_objects(pdf)?;
@@ -1538,20 +1623,13 @@ pub fn append_inline_changes(pdf: &[u8], changes: &InlineChanges) -> Result<Vec<
     for delete in &changes.deletes {
         pages_to_write.insert(delete.page as usize);
     }
+    pages_to_write.extend(restored.iter().map(|a| a.page as usize));
     for page_index in pages_to_write {
         let page = pages
             .get(page_index)
             .ok_or_else(|| format!("页号 {page_index} 越界"))?;
         let (mut raw, range) = annots_entries(pdf, &page.dict)?;
-        let supported: Vec<usize> = page
-            .annots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| {
-                (!entry.hidden && matches!(entry.subtype, Some(1 | 9 | 10 | 12 | 15)))
-                    .then_some(index)
-            })
-            .collect();
+        let supported = supported_positions(&page.annots);
         if raw.len() != page.annots.len() {
             return Err("页 /Annots 条目数与索引不一致".to_string());
         }
@@ -1590,6 +1668,21 @@ pub fn append_inline_changes(pdf: &[u8], changes: &InlineChanges) -> Result<Vec<
                 ));
             }
             raw[raw_index] = replace_contents(&raw[raw_index], update.body.as_deref())?;
+        }
+        for annotation in restored.iter().filter(|a| a.page as usize == page_index) {
+            if let Some(reference) = annotation.reference() {
+                if page.annots.iter().any(|a| a.reference == Some(reference))
+                    || object_dict(pdf, reference)?.is_none()
+                {
+                    return Err("待恢复的注释引用重复或原对象已不存在".into());
+                }
+            }
+            raw.push(annotation.entry.clone());
+            if let Some(popup) = annotation.popup {
+                if !page.annots.iter().any(|a| a.reference == Some(popup)) {
+                    raw.push(format!("{} {} R", popup.num, popup.gen).into_bytes());
+                }
+            }
         }
         let raw: Vec<Vec<u8>> = raw
             .into_iter()

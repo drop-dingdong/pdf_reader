@@ -38,7 +38,7 @@
 - **Linux Wayland 文件拖放**：winit 0.30 Wayland 后端不支持；触发条件：升级 eframe/winit 或实现 Wayland data-device。
   原生 Wayland 下已支持空窗口粘贴路径打开。需要拖放且有 XWayland 时可用 `env -u WAYLAND_DISPLAY cargo run -p app`。
 - **便签几何编辑**：拖动/缩放便签图标；目前只有固定 18pt，不能移动。
-- **多 path 墨迹**：外部墨迹的 `/InkList` 目前只显示第一条 path（其余只计数）；需要完整显示/编辑时再做。
+- **注释正文写回**。补齐转义 PDF 字段名的处理和自有注释正文读回核对。外部注释读回不一致时已回滚。
 - **墨迹平移增强**：吸附、页面边界夹取、浮窗跟随；目前只支持墨迹，其它种类不能移动。
 - **多文件拖放**：当前只打开 `dropped_files.first()`。
 - **Adobe 兼容性人工验证**：作者/时间/便签在 Acrobat 的显示与再保存（Okular 已验证）。

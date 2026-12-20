@@ -61,11 +61,10 @@ impl PdfReaderApp {
                     let content = canvas_to_content(canvas, position, session.viewport().scroll);
                     if self.annotation_at(session, content).is_some_and(|id| {
                         self.interaction.armed().is_none_or(|armed| armed == id)
-                            && !self.annotation_pdf.external_ids.contains(&id)
-                            && self.annotations.get(id).is_some_and(|annotation| {
-                                annotation.kind.ink().is_some()
-                                    && self.annotation_page_writable(annotation.page)
-                            })
+                            && self
+                                .annotations
+                                .get(id)
+                                .is_some_and(|a| self.annotation_access(a).move_ink)
                     }) {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                     }

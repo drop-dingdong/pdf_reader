@@ -1,6 +1,6 @@
 //! 回放/基线用的**样本**：现场生成，不入库。
 //!
-//! 五种样本覆盖"分块 / 旋转 / 超大页 / 多页 / 预览截图"这几条与渲染强相关的路径。
+//! 样本覆盖"分块 / 旋转 / 超大页 / 多页 / 预览截图"这几条与渲染强相关的路径。
 //! 生成用 `backend_pdfium::fixtures`（纯字符串拼 PDF，不需要动态库），因此样本可以在
 //! 任何环境里复现 —— 这比把几十 MB 的 PDF 提交进仓库可靠。
 //!
@@ -25,6 +25,8 @@ pub enum Sample {
     Preview,
     /// 细长条幅页（100×15000 pt）：渲染面积不大但**单边**超过纹理上限，必须分块（D-108）。
     Strip,
+    /// 两个内联便签与一条多笔墨迹。
+    Annotations,
 }
 
 impl Sample {
@@ -37,6 +39,7 @@ impl Sample {
             Self::Many => "many",
             Self::Preview => "preview",
             Self::Strip => "strip",
+            Self::Annotations => "annotations",
         }
     }
 
@@ -49,6 +52,7 @@ impl Sample {
             "many" => Some(Self::Many),
             "preview" => Some(Self::Preview),
             "strip" | "tall" => Some(Self::Strip),
+            "annotations" => Some(Self::Annotations),
             _ => None,
         }
     }
@@ -62,11 +66,12 @@ impl Sample {
             Self::Many => "many_120p.pdf",
             Self::Preview => "preview.pdf",
             Self::Strip => "strip_tall.pdf",
+            Self::Annotations => "annotations.pdf",
         }
     }
 
     /// 全部样本（脚本自检用）。
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 7] {
         [
             Self::A4,
             Self::Rotated,
@@ -74,6 +79,7 @@ impl Sample {
             Self::Many,
             Self::Preview,
             Self::Strip,
+            Self::Annotations,
         ]
     }
 
@@ -81,6 +87,7 @@ impl Sample {
     pub fn pdf_bytes(self) -> Vec<u8> {
         match self {
             Self::A4 | Self::Preview => backend_pdfium::fixtures::many_page_pdf(3, 595.28, 841.89),
+            Self::Annotations => backend_pdfium::fixtures::annotation_identity_pdf(),
             Self::Rotated => backend_pdfium::fixtures::two_page_pdf(),
             // A0：2384×3370 pt，100% 时 2384×3370 px ≈ 8MP > 4MP，必然分块
             Self::Large => backend_pdfium::fixtures::many_page_pdf(1, 2383.94, 3370.39),

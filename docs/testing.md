@@ -213,7 +213,31 @@ cargo run -p app -- --replay scripts/replay/tiling_800.json --timing
 - [ ] 改动涉及的文档已同步（architecture 不变量、app-ui、status/roadmap）
 - [ ] 需要真机的项已在回复里列清“看什么、怎么看”
 
-## 8. 内联注释样本
+## 8. 内联注释与多段墨迹
+
+每项使用独立样本。在仓库目录执行以下命令，使用空临时目录防止覆盖已有文件。
+
+```bash
+d=$(mktemp -d)
+cargo run -p app -- --sample annotations "$d/inline.pdf"
+cargo run -p app -- --sample annotations "$d/ink.pdf"
+cargo run -p app -- "$d/inline.pdf"
+```
+
+1. **内联便签**。侧栏应有 alpha、beta 两条内联便签和一条墨迹。「仅只读」不应选中这两条便签。
+   关闭筛选，修改 beta 正文并按 Ctrl+Enter 提交，删除 alpha，按 Ctrl+S。
+   留在同一窗口，连续按两次 Ctrl+Z，先恢复 alpha，再让 beta 恢复原文。
+   两次 Ctrl+Shift+Z 应重新修改 beta、删除 alpha。再撤销两次，保存并重开，核对两条原文和墨迹均在。
+2. **多段墨迹**。执行 `cargo run -p app -- "$d/ink.pdf"`。两条蓝线分别点击应打开同一条 two strokes 正文，
+   中间空白不命中，侧栏只列一条墨迹。从下方蓝线删除，两条同时消失。
+   按 Ctrl+S，留在该窗口按 Ctrl+Z，两条同时恢复。再保存并退出重开，确认两笔都在，仍为一条外部墨迹。
+
+运行包含真实写回子进程的回归测试可用以下命令。
+
+```bash
+cargo build -p app
+PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test -p app --lib save::tests::identity
+```
 
 `python3 scripts/make_inline_sample.py [out.pdf]` 生成含直接 `/Annots` 字典的高亮注释，
 用于验证外部内联注释的正文编辑/删除。

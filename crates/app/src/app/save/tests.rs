@@ -1,3 +1,4 @@
+mod identity;
 use super::*;
 use crate::app::replay::samples::Sample;
 use std::fs;

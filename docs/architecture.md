@@ -292,6 +292,9 @@ app::compact::run_child → app --compact <in> <out>
 | INV-49 | 仅普通打开且只有指纹不符时允许手动加载。确认前复核两份文件，取消保留原会话。加载本身不落盘，首次改写原 JSON 或确认重建均强制备份 | `relink_cancel_and_stale_choices_preserve_previous_session`、`relink_backs_up_once_only_after_explicit_save`、`relink_default_skip_requires_separate_rebuild_and_preserves_pdf_edits`、`relink_never_bypasses_page_validation` |
 | INV-50 | 副本覆盖确认仅适用于勾选时的目标文件对，目标内容或存在状态变化后不写入。失败保留编辑并重置确认 | `changed_copy_after_confirmation_preserves_all_files_and_edits`、`changed_copy_during_staging_stops_before_first_install`、`save_dialog_invalidates_stale_confirmation_and_keeps_path_for_retry` |
 | INV-51 | 采用相同锁目录的本程序进程不能并发写同一文档。无法取得全部锁时保留编辑，允许重试或另存独立副本 | `concurrent_save_rejects_another_process_and_allows_retry`、`directory_aliases_share_a_lock_across_file_replacement` |
+| INV-52 | 保存重开保留外部注释的会话 ID。内联修改使用源页位置，先于间接对象删除。外部正文、几何或可核对的对象引用不一致时回滚 | `inline_body_survives_new_ink_save_undo_and_redo`、`mixed_deletes_and_inline_update_use_original_positions`、`mismatched_readback_rolls_back_without_losing_edits_or_history` |
+| INV-53 | 每条 Ink 的有效路径共用一个身份。绘制、命中逐笔处理，删除后跨保存撤销复用原件，禁止按单笔截断重建 | `separate_strokes_share_bounds_without_a_connecting_segment`、`multipath_delete_restore_uses_original_across_copy_and_repeated_saves`、`single_stroke_export_cannot_truncate_a_multipath_original` |
+| INV-54 | 注释菜单、侧栏、正文编辑、拖动和历史共用可写性判断。只读、目标缺失或 ID 冲突时操作不生效 | `read_only_and_missing_annotations_cannot_create_history` |
 
 ## 9. 架构层面的已知限制
 

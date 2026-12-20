@@ -9,7 +9,12 @@ impl PdfReaderApp {
         let (inline_updates, inline_deletes) = self.inline_changes();
         format!(
             "注释：新增 {}、更新 {}、删除 {} 条",
-            self.new_pdf_annotations().count(),
+            self.new_pdf_annotations().count()
+                + self
+                    .annotations
+                    .iter()
+                    .filter(|a| self.annotation_pdf.removed.contains_key(&a.id))
+                    .count(),
             updates.len() + inline_updates.len(),
             deletes.len() + inline_deletes.len()
         )
@@ -18,12 +23,24 @@ impl PdfReaderApp {
     fn new_pdf_annotations(&self) -> impl Iterator<Item = &pdfcore::annotation::Annotation> {
         self.annotations.iter().filter(|annotation| {
             !self.annotation_pdf.external_ids.contains(&annotation.id)
+                && !self.annotation_pdf.removed.contains_key(&annotation.id)
+                && !self.annotation_pdf.inline_refs.contains_key(&annotation.id)
                 && annotation.pdf_ref.is_none()
         })
     }
 
-    pub(super) fn export_items(&self) -> Vec<crate::export::ExportItem> {
-        self.new_pdf_annotations()
+    pub(super) fn export_items(
+        &self,
+    ) -> std::result::Result<Vec<crate::export::ExportItem>, String> {
+        // 新建任务只表达单笔。异常的重复标记等情况也不能把多笔原件截成首笔。
+        if self
+            .new_pdf_annotations()
+            .any(|a| !a.extra_ink_strokes.is_empty())
+        {
+            return Err("无法无损重建多段墨迹，已停止保存".into());
+        }
+        Ok(self
+            .new_pdf_annotations()
             .map(|annotation| crate::export::ExportItem {
                 id: Some(annotation.id.get()),
                 page: annotation.page,
@@ -41,7 +58,7 @@ impl PdfReaderApp {
                 created: annotation.created,
                 modified: annotation.modified,
             })
-            .collect()
+            .collect())
     }
 
     /// 自定义数据保存点包含几何和引用身份，不能只比较标题与尺寸。
@@ -102,7 +119,7 @@ impl PdfReaderApp {
             .iter()
             .filter(
                 |reference| match self.annotation_pdf.opened_id_by_ref.get(reference) {
-                    // 标记注释按 id 判断：撤销/重做后的快照可能暂时没有 pdf_ref，
+                    // 已配对注释按 id 判断：撤销/重做后的快照可能暂时没有 pdf_ref，
                     // 但它仍在当前集合里，不能当“已删除”。
                     Some(id) => match self.annotations.get(*id) {
                         // 同一条注释换了对象（移动/重建后 pdf_ref = None）→ 旧对象要删。

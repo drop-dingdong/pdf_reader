@@ -28,7 +28,9 @@ pub struct Row {
     pub body: Option<String>,
     /// 是否外部注释。
     pub external: bool,
-    /// 是否只读（外部内联）。
+    /// 是否内联。
+    pub inline: bool,
+    /// 是否只读。
     pub readonly: bool,
 }
 
@@ -67,8 +69,11 @@ pub fn render(file_name: &str, rows: &[Row], generated_at: i64) -> String {
         if row.external {
             flags.push("外部");
         }
-        if row.readonly {
+        if row.inline {
             flags.push("内联");
+        }
+        if row.readonly {
+            flags.push("只读");
         }
         if !flags.is_empty() {
             heading.push_str(&format!("（{}）", flags.join(" · ")));
@@ -114,6 +119,7 @@ mod tests {
             body: Some("第一行\n第二行".to_string()),
             external: false,
             readonly: false,
+            inline: false,
         }
     }
 
@@ -155,7 +161,7 @@ mod tests {
     fn external_and_readonly_are_marked() {
         let mut rows = vec![row(1, 0, 0.0, None)];
         rows[0].external = true;
-        rows[0].readonly = true;
+        rows[0].inline = true;
         rows[0].author = None;
         let text = render("a.pdf", &rows, 0);
         assert!(
@@ -163,6 +169,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("共 1 条（含外部 1 条）"), "{text}");
+        rows[0].readonly = true;
+        assert!(render("a.pdf", &rows, 0).contains("内联 · 只读"));
     }
 
     #[test]

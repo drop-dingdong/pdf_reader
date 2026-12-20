@@ -195,7 +195,14 @@ impl<T> History<T> {
         self.dropped
     }
 
-    /// 清空（换文档时）。
+    /// 当前仍可撤销或重做的命令。
+    pub fn commands(&self) -> impl Iterator<Item = &T> {
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .map(|entry| &entry.command)
+    }
+
     /// 遍历/修改所有命令（撤销栈 + 重做栈），用于写回后把注释快照重新绑定到 PDF 对象号。
     pub fn commands_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.undo

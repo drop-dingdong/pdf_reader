@@ -46,6 +46,13 @@ pub(super) struct RuntimeState {
     pub(super) last_visible: Vec<PageIndex>,
 }
 
+#[derive(Clone)]
+pub(super) struct RemovedOriginal {
+    pub(super) entry: backend_pdfium::pdf_patch::RemovedAnnotation,
+    pub(super) body: Option<String>,
+    pub(super) external: bool,
+}
+
 impl RuntimeState {
     /// 用注入的时钟/诊断构造；启动时刻与上次报告时刻都取注入时钟的当前值。
     pub(super) fn new(clock: crate::clock::Clock, diag: crate::diag::Diagnostics) -> Self {
@@ -155,16 +162,17 @@ pub(super) struct AnnotationPdfState {
     /// 打开时每个对象号的正文（用于外部注释正文差分）。
     pub(super) opened_pdf_bodies:
         std::collections::HashMap<pdfcore::annotation::PdfObjectRef, Option<String>>,
-    /// 打开时对象号 → 标记 id（撤销/重做后快照可能暂时没有 pdf_ref）。
+    /// 打开时对象号 → 会话 id（撤销/重做后快照可能暂时没有 pdf_ref）。
     pub(super) opened_id_by_ref:
         std::collections::HashMap<pdfcore::annotation::PdfObjectRef, AnnotationId>,
-    /// 外部内联注释：id → (页号, 该页可见支持注释中的位置)。
+    /// 内联注释：id → (页号, 该页可见支持注释中的位置)。
     pub(super) inline_refs: std::collections::HashMap<AnnotationId, (PageIndex, usize)>,
     /// 打开时内联注释的正文，用于判断是否需要页级正文 patch。
     pub(super) opened_inline_bodies: std::collections::HashMap<(PageIndex, usize), Option<String>>,
-    /// 外部注释对象号 → 稳定本地 id（写回重开时复用，撤销栈才能对上）。
-    pub(super) pdf_ref_ids:
-        std::collections::HashMap<pdfcore::annotation::PdfObjectRef, AnnotationId>,
+    /// 按页内可见位置记录原件。外部注释、内联字典、多段墨迹均需原样恢复。
+    pub(super) originals: std::collections::BTreeMap<(u32, usize), AnnotationId>,
+    /// 已在增量保存中移除、仍可通过历史恢复的原件。
+    pub(super) removed: std::collections::HashMap<AnnotationId, RemovedOriginal>,
     /// 读回发现重复 `/NM`，需要在下次保存时重建对象并重写标记。
     pub(super) repair_needed: bool,
     /// 打开的 PDF 有效版本（文件头 + Catalog `/Version`）。

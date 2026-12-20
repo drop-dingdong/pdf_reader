@@ -175,14 +175,13 @@ unsafe fn read_annotation(
             }
         }
         _ => {
-            let strokes = read_ink(ffi, annot);
-            ink_strokes = strokes.clone();
-            let Some(points) = strokes.first().cloned() else {
+            ink_strokes = read_ink(ffi, annot);
+            let Some(points) = ink_strokes.first().cloned() else {
                 out.skipped += 1;
                 return None;
             };
-            if strokes.len() > 1 {
-                out.extra_ink_strokes += strokes.len() - 1;
+            if ink_strokes.len() > 1 {
+                out.extra_ink_strokes += ink_strokes.len() - 1;
             }
             let mut horizontal = 0.0;
             let mut vertical = 0.0;

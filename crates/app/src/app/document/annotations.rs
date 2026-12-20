@@ -1,14 +1,46 @@
 //! 将 PDF 中的注释与应用记录及历史快照配对。
 use super::*;
+use backend_pdfium::{
+    pdf_index::PageAnnot,
+    readback::{ReadAnnotation, Readback},
+};
 use pdfcore::annotation::{Annotation, AnnotationId};
+use std::collections::BTreeMap;
+
+fn by_page(readback: &Readback) -> BTreeMap<u32, Vec<&ReadAnnotation>> {
+    let mut pages = BTreeMap::new();
+    for item in &readback.annotations {
+        pages
+            .entry(item.page.get())
+            .or_insert_with(Vec::new)
+            .push(item);
+    }
+    pages
+}
+
+fn visible_entries(pages: &[Vec<PageAnnot>], page: u32) -> Vec<&PageAnnot> {
+    pages
+        .get(page as usize)
+        .into_iter()
+        .flatten()
+        .filter(|a| a.visible_supported())
+        .collect()
+}
+
+fn restore_properties(annotation: &mut Annotation, item: &ReadAnnotation) {
+    annotation.extra_ink_strokes = item.ink_strokes.get(1..).unwrap_or_default().to_vec();
+    annotation.color = item.color;
+    annotation.opacity = item.opacity;
+    annotation.body = item.body.clone();
+    annotation.author = item.author.clone();
+    annotation.created = item.created;
+    annotation.modified = item.modified;
+}
 
 impl PdfReaderApp {
     /// 读回注释的坐标也按 `MediaBox` 给出；PDF 渲染用的是 `MediaBox ∩ CropBox`。
     /// 文本/链接已在后端归一化，注释必须在进入模型前做同样处理，否则会整体偏移。
-    pub(in crate::app) fn normalize_readback_geometry(
-        readback: &mut backend_pdfium::readback::Readback,
-        origins: &[Point],
-    ) {
+    pub(in crate::app) fn normalize_readback_geometry(readback: &mut Readback, origins: &[Point]) {
         use pdfcore::annotation::AnnotationKind;
         let shift_rect = |rect: &mut Rect, origin: Point| {
             rect.x -= origin.x;
@@ -44,12 +76,81 @@ impl PdfReaderApp {
         }
     }
 
+    /// 增量写回保持幸存外部注释的相对次序，撤销恢复的原件追加在页尾。
+    /// 位置只负责配对。替换当前会话之前逐项核对，失败交由保存事务回滚。
+    pub(super) fn verify_external_annotations(
+        &self,
+        document: &PreparedDocument,
+    ) -> Result<Vec<AnnotationId>> {
+        let state = &self.annotation_pdf;
+        let current: std::collections::HashMap<_, _> =
+            self.annotations.iter().map(|a| (a.id, a)).collect();
+        let mut expected: Vec<_> = state
+            .originals
+            .values()
+            .filter(|id| state.external_ids.contains(id))
+            .filter_map(|id| current.get(id).copied())
+            .chain(
+                self.annotations
+                    .iter()
+                    .filter(|a| state.removed.get(&a.id).is_some_and(|r| r.external)),
+            )
+            .collect();
+        expected.sort_by_key(|a| a.page.get());
+        let mut expected = expected.into_iter();
+        let mut ids = Vec::new();
+        let mismatch = || {
+            CoreError::CorruptDocument("外部注释位置、对象、几何或正文不一致，已中止提交".into())
+        };
+        for (page, items) in by_page(&document.readback) {
+            let refs = visible_entries(&document.ref_pages, page);
+            let indexed = self.annotation_page_writable(PageIndex::new(page));
+            if indexed && refs.len() != items.len() {
+                return Err(mismatch());
+            }
+            for (position, item) in items.into_iter().enumerate() {
+                if item.id.is_some() {
+                    continue;
+                }
+                let old = expected.next().ok_or_else(mismatch)?;
+                if old.page != item.page
+                    || old.kind != item.kind
+                    || old.body != item.body
+                    || old.extra_ink_strokes.as_slice()
+                        != item.ink_strokes.get(1..).unwrap_or_default()
+                {
+                    return Err(mismatch());
+                }
+                if indexed {
+                    let reference = refs[position].reference;
+                    let original = state
+                        .removed
+                        .get(&old.id)
+                        .and_then(|r| r.entry.reference())
+                        .map(|r| (r.num, r.gen))
+                        .or_else(|| old.pdf_ref.map(|r| (r.num, r.gen)));
+                    if reference.map(|r| (r.num, r.gen)) != original {
+                        return Err(mismatch());
+                    }
+                }
+                ids.push(old.id);
+            }
+        }
+        if expected.next().is_some() {
+            return Err(mismatch());
+        }
+        Ok(ids)
+    }
+
     /// 把 PDF 读回的注释并进内存集合，并把对象号配对好。
     pub(in crate::app) fn merge_readback(
         &mut self,
-        readback: &backend_pdfium::readback::Readback,
-        ref_pages: &[Vec<backend_pdfium::pdf_index::PageAnnot>],
+        readback: &Readback,
+        ref_pages: &[Vec<PageAnnot>],
+        external_ids: Vec<AnnotationId>,
     ) -> usize {
+        let mut external_ids = external_ids.into_iter();
+        self.annotation_pdf.originals.clear();
         self.annotation_pdf.external_ids.clear();
         self.annotation_pdf.opened_pdf_refs.clear();
         self.annotation_pdf.opened_pdf_bodies.clear();
@@ -62,29 +163,11 @@ impl PdfReaderApp {
         for page in 0..ref_pages.len() {
             self.annotation_pdf.page_index.insert(page as u32, true);
         }
-        let mut by_page: std::collections::BTreeMap<
-            u32,
-            Vec<&backend_pdfium::readback::ReadAnnotation>,
-        > = std::collections::BTreeMap::new();
-        for item in &readback.annotations {
-            by_page.entry(item.page.get()).or_default().push(item);
-        }
-
         // 先把读回结果和对象号配对；**先导入带标记的注释，再给外部注释分配 id**，
         // 否则外部 id 可能先占用了后面 pd-fr 标记要用的 id，把注释覆盖掉。
         let mut entries: Vec<ReadAnnotationEntry<'_>> = Vec::new();
-        for (page, items) in by_page {
-            let page_entries: Vec<&backend_pdfium::pdf_index::PageAnnot> = ref_pages
-                .get(page as usize)
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter(|entry| {
-                            !entry.hidden && matches!(entry.subtype, Some(1 | 9 | 10 | 12 | 15))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+        for (page, items) in by_page(readback) {
+            let page_entries = visible_entries(ref_pages, page);
             let refs_ok = page_entries.len() == items.len();
             self.annotation_pdf.page_index.insert(page, refs_ok);
             for (position, item) in items.into_iter().enumerate() {
@@ -114,7 +197,7 @@ impl PdfReaderApp {
                             .insert(reference, AnnotationId(raw_id));
                     }
                 }
-                entries.push((item, reference, inline));
+                entries.push((item, reference, inline, position));
             }
         }
 
@@ -123,7 +206,7 @@ impl PdfReaderApp {
         let mut restored = 0;
         let mut seen_ids: std::collections::HashSet<u64> = std::collections::HashSet::new();
         // 第一遍：带 pd-fr 标记的注释（id 固定，先占住 id 空间）
-        for (item, reference, _) in &entries {
+        for (item, reference, inline, position) in &entries {
             let Some(raw_id) = item.id else {
                 continue;
             };
@@ -137,12 +220,7 @@ impl PdfReaderApp {
                     continue;
                 };
                 if let Some(annotation) = self.annotations.get_mut(new_id) {
-                    annotation.color = item.color;
-                    annotation.opacity = item.opacity;
-                    annotation.body = item.body.clone();
-                    annotation.author = item.author.clone();
-                    annotation.created = item.created;
-                    annotation.modified = item.modified;
+                    restore_properties(annotation, item);
                     // 旧对象仍带重复的 /NM；保存时要走“重建对象”路径。
                     annotation.pdf_ref = None;
                 }
@@ -150,12 +228,19 @@ impl PdfReaderApp {
                     self.annotation_pdf
                         .opened_id_by_ref
                         .insert(*reference, new_id);
-                    self.annotation_pdf.pdf_ref_ids.insert(*reference, new_id);
                 }
                 self.annotation_pdf.repair_needed = true;
                 restored += 1;
                 seen_ids.insert(new_id.get());
                 continue;
+            }
+            if inline.is_some() || item.ink_strokes.len() > 1 {
+                self.annotation_pdf
+                    .originals
+                    .insert((item.page.get(), *position), id);
+            }
+            if let Some(location) = inline {
+                self.annotation_pdf.inline_refs.insert(id, *location);
             }
             if let Some(existing) = self.annotations.get_mut(id) {
                 existing.pdf_ref = *reference;
@@ -164,12 +249,7 @@ impl PdfReaderApp {
                     continue;
                 };
                 annotation.id = id;
-                annotation.color = item.color;
-                annotation.opacity = item.opacity;
-                annotation.body = item.body.clone();
-                annotation.author = item.author.clone();
-                annotation.created = item.created;
-                annotation.modified = item.modified;
+                restore_properties(&mut annotation, item);
                 annotation.pdf_ref = *reference;
                 self.annotations.insert(annotation);
                 restored += 1;
@@ -177,14 +257,11 @@ impl PdfReaderApp {
             seen_ids.insert(raw_id);
         }
         // 第二遍：无标记的外部注释
-        for (item, reference, inline) in &entries {
+        for (item, reference, inline, position) in &entries {
             if item.id.is_some() {
                 continue;
             }
-            let reused = reference
-                .and_then(|reference| self.annotation_pdf.pdf_ref_ids.get(&reference).copied())
-                .filter(|id| self.annotations.get(*id).is_none());
-            let id = if let Some(id) = reused {
+            let id = if let Some(id) = external_ids.next() {
                 id
             } else {
                 let Some(id) = self.annotations.add(item.page, item.kind.clone()) else {
@@ -200,20 +277,18 @@ impl PdfReaderApp {
                 self.annotations.insert(annotation);
             }
             if let Some(annotation) = self.annotations.get_mut(id) {
-                annotation.color = item.color;
-                annotation.opacity = item.opacity;
-                annotation.body = item.body.clone();
-                annotation.author = item.author.clone();
-                annotation.created = item.created;
-                annotation.modified = item.modified;
+                restore_properties(annotation, item);
                 annotation.pdf_ref = *reference;
             }
             if let Some(reference) = reference {
-                self.annotation_pdf.pdf_ref_ids.insert(*reference, id);
+                self.annotation_pdf.opened_id_by_ref.insert(*reference, id);
             }
             if let Some(position) = inline {
                 self.annotation_pdf.inline_refs.insert(id, *position);
             }
+            self.annotation_pdf
+                .originals
+                .insert((item.page.get(), *position), id);
             self.annotation_pdf.external_ids.insert(id);
         }
         restored

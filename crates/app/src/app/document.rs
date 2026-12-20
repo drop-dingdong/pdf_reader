@@ -33,7 +33,7 @@ impl PdfReaderApp {
                 self.error = None;
                 self.sidecar_prompt = Some(SidecarPrompt::open(document));
             }
-            Ok(document) => self.install_document(document),
+            Ok(document) => self.install_document(document, Vec::new()),
             // 加密文档：不是故障，弹密码框后重试
             Err(CoreError::PasswordRequired) => {
                 self.password_for = Some(path.to_path_buf());
@@ -81,12 +81,13 @@ impl PdfReaderApp {
                 .collect(),
         };
         let document = PreparedDocument::read(path, self.session.as_mut(), request)?;
-        self.install_document(document);
+        let ids = self.verify_external_annotations(&document)?;
+        self.install_document(document, ids);
         Ok(())
     }
 
     /// 这里不再做会中断切换的操作。旧会话的阅读位置必须在替换 session 前读取。
-    fn install_document(&mut self, document: PreparedDocument) {
+    fn install_document(&mut self, document: PreparedDocument, external_ids: Vec<AnnotationId>) {
         let PreparedDocument {
             path,
             source,
@@ -150,19 +151,13 @@ impl PdfReaderApp {
         if self.horizontal_layout {
             session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
         }
-        let pdf_ref_ids = if reopening {
-            std::mem::take(&mut self.annotation_pdf.pdf_ref_ids)
-        } else {
-            Default::default()
-        };
         self.annotation_pdf = AnnotationPdfState {
-            pdf_ref_ids,
             version,
             annotations_disabled: version.is_some_and(|version| version.below_annotation_support()),
             ..Default::default()
         };
         self.annotations.clear();
-        let restored = self.merge_readback(&readback, &ref_pages);
+        let restored = self.merge_readback(&readback, &ref_pages, external_ids);
         if reopening {
             self.reconcile_history_refs();
         } else {

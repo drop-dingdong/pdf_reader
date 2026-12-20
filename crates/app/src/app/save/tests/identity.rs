@@ -1,0 +1,208 @@
+use super::*;
+use std::path::Path;
+
+fn with_annotations(test: impl FnOnce(&mut PdfReaderApp, &Path)) {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = Sample::Annotations.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    assert_eq!(app.annotations.len(), 3);
+    test(&mut app, &pdf);
+}
+
+fn id_for(app: &PdfReaderApp, text: &str) -> AnnotationId {
+    app.annotations
+        .iter()
+        .find(|a| a.body.as_deref() == Some(text))
+        .unwrap()
+        .id
+}
+
+#[test]
+fn inline_body_survives_new_ink_save_undo_and_redo() {
+    with_annotations(|app, pdf| {
+        let beta = id_for(app, "beta");
+        let access = app.annotation_access(app.annotations.get(beta).unwrap());
+        assert!(access.inline && !access.readonly && !access.restyle);
+        assert!(app.commit_body_edit(FloatOwner::Annotation(beta), "新正文"));
+        app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+        app.save_in_place_now().unwrap();
+        assert_eq!(id_for(app, "新正文"), beta);
+        app.undo_edit();
+        app.undo_edit();
+        assert_eq!(id_for(app, "beta"), beta);
+        assert_eq!(app.annotations.len(), 3);
+        app.save_in_place_now().unwrap();
+        app.redo_edit();
+        app.redo_edit();
+        assert_eq!(id_for(app, "新正文"), beta);
+        app.save_in_place_now().unwrap();
+        app.open(pdf, None);
+        assert_eq!(app.annotations.len(), 4);
+        assert!(app
+            .annotation_pdf
+            .inline_refs
+            .contains_key(&id_for(app, "新正文")));
+    });
+}
+
+#[test]
+fn inline_delete_rebinds_survivors_and_restores_original_dictionary() {
+    with_annotations(|app, pdf| {
+        let a = id_for(app, "alpha");
+        let b = id_for(app, "beta");
+        assert!(app.commit_body_edit(FloatOwner::Annotation(b), "edited"));
+        assert!(app.delete_annotation(a));
+        app.save_in_place_now().unwrap();
+        assert_eq!(id_for(app, "edited"), b);
+        app.undo_edit();
+        app.undo_edit();
+        assert_eq!(id_for(app, "alpha"), a);
+        assert_eq!(id_for(app, "beta"), b);
+        assert!(app.commit_body_edit(FloatOwner::Annotation(a), "restored"));
+        app.save_in_place_now().unwrap();
+        assert_eq!(id_for(app, "restored"), a);
+        assert_eq!(id_for(app, "beta"), b);
+        assert_eq!(app.annotation_pdf.inline_refs.len(), 2);
+        app.open(pdf, None);
+        assert!(app
+            .annotation_pdf
+            .inline_refs
+            .contains_key(&id_for(app, "restored")));
+        assert!(app
+            .annotation_pdf
+            .inline_refs
+            .contains_key(&id_for(app, "beta")));
+    });
+}
+
+#[test]
+fn multipath_delete_restore_uses_original_across_copy_and_repeated_saves() {
+    with_annotations(|app, pdf| {
+        let id = id_for(app, "two strokes");
+        let original = app.annotations.get(id).unwrap().clone();
+        assert_eq!(original.ink_strokes().count(), 2);
+        assert!(!app.annotation_access(&original).move_ink);
+        assert!(app.delete_annotation(id));
+        app.save_in_place_now().unwrap();
+        assert_eq!(app.annotations.len(), 2);
+        app.undo_edit();
+        assert_eq!(app.annotations.get(id).unwrap().ink_strokes().count(), 2);
+        assert!(app.annotation_pdf.external_ids.contains(&id));
+        let copy = pdf.with_file_name("copy.pdf");
+        app.save_as_to(copy.clone(), CopyOptions::default())
+            .unwrap();
+        assert_eq!(app.annotations.get(id), Some(&original));
+        app.redo_edit();
+        app.save_in_place_now().unwrap();
+        assert!(app.annotations.get(id).is_none());
+        app.undo_edit();
+        assert!(app.commit_body_edit(FloatOwner::Annotation(id), "edited"));
+        app.save_in_place_now().unwrap();
+        app.open(&copy, None);
+        let restored = app.annotations.get(id_for(app, "edited")).unwrap();
+        assert_eq!(restored.pdf_ref, original.pdf_ref);
+        assert_eq!(restored.author, original.author);
+        assert!(restored.ink_strokes().eq(original.ink_strokes()));
+        assert!(app.annotation_pdf.external_ids.contains(&restored.id));
+        app.open(pdf, None);
+        assert_eq!(app.annotations.len(), 2);
+        assert!(app.annotation_pdf.removed.is_empty());
+    });
+}
+
+#[test]
+fn read_only_and_missing_annotations_cannot_create_history() {
+    let mut app = reader();
+    app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+    let annotation = app.annotations.iter().next().unwrap().clone();
+    let id = annotation.id;
+    let owner = FloatOwner::Annotation(id);
+    app.history.clear();
+    assert!(!app.apply_edit(AppEdit::AddAnnotation { annotation }, true));
+    app.annotation_pdf.page_index.insert(0, false);
+    assert!(!app.delete_annotation(id));
+    assert!(!app.recolor_annotation(id, [0; 3]));
+    app.open_body_editor(owner, String::new(), None, &egui::Context::default());
+    assert!(app.editing_body.is_none());
+    assert!(!app.commit_body_edit(owner, "blocked"));
+    app.annotation_pdf.page_index.clear();
+    app.annotations.remove(id);
+    assert!(!app.apply_edit(
+        AppEdit::SetBody {
+            id,
+            page: PageIndex::FIRST,
+            before: None,
+            after: Some("missing".into()),
+        },
+        true
+    ));
+    assert!(!app.history.can_undo());
+}
+
+#[test]
+fn mixed_deletes_and_inline_update_use_original_positions() {
+    with_annotations(|app, pdf| {
+        let first = id_for(app, "alpha");
+        let ink = id_for(app, "two strokes");
+        let last = id_for(app, "beta");
+        assert!(app.delete_annotation(first));
+        assert!(app.delete_annotation(ink));
+        assert!(app.commit_body_edit(FloatOwner::Annotation(last), "only survivor"));
+        app.save_in_place_now().unwrap();
+        assert_eq!(id_for(app, "only survivor"), last);
+        assert_eq!(app.annotations.len(), 1);
+        for _ in 0..3 {
+            app.undo_edit();
+        }
+        app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+        app.save_in_place_now().unwrap();
+        assert_eq!(id_for(app, "alpha"), first);
+        assert_eq!(id_for(app, "two strokes"), ink);
+        assert_eq!(id_for(app, "beta"), last);
+        app.open(pdf, None);
+        assert_eq!(app.annotations.len(), 4);
+        assert_eq!(app.annotation_pdf.inline_refs.len(), 2);
+    });
+}
+
+#[test]
+fn mismatched_readback_rolls_back_without_losing_edits_or_history() {
+    with_annotations(|app, pdf| {
+        let before = fs::read(pdf).unwrap();
+        let beta = id_for(app, "beta");
+        assert!(app.commit_body_edit(FloatOwner::Annotation(beta), "edited"));
+        // 模拟正文更新漏写，保存后的条数、标识和对象引用仍然完全相同。
+        let location = app.annotation_pdf.inline_refs[&beta];
+        app.annotation_pdf
+            .opened_inline_bodies
+            .insert(location, Some("edited".into()));
+        app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+        let error = app.save_in_place_now().unwrap_err();
+        assert!(error.contains("外部注释"), "{error}");
+        assert_eq!(fs::read(pdf).unwrap(), before);
+        assert!(app.is_dirty());
+        assert_eq!(id_for(app, "edited"), beta);
+        app.undo_edit();
+        app.undo_edit();
+        assert_eq!(id_for(app, "beta"), beta);
+    });
+}
+
+#[test]
+fn single_stroke_export_cannot_truncate_a_multipath_original() {
+    let mut app = reader();
+    app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+    let id = app.annotations.iter().next().unwrap().id;
+    let ink = app.annotations.get_mut(id).unwrap();
+    // 模拟需要重建的重复标记。单笔写回任务没有表达附加路径的字段。
+    ink.extra_ink_strokes
+        .push(vec![Point::new(1.0, 5.0), Point::new(3.0, 5.0)]);
+    assert!(app.export_items().is_err());
+    let access = app.annotation_access(app.annotations.get(id).unwrap());
+    assert!(!access.move_ink && !access.restyle);
+}

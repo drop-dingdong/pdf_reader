@@ -44,6 +44,7 @@ pub(super) struct AnnotationRow {
     pub(super) id: AnnotationId,
     pub(super) label: &'static str,
     pub(super) readonly: bool,
+    pub(super) inline: bool,
     pub(super) external: bool,
     pub(super) summary: String,
     pub(super) preview: String,
@@ -683,6 +684,7 @@ pub(super) type ReadAnnotationEntry<'a> = (
     &'a backend_pdfium::readback::ReadAnnotation,
     Option<pdfcore::annotation::PdfObjectRef>,
     Option<(PageIndex, usize)>,
+    usize,
 );
 
 /// 列表下标只用于显示顺序和回放输入。跨帧引用一律持有 PreviewKey。
@@ -913,6 +915,12 @@ impl AppEdit {
             | Self::ResizePreview { .. }
             | Self::MovePreview { .. } => 512,
             Self::EditDestMark { .. } => 1024 * 1024,
+            Self::DeleteAnnotation { annotation } | Self::AddAnnotation { annotation } => {
+                768 + annotation
+                    .ink_strokes()
+                    .map(std::mem::size_of_val)
+                    .sum::<usize>()
+            }
             _ => 768,
         }
     }

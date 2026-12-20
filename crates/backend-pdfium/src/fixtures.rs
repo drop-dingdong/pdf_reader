@@ -143,6 +143,25 @@ pub fn colored_page_pdf() -> Vec<u8> {
         stream_object(content),
     ];
 
+    assemble_pdf(objects)
+}
+
+/// 两条内联便签与一条含两笔的间接墨迹，用于跨保存的撤销和重做。
+pub fn annotation_identity_pdf() -> Vec<u8> {
+    assemble_pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 4 0 R /Annots [ \
+        << /Type /Annot /Subtype /Text /Rect [80 720 100 740] /Contents (alpha) >> \
+        5 0 R \
+        << /Type /Annot /Subtype /Text /Rect [80 620 100 640] /Contents (beta) >> ] >>".into(),
+        stream_object("q Q\n"),
+        "<< /Type /Annot /Subtype /Ink /Rect [165 465 425 555] /InkList [[200 550 390 550] [170 470 420 470]] \
+        /BS << /W 4 >> /C [0.1 0.25 0.8] /Contents (two strokes) /T (Writer) /NM (external-ink) >>".into(),
+    ])
+}
+
+fn assemble_pdf(objects: Vec<String>) -> Vec<u8> {
     let mut out = String::from("%PDF-1.5\n");
     let mut offsets = Vec::with_capacity(objects.len());
     for (index, body) in objects.iter().enumerate() {

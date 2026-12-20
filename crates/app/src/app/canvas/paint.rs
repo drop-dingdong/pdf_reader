@@ -359,25 +359,27 @@ impl PdfReaderApp {
                     let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
                     // 墨迹：折线的每个顶点都要换算（含旋转），所以不能走下面的"按矩形"循环。
                     // 线宽乘布局比例，高倍下才跟着变粗；悬停命中走与点击相同的折线距离判定。
-                    if let Some((ink_points, ink_width)) = annotation.kind.ink() {
-                        let moved;
-                        let ink_points = match &self.interaction.drag {
-                            Some(Drag::MoveInk(moving)) if moving.id == annotation.id => {
-                                moved = moving.translate(ink_points);
-                                &moved[..]
-                            }
-                            _ => ink_points,
-                        };
-                        let stroke_width = (ink_width * placement.scale.0).max(1.0);
-                        paint_ink(
-                            &painter,
-                            &placement,
-                            canvas,
-                            scroll,
-                            ink_points,
-                            stroke_width,
-                            color,
-                        );
+                    if let Some((_, ink_width)) = annotation.kind.ink() {
+                        for ink_points in annotation.ink_strokes() {
+                            let moved;
+                            let ink_points = match &self.interaction.drag {
+                                Some(Drag::MoveInk(moving)) if moving.id == annotation.id => {
+                                    moved = moving.translate(ink_points);
+                                    &moved[..]
+                                }
+                                _ => ink_points,
+                            };
+                            let stroke_width = (ink_width * placement.scale.0).max(1.0);
+                            paint_ink(
+                                &painter,
+                                &placement,
+                                canvas,
+                                scroll,
+                                ink_points,
+                                stroke_width,
+                                color,
+                            );
+                        }
                         if let Some(pointer) = pointer {
                             let content_point = Point::new(
                                 pointer.x - canvas.min.x + scroll.x,

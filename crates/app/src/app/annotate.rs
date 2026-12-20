@@ -7,7 +7,44 @@ use eframe::egui;
 use egui::Vec2 as EVec2;
 use pdfcore::annotation::{AnnotationId, AnnotationKind, INK_OPACITY};
 
+pub(super) struct AnnotationAccess {
+    pub(super) inline: bool,
+    pub(super) readonly: bool,
+    pub(super) restyle: bool,
+    pub(super) move_ink: bool,
+}
+
 impl PdfReaderApp {
+    /// 正文与删除需要可靠的页索引。重建样式或移动只适用于本程序生成的几何。
+    pub(super) fn annotation_access(
+        &self,
+        annotation: &pdfcore::annotation::Annotation,
+    ) -> AnnotationAccess {
+        let state = &self.annotation_pdf;
+        let inline = state.inline_refs.contains_key(&annotation.id)
+            || state
+                .removed
+                .get(&annotation.id)
+                .is_some_and(|r| r.entry.reference().is_none());
+        let readonly = !self.annotation_page_writable(annotation.page);
+        let restyle = !readonly
+            && !inline
+            && !state.external_ids.contains(&annotation.id)
+            && annotation.extra_ink_strokes.is_empty();
+        AnnotationAccess {
+            inline,
+            readonly,
+            restyle,
+            move_ink: restyle && annotation.kind.ink().is_some(),
+        }
+    }
+
+    pub(super) fn annotation_editable(&self, id: AnnotationId) -> bool {
+        self.annotations
+            .get(id)
+            .is_some_and(|a| !self.annotation_access(a).readonly)
+    }
+
     /// 把当前选区变成指定文本标记，返回新增数量（D-118 S1）。
     ///
     /// 几何来自文本层的 `rects_for_range`（已按行合并），因此三种标记共用同一套算法；
@@ -197,11 +234,14 @@ impl PdfReaderApp {
 
     /// 该页的旧注释索引是否完整；没有记录（新建文档/测试）按可用处理。
     pub(super) fn annotation_page_writable(&self, page: PageIndex) -> bool {
-        self.annotation_pdf
-            .page_index
-            .get(&page.get())
-            .copied()
-            .unwrap_or(true)
+        !self.annotation_pdf.annotations_disabled
+            && !self.annotation_pdf.index_unavailable
+            && self
+                .annotation_pdf
+                .page_index
+                .get(&page.get())
+                .copied()
+                .unwrap_or(true)
     }
 
     pub(super) fn add_annotation_with_style(
@@ -239,8 +279,7 @@ impl PdfReaderApp {
         // 先把"就地插入"撤掉，再走统一的 `apply_edit` 重新应用 —— 这样"新建"与"撤销后重做"
         // 走的是同一条代码路径，不会一边删了正文、另一边忘了删。
         self.annotations.remove(id);
-        self.apply_edit(AppEdit::AddAnnotation { annotation }, true);
-        true
+        self.apply_edit(AppEdit::AddAnnotation { annotation }, true)
     }
 
     /// 删除指定标注（列表右键与 `Delete` 键共用；Ctrl+Z 可撤销）。
@@ -271,8 +310,8 @@ impl PdfReaderApp {
         let Some(before) = self.annotations.get(id).cloned() else {
             return false;
         };
-        if self.annotation_pdf.external_ids.contains(&id) {
-            self.message = "外部注释暂不支持修改样式".to_string();
+        if !self.annotation_access(&before).restyle {
+            self.message = "此注释不支持修改样式".to_string();
             return false;
         }
         // 墨迹线宽是 kind 的一部分：改它要重建 kind。
@@ -301,7 +340,9 @@ impl PdfReaderApp {
         after.modified = Some(unix_now());
         // 样式变了，写回必须重建对象；旧对象由 `deletes` 清理。
         after.pdf_ref = None;
-        self.apply_edit(AppEdit::RestyleAnnotation { before, after }, true);
+        if !self.apply_edit(AppEdit::RestyleAnnotation { before, after }, true) {
+            return false;
+        }
         self.message = "已修改标注样式（Ctrl+Z 可撤销；外部注释暂不支持）".to_string();
         true
     }
@@ -338,7 +379,7 @@ impl PdfReaderApp {
         let Some(annotation) = self.annotations.get(id) else {
             return;
         };
-        let external = self.annotation_pdf.external_ids.contains(&id);
+        let access = self.annotation_access(annotation);
         let current = annotation.color;
         let current_opacity = annotation.opacity;
         let current_width = annotation.kind.ink().map(|(_, width)| width);
@@ -360,8 +401,10 @@ impl PdfReaderApp {
             ui.close();
             return;
         }
-        if external {
-            ui.label("外部注释暂不支持改样式（正文/删除可用）");
+        if access.readonly {
+            ui.label("此注释只读");
+        } else if !access.restyle {
+            ui.label("此注释支持编辑正文和删除，暂不支持改样式");
         } else {
             ui.menu_button("颜色", |ui| {
                 for (name, rgb) in [
@@ -427,7 +470,10 @@ impl PdfReaderApp {
                 });
             }
         }
-        if ui.button("删除注释（可撤销）").clicked() {
+        if ui
+            .add_enabled(!access.readonly, egui::Button::new("删除注释（可撤销）"))
+            .clicked()
+        {
             self.delete_annotation(id);
             self.context_annotation = None;
             self.context_menu_pos = None;

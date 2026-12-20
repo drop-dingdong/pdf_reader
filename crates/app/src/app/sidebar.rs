@@ -237,7 +237,8 @@ impl PdfReaderApp {
             if self.annotation_only_external && !external {
                 continue;
             }
-            let readonly = external && annotation.pdf_ref.is_none();
+            let access = self.annotation_access(annotation);
+            let readonly = access.readonly;
             if self.annotation_only_readonly && !readonly {
                 continue;
             }
@@ -251,6 +252,7 @@ impl PdfReaderApp {
                 id: annotation.id,
                 label,
                 readonly,
+                inline: access.inline,
                 external,
                 summary,
                 preview,
@@ -295,6 +297,7 @@ impl PdfReaderApp {
                         id,
                         label,
                         readonly,
+                        inline,
                         external,
                         summary,
                         preview,
@@ -333,8 +336,11 @@ impl PdfReaderApp {
                     } else {
                         format!("[{label}] {summary}")
                     };
-                    if readonly {
+                    if inline {
                         text.push_str("  [内联]");
+                    }
+                    if readonly {
+                        text.push_str("  [只读]");
                     }
                     // 与 preview 行一致：先按整行宽度占位，再在行内做交互；
                     // 不再嵌套 `ui.horizontal`，否则 available_width 会随文字宽度变化，
@@ -395,10 +401,11 @@ impl PdfReaderApp {
                     let response = response.on_hover_text({
                         // 列表已按页分组，"第 N 页"冗余：这里换成作者；时间单独一行。
                         let mut text = format!(
-                            "{preview}\n\n{label} · {}{}{}",
+                            "{preview}\n\n{label} · {}{}{}{}",
                             author.as_deref().unwrap_or("未署名"),
                             if external { " · 外部" } else { " · 自有" },
-                            if readonly { " · 内联" } else { "" }
+                            if inline { " · 内联" } else { "" },
+                            if readonly { " · 只读" } else { "" }
                         );
                         if let Some(line) = annotation_time_line(created, modified) {
                             text.push('\n');
@@ -436,7 +443,13 @@ impl PdfReaderApp {
             self.jump_to_annotation(id);
             ui.close();
         }
-        if ui.button("删除注释（可撤销）").clicked() {
+        if ui
+            .add_enabled(
+                self.annotation_editable(id),
+                egui::Button::new("删除注释（可撤销）"),
+            )
+            .clicked()
+        {
             self.delete_annotation(id);
             ui.close();
         }
