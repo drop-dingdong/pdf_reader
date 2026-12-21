@@ -173,6 +173,40 @@ pub fn annotation_index_pdf() -> Vec<u8> {
     ])
 }
 
+/// 两页的文本层分别是 İAB 和 İİab。U+0130 小写展开为两个字符。
+pub fn search_pdf() -> Vec<u8> {
+    let page = |contents| {
+        format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 7 0 R >> >> /Contents {contents} 0 R >>"
+    )
+    };
+    assemble_pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>".into(),
+        page(4),
+        stream_object("BT /F 48 Tf 92 620 Td (IAB) Tj ET\n"),
+        page(6),
+        stream_object("BT /F 48 Tf 92 420 Td (IIab) Tj ET\n"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [73 /Idotaccent] >> /ToUnicode 8 0 R >>".into(),
+        stream_object("/CIDInit /ProcSet findresource begin
+12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Search def /CMapType 2 def
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+5 beginbfchar
+<49> <0130>
+<41> <0041>
+<42> <0042>
+<61> <0061>
+<62> <0062>
+endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end
+"),
+    ])
+}
+
 fn assemble_pdf(objects: Vec<String>) -> Vec<u8> {
     let mut out = String::from("%PDF-1.5\n");
     let mut offsets = Vec::with_capacity(objects.len());

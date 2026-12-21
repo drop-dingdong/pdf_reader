@@ -11,6 +11,8 @@
 //! 要画到屏幕上，必须先经 [`crate::layout::PagePlacement`] 换算 —— 这条边界不清会让
 //! 高亮框整体上下颠倒。
 
+mod search;
+
 use std::sync::Arc;
 
 use crate::error::{CoreError, Result};
@@ -412,7 +414,7 @@ pub struct SearchQuery {
     pub needle: String,
     /// 是否区分大小写。
     pub case_sensitive: bool,
-    /// 是否全词匹配。
+    /// 是否全词匹配。按原文判断两侧的字母、数字和下划线，与双击选词一致。
     pub whole_word: bool,
     /// 从哪一页开始搜（`None` 表示从头）。
     pub start_page: Option<PageIndex>,
@@ -438,7 +440,7 @@ impl SearchQuery {
 pub struct SearchHit {
     /// 命中所在页。
     pub page: PageIndex,
-    /// 命中的字符区间。
+    /// 原文中的字符区间，包含大小写转换时发生展开的完整字符。
     pub range: TextRange,
     /// 命中矩形（可多行）。
     pub rects: Vec<Rect>,

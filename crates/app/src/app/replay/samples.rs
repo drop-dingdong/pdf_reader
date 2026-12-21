@@ -29,6 +29,8 @@ pub enum Sample {
     Annotations,
     /// 两页分别为读取不完整与确认没有注释。
     AnnotationIndex,
+    /// 两页包含小写会展开的 Unicode 字符。
+    Search,
 }
 
 impl Sample {
@@ -43,6 +45,7 @@ impl Sample {
             Self::Strip => "strip",
             Self::Annotations => "annotations",
             Self::AnnotationIndex => "annotation-index",
+            Self::Search => "search",
         }
     }
 
@@ -57,6 +60,7 @@ impl Sample {
             "strip" | "tall" => Some(Self::Strip),
             "annotations" => Some(Self::Annotations),
             "annotation-index" => Some(Self::AnnotationIndex),
+            "search" => Some(Self::Search),
             _ => None,
         }
     }
@@ -72,11 +76,12 @@ impl Sample {
             Self::Strip => "strip_tall.pdf",
             Self::Annotations => "annotations.pdf",
             Self::AnnotationIndex => "annotation-index.pdf",
+            Self::Search => "search.pdf",
         }
     }
 
     /// 全部样本（脚本自检用）。
-    pub fn all() -> [Self; 8] {
+    pub fn all() -> [Self; 9] {
         [
             Self::A4,
             Self::Rotated,
@@ -86,6 +91,7 @@ impl Sample {
             Self::Strip,
             Self::Annotations,
             Self::AnnotationIndex,
+            Self::Search,
         ]
     }
 
@@ -95,6 +101,7 @@ impl Sample {
             Self::A4 | Self::Preview => backend_pdfium::fixtures::many_page_pdf(3, 595.28, 841.89),
             Self::Annotations => backend_pdfium::fixtures::annotation_identity_pdf(),
             Self::AnnotationIndex => backend_pdfium::fixtures::annotation_index_pdf(),
+            Self::Search => backend_pdfium::fixtures::search_pdf(),
             Self::Rotated => backend_pdfium::fixtures::two_page_pdf(),
             // A0：2384×3370 pt，100% 时 2384×3370 px ≈ 8MP > 4MP，必然分块
             Self::Large => backend_pdfium::fixtures::many_page_pdf(1, 2383.94, 3370.39),

@@ -258,8 +258,8 @@ impl PdfReaderApp {
         for highlight in session.highlight_selection() {
             paint_highlight(&painter, session, &highlight, scroll, canvas.min);
         }
-        let active = self.active_hit;
-        for highlight in session.highlights_for_search(&self.hits, active) {
+        let (hits, active) = self.visible_search_hits();
+        for highlight in session.highlights_for_search(hits, active) {
             paint_highlight(&painter, session, &highlight, scroll, canvas.min);
         }
     }

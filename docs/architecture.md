@@ -301,6 +301,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-58 | 原地写回 PDF 通过核验后，正式浮窗保留 ID、来源、层次、位置、尺寸和窗口缓存。重新打开或切换副本时清空。失败保留旧会话 | `ctrl_s_reloads_pdf_without_losing_float_layout_or_owners`、`inline_body_survives_new_ink_save_undo_and_redo`、`missing_owned_body_update_rolls_back_both_files_and_can_retry` |
 | INV-59 | PDFium 读回和对象索引必须逐页双向核对，包括无可见条目的页。整份失败时禁止编辑 PDF 注释，局部失败保护相关页。写回后不得丢失已有可靠索引 | `empty_page_requires_both_successful_reads`、`matching_counts_do_not_override_position_type_or_marker`、`empty_page_losing_its_index_cannot_replace_the_session`、`failed_readback_is_readonly_on_open_and_fatal_after_save` |
 | INV-60 | 读取、增删和内联修改共用顶层字典解析，支持转义名称。重复或损坏的数组不能当作空页追加 | `only_the_escaped_top_level_array_is_changed`、`ambiguous_and_broken_arrays_cannot_be_extended`、`mixed_deletes_and_inline_update_use_original_positions` |
+| INV-61 | 搜索命中范围、全词边界和矩形均以原始页面字符为准。小写展开不能使后续命中偏移 | `expanded_letters_map_both_ends_to_the_original_text`、`search_ranges_and_boxes_refer_to_original_pdf_characters` |
+| INV-62 | 搜索计数、跳转和高亮共用已提交查询的结果。编辑关键词、查询失败或重建文档会话后旧命中失效 | `search_navigation_and_edits_share_the_current_results`、`failed_query_cannot_leave_previous_highlights_or_jump_targets` |
 
 ## 9. 架构层面的已知限制
 

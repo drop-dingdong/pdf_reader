@@ -4,85 +4,10 @@ use super::*;
 
 use crate::view::{annotation_time_line, overflow_layout};
 use eframe::egui;
-use egui::{Align2, CornerRadius, Id, Key, RichText, Sense, Vec2 as EVec2};
+use egui::{Align2, CornerRadius, Id, RichText, Sense, Vec2 as EVec2};
 use pdfcore::annotation::AnnotationKind;
 
 impl PdfReaderApp {
-    /// 搜索框（Ctrl+F 呼出）：关键词、上一个/下一个、命中计数。
-    ///
-    /// 它在**中央区域**里作为底部面板创建，因此宽度与画布一致 —— 不会横跨到侧栏下方。
-    pub(super) fn draw_search_bar_in_center(
-        &mut self,
-        ui: &mut egui::Ui,
-        session: &DocumentSession,
-    ) {
-        if !self.search_open {
-            return;
-        }
-        egui::Panel::bottom("search-bar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("搜索：");
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.search_input)
-                        .id(egui::Id::unique("document-search"))
-                        .desired_width(180.0)
-                        .hint_text("关键词"),
-                );
-                if self.focus_search {
-                    response.request_focus();
-                    self.focus_search = false;
-                }
-                let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if (submitted || ui.button("查找").clicked()) && !self.search_input.is_empty() {
-                    match session.search(&SearchQuery::new(self.search_input.clone())) {
-                        Ok(hits) => {
-                            self.message = if hits.is_empty() {
-                                format!(
-                                    "未找到“{}”（若 PDF 是扫描件则没有文本层，无法搜索）",
-                                    self.search_input
-                                )
-                            } else {
-                                format!("找到 {} 处", hits.len())
-                            };
-                            self.hits = hits;
-                            self.error = None;
-                            if self.hits.is_empty() {
-                                self.active_hit = None;
-                            } else {
-                                self.goto_hit(0);
-                            }
-                        }
-                        Err(error) => self.error = Some(format!("搜索失败：{error}")),
-                    }
-                }
-                if !self.hits.is_empty() {
-                    if ui.button("上一个").clicked() {
-                        let index = match self.active_hit {
-                            Some(0) | None => self.hits.len() - 1,
-                            Some(index) => index - 1,
-                        };
-                        self.goto_hit(index);
-                    }
-                    if ui.button("下一个").clicked() {
-                        let index =
-                            self.active_hit.map(|index| index + 1).unwrap_or(0) % self.hits.len();
-                        self.goto_hit(index);
-                    }
-                    ui.label(format!(
-                        "{} / {}",
-                        self.active_hit.map(|index| index + 1).unwrap_or(0),
-                        self.hits.len()
-                    ));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("关闭").clicked() {
-                        self.search_open = false;
-                    }
-                });
-            });
-        });
-    }
-
     pub(super) fn draw_sidebar(&mut self, ui: &mut egui::Ui, session: &mut DocumentSession) {
         if !self.show_outline {
             return;

@@ -45,6 +45,7 @@ pub mod replay;
 mod save;
 mod save_plan;
 mod save_snapshot;
+mod search;
 mod sidebar;
 mod state;
 mod textures;
@@ -190,8 +191,7 @@ pub struct PdfReaderApp {
     search_input: String,
     /// 页码输入框（第二轮验收：支持键入页码跳转）。
     page_input: String,
-    hits: Vec<SearchHit>,
-    active_hit: Option<usize>,
+    search_results: search::SearchResults,
     /// 侧栏是否显示（原"目录"按钮，现在叫"侧栏"）。
     show_outline: bool,
     /// 侧栏当前标签页。
@@ -409,8 +409,7 @@ impl PdfReaderApp {
             password_input: String::new(),
             search_input: String::new(),
             page_input: String::new(),
-            hits: Vec::new(),
-            active_hit: None,
+            search_results: Default::default(),
             show_outline: true,
             sidebar_tab: SidebarPane::Outline,
             annotation_show_highlight: true,

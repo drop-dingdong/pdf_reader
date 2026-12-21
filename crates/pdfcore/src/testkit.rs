@@ -482,53 +482,7 @@ impl TextLayer for MemoryTextLayer {
     }
 
     fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
-        if query.needle.is_empty() {
-            return Ok(Vec::new());
-        }
-        let needle: Vec<char> = if query.case_sensitive {
-            query.needle.chars().collect()
-        } else {
-            query.needle.to_lowercase().chars().collect()
-        };
-        let mut hits = Vec::new();
-        let start_page = query.start_page.unwrap_or(PageIndex::FIRST).get() as usize;
-        for index in start_page..self.pages.len() {
-            let page = PageIndex::new(index as u32);
-            let text = self.page_text(page)?;
-            let haystack: Vec<char> = if query.case_sensitive {
-                text.text.chars().collect()
-            } else {
-                text.text.to_lowercase().chars().collect()
-            };
-            if needle.len() > haystack.len() {
-                continue;
-            }
-            for start in 0..=(haystack.len() - needle.len()) {
-                if haystack[start..start + needle.len()] != needle[..] {
-                    continue;
-                }
-                if query.whole_word {
-                    let before_ok = start == 0 || !haystack[start - 1].is_alphanumeric();
-                    let after = start + needle.len();
-                    let after_ok = after >= haystack.len() || !haystack[after].is_alphanumeric();
-                    if !before_ok || !after_ok {
-                        continue;
-                    }
-                }
-                let range = TextRange::new(start as u32, (start + needle.len()) as u32);
-                hits.push(SearchHit {
-                    page,
-                    range,
-                    rects: text.rects_for_range(range),
-                });
-                if let Some(limit) = query.limit {
-                    if hits.len() >= limit {
-                        return Ok(hits);
-                    }
-                }
-            }
-        }
-        Ok(hits)
+        query.search_pages(self, self.pages.len())
     }
 }
 

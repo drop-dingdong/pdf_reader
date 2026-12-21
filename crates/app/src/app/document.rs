@@ -215,8 +215,7 @@ impl PdfReaderApp {
         self.zoom_edit = None;
         self.focus_edit = None;
         self.focus_search = false;
-        self.hits.clear();
-        self.active_hit = None;
+        self.search_results = Default::default();
         self.error = None;
     }
 

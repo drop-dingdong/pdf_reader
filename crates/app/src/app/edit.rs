@@ -6,26 +6,6 @@ use crate::view::{float_size_for_body, FLOAT_TITLE_HEIGHT};
 use eframe::egui;
 
 impl PdfReaderApp {
-    /// 跳到第 `index` 条搜索命中。
-    ///
-    /// **把命中位置放到视口中心**（第二轮验收的统一跳转语义）：
-    /// 跳页是"顶部对齐"，搜索命中则是"居中"，因为用户关心的是那一行文字而不是页首。
-    pub(super) fn goto_hit(&mut self, index: usize) {
-        let Some(hit) = self.hits.get(index) else {
-            return;
-        };
-        self.active_hit = Some(index);
-        let page = hit.page;
-        self.commands.push(ViewerCommand::GoToPage(page));
-        if let Some(rect) = hit.rects.first() {
-            self.commands.push(ViewerCommand::CenterOnPagePoint {
-                page,
-                point: rect.center(),
-            });
-        }
-    }
-
-    /// 打开文档（装配会话：LRU 缓存 + 后台调度器 + 纵向布局 + 选区模型）。
     /// 应用一条编辑（`record = true` 时同时记入历史）。
     ///
     /// 只有这一处修改"标注 + 配对正文"，撤销/重做因此共用同一条代码路径 ——

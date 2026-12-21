@@ -425,7 +425,7 @@ impl PdfReaderApp {
                     self.runtime.last_upload_ms,
                     (after_draw - after_textures).as_secs_f64() * 1000.0,
                     self.render.textures.len(),
-                    self.hits.len(),
+                    self.visible_search_hits().0.len(),
                     self.render.visible.len(),
                     self.navigation
                         .as_ref()

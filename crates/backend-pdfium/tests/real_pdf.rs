@@ -841,3 +841,30 @@ fn unencrypted_documents_are_not_reported_as_encrypted() {
     assert!(!info.encrypted, "普通 PDF 被误判为加密");
     assert!(info.permissions.annotate, "未加密文档应当允许批注");
 }
+
+#[test]
+fn search_ranges_and_boxes_refer_to_original_pdf_characters() {
+    let Some(backend) = backend() else { return };
+    let bytes = backend_pdfium::fixtures::search_pdf();
+    let opened = backend.open(Source::Bytes(&bytes), None).unwrap();
+    let layer = opened.text.unwrap();
+    let pages = [PageIndex::FIRST, PageIndex::new(1)].map(|page| layer.page_text(page).unwrap());
+    assert_eq!(pages[0].text, "İAB");
+    assert_eq!(pages[1].text, "İİab");
+    for (query, offset) in [("A", 1), ("b", 2)] {
+        let hits = layer.search(&SearchQuery::new(query)).unwrap();
+        assert_eq!(hits.len(), 2);
+        for (i, hit) in hits.iter().enumerate() {
+            let index = i + offset;
+            assert_eq!(hit.page, pages[i].page);
+            assert_eq!(hit.range, TextRange::new(index as u32, index as u32 + 1));
+            let bbox = pages[i].chars[index].bbox;
+            assert!(!bbox.is_empty());
+            assert_eq!(hit.rects, [bbox]);
+        }
+    }
+    let folded = layer.search(&SearchQuery::new("İab")).unwrap();
+    assert_eq!(folded.len(), 2);
+    assert_eq!(pages[0].text_for_range(folded[0].range), "İAB");
+    assert_eq!(pages[1].text_for_range(folded[1].range), "İab");
+}
