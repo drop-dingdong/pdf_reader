@@ -387,3 +387,32 @@ pub fn long_search_pdf() -> Vec<u8> {
     }
     assemble_pdf(objects)
 }
+
+/// 100 页，每页一条外部便签，/Annots 数组与便签均使用独立对象。
+pub fn batch_notes_pdf() -> Vec<u8> {
+    let count = 100;
+    let kids = (0..count)
+        .map(|i| format!("{} 0 R", 4 + 4 * i))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for i in 0..count {
+        let page = 4 + 4 * i;
+        let number = i + 1;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R >> >> /Contents {} 0 R /Annots {} 0 R >>",page+1,page+2
+        ));
+        objects.push(stream_object(&format!(
+            "BT /F 18 Tf 70 760 Td (Page {number}) Tj ET\n"
+        )));
+        objects.push(format!("[{} 0 R]", page + 3));
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Text /Rect [70 700 90 720] /T (Writer) /NM (external-{number}) /Contents (note {number}) >>"
+        ));
+    }
+    assemble_pdf(objects)
+}

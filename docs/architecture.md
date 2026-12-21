@@ -165,6 +165,8 @@ DocumentSession::request_page/request_tiles/request_region
 
 [`PdfSource`](../crates/app/src/app/document/source.rs) 保存打开时的不可变字节，供页面渲染、文本提取、
 注释索引与读回共享。写回子进程读取由这份快照生成的临时 PDF。复制无需重读源路径。
+[对象索引](../crates/backend-pdfium/src/pdf_index.rs) `ObjectIndex` 借用一版不可变字节，按对象号和代号定位字典或数组。
+子进程核对注释和批量修改原对象正文时共享该索引。后续补丁若读取追加后的字节，须为新输入另建索引。
 存档从 v6 开始要求 `pdf_sha256`。快照按需计算一次 SHA-256，克隆快照共享结果。
 [`save/sidecar.rs`](../crates/app/src/app/save/sidecar.rs) 用目标原有的 PDF 核验待覆盖存档。
 同步原路径时取原快照的指纹，写入新 PDF 或原地替换时取暂存结果的指纹，再按原事务顺序提交。
@@ -310,6 +312,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-62 | 搜索计数、跳转和高亮共用已提交查询的结果。编辑关键词、查询失败或重建文档会话后旧命中失效 | `search_navigation_and_edits_share_the_current_results`、`failed_query_cannot_leave_previous_highlights_or_jump_targets` |
 | INV-63 | 未完成的搜索可取消，旧结果不能进入新查询。原生注释读回前必须等搜索退出，满队列不能阻碍退出 | `replacement_and_shutdown_disconnect_a_full_queue`、`partial_hits_cancel_and_never_follow_a_new_query_or_document`、`pdf_writeback_stops_search_but_notes_keep_the_same_session` |
 | INV-64 | 按需读框与选区字符编号一致，只绘制可见页的命中并保留全局活动序号 | `only_matched_characters_need_geometry`、`search_ranges_and_boxes_refer_to_original_pdf_characters`、`search_navigation_and_edits_share_the_current_results` |
+| INV-65 | 同一版 PDF 的批量正文更新不按条重建索引，间接注释数组和恢复引用不按页重扫。增量追加后使用新字节的索引 | `batch_updates_share_one_scan_and_reindex_new_bytes`、`indirect_arrays_and_restored_references_do_not_rescan_per_page`、`newer_direct_objects_and_arrays_survive_object_stream_expansion` |
+| INV-66 | 多页正文更新中任意一条读回不符，PDF 与配套存档整批回滚，编辑可重试 | `one_missing_body_rolls_back_the_batch_and_allows_retry` |
 
 ## 9. 架构层面的已知限制
 

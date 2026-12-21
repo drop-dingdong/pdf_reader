@@ -314,6 +314,25 @@ done
 
 从提交查询的 Enter 帧开始计时，记录首批可供绘制的命中、完成时间和扫描期间最长帧。每次采样间隔约 8 毫秒，完成后再采 15 帧取中位数。Linux 同时记录提交前和最终的进程 RSS、进程峰值 VmHWM。先前打开文档、渲染和跳页等分配也计入进程内存。此测试不测真实窗口显示延迟。
 
+## 11. 批量修改注释正文
+
+在 Linux 仓库根目录运行以下命令。计时测试依次修改 1、10、100 条外部便签，调用完整原地保存。计时结束后再次从磁盘打开，逐页核对对象号和全部正文。每组使用独立副本。
+
+```bash
+cargo build -p app
+PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test -p app --lib batch_body_save -- --ignored --nocapture
+```
+
+用下列命令准备人工验收样本。
+
+```bash
+d=$(mktemp -d)
+cargo run -p app -- --sample batch-notes "$d/notes.pdf"
+cargo run -p app -- "$d/notes.pdf"
+```
+
+将第 1、50、100 页的 `note 1`、`note 50`、`note 100` 分别改为不同正文，每条按 Ctrl+Enter 提交。最后点一下画布，只按一次 Ctrl+S。未保存标记应消失。退出后再次运行最后一条命令，应仍有 100 条注释，三条新正文各在原页，第 49、51 页仍为 `note 49`、`note 51`。无需手动计时。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

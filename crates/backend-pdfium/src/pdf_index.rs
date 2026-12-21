@@ -1,4 +1,4 @@
-//! P2 spike：从 PDF 字节里解析页面顺序与每页注释的对象号 `(num, gen)`。
+//! 从 PDF 字节里解析页面顺序与每页注释的对象号 `(num, gen)`。
 //!
 //! 只做“定位”：
 //! * 扫直接对象 + ObjStm（FlateDecode）里的对象；
@@ -8,6 +8,7 @@
 //! 不依赖 PDFium；解析失败返回错误，调用方决定是否退回“无对象号”。
 
 use crate::pdf_dict::{field_range, fields, name_is, unique_range};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use flate2::read::ZlibDecoder;
@@ -89,9 +90,9 @@ pub struct PdfObjectRef {
 
 /// 一个页对象（用于删除时重写 `/Annots`）。
 #[derive(Debug, Clone)]
-pub(crate) struct PageObject {
+pub(crate) struct PageObject<'a> {
     pub reference: PdfObjectRef,
-    pub dict: Vec<u8>,
+    pub dict: &'a [u8],
     pub annots: PageAnnotations,
 }
 
@@ -118,10 +119,12 @@ impl PageAnnot {
     }
 }
 
-struct RawObject {
+struct RawObject<'a> {
+    // 直接对象借用输入。对象流内的条目只复制自身，释放解压后的整段数据。
+    bytes: Cow<'a, [u8]>,
     offset: usize,
-    dict: Vec<u8>,
-    stream: Option<Vec<u8>>,
+    // 仅 ObjStm 需要流内容。在解析该流时才解压，之后只保留字典。
+    stream: Option<std::ops::Range<usize>>,
 }
 
 /// 每页的 `/Annots` 条目：`Some(ref)` 是独立对象，`None` 是内联字典。
@@ -142,46 +145,76 @@ pub type PageAnnotations = Result<Vec<PageAnnot>, String>;
 
 /// 外层错误为页树不可用，内层错误只影响对应的一页。
 pub fn annotation_index(pdf: &[u8]) -> Result<Vec<PageAnnotations>, String> {
-    Ok(page_objects(pdf)?
-        .into_iter()
-        .map(|page| page.annots)
-        .collect())
+    ObjectIndex::new(pdf).annotation_index()
 }
 
-/// 页对象（按页序），供删除时复制页 dict。
-pub(crate) fn page_objects(pdf: &[u8]) -> Result<Vec<PageObject>, String> {
-    let mut objects: HashMap<(u32, u16), RawObject> = HashMap::new();
-    let mut arrays: HashMap<(u32, u16), Vec<u8>> = HashMap::new();
-    scan_objects(pdf, &mut objects, &mut arrays);
-    scan_object_streams(pdf, &mut objects, &mut arrays);
-    if objects.is_empty() {
-        return Err("没有解析到任何对象".to_string());
+/// 索引只属于构造它的不可变 PDF 字节。增量追加后必须从新字节重新构建。
+pub(crate) struct ObjectIndex<'a> {
+    pdf: &'a [u8],
+    objects: HashMap<PdfObjectRef, RawObject<'a>>,
+}
+
+impl<'a> ObjectIndex<'a> {
+    pub(crate) fn new(pdf: &'a [u8]) -> Self {
+        let mut objects = HashMap::new();
+        scan_objects(pdf, &mut objects);
+        scan_object_streams(pdf, &mut objects);
+        Self { pdf, objects }
     }
-    let root = last_ref_after(pdf, b"/Root").ok_or_else(|| "找不到 /Root".to_string())?;
-    let pages_ref =
-        get_ref(&objects, root, b"/Pages").ok_or_else(|| "找不到 /Pages".to_string())?;
-    let mut out = Vec::new();
-    walk_page_objects(&objects, &arrays, pages_ref, 0, &mut out)?;
-    Ok(out)
+
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.pdf
+    }
+
+    pub(crate) fn dict(&self, reference: PdfObjectRef) -> Option<&[u8]> {
+        let bytes = self.objects.get(&reference)?.bytes.as_ref();
+        bytes.starts_with(b"<<").then_some(bytes)
+    }
+
+    pub(crate) fn array(&self, reference: PdfObjectRef) -> Option<&[u8]> {
+        self.objects
+            .get(&reference)?
+            .bytes
+            .strip_prefix(b"[")?
+            .strip_suffix(b"]")
+    }
+
+    pub(crate) fn annotation_index(&self) -> Result<Vec<PageAnnotations>, String> {
+        Ok(self
+            .page_objects()?
+            .into_iter()
+            .map(|page| page.annots)
+            .collect())
+    }
+
+    pub(crate) fn page_objects(&self) -> Result<Vec<PageObject<'_>>, String> {
+        if self.objects.is_empty() {
+            return Err("没有解析到任何对象".to_string());
+        }
+        let root = last_ref_after(self.pdf, b"/Root").ok_or_else(|| "找不到 /Root".to_string())?;
+        let pages_ref =
+            get_ref(self, root, b"/Pages").ok_or_else(|| "找不到 /Pages".to_string())?;
+        let mut out = Vec::new();
+        walk_page_objects(self, pages_ref, 0, &mut out)?;
+        Ok(out)
+    }
 }
 
-fn walk_page_objects(
-    objects: &HashMap<(u32, u16), RawObject>,
-    arrays: &HashMap<(u32, u16), Vec<u8>>,
+fn walk_page_objects<'a>(
+    index: &'a ObjectIndex<'_>,
     reference: PdfObjectRef,
     depth: usize,
-    out: &mut Vec<PageObject>,
+    out: &mut Vec<PageObject<'a>>,
 ) -> Result<(), String> {
     if depth > 64 {
         return Err("页面树太深".to_string());
     }
-    let object =
-        get_object(objects, reference).ok_or_else(|| format!("页面对象 {reference:?} 不存在"))?;
-    if is_name(&object.dict, b"/Type", b"/Pages") {
-        for kid in
-            refs_for(&object.dict, b"/Kids", arrays).ok_or_else(|| "Pages 缺 /Kids".to_string())?
-        {
-            walk_page_objects(objects, arrays, kid, depth + 1, out)?;
+    let dict = index
+        .dict(reference)
+        .ok_or_else(|| format!("页面对象 {reference:?} 不存在"))?;
+    if is_name(dict, b"/Type", b"/Pages") {
+        for kid in refs_for(dict, b"/Kids", index).ok_or_else(|| "Pages 缺 /Kids".to_string())? {
+            walk_page_objects(index, kid, depth + 1, out)?;
         }
         return Ok(());
     }
@@ -189,30 +222,10 @@ fn walk_page_objects(
     // 非 `/Pages` 的节点按页处理。
     out.push(PageObject {
         reference,
-        dict: object.dict.clone(),
-        annots: annots_of(&object.dict, arrays, objects),
+        dict,
+        annots: annots_of(dict, index),
     });
     Ok(())
-}
-
-/// 读取一个数组对象（间接 `/Annots`）。
-pub(crate) fn array_object(pdf: &[u8], reference: PdfObjectRef) -> Result<Option<Vec<u8>>, String> {
-    let mut objects: HashMap<(u32, u16), RawObject> = HashMap::new();
-    let mut arrays: HashMap<(u32, u16), Vec<u8>> = HashMap::new();
-    scan_objects(pdf, &mut objects, &mut arrays);
-    scan_object_streams(pdf, &mut objects, &mut arrays);
-    Ok(arrays.get(&(reference.num, reference.gen)).cloned())
-}
-
-/// 读取一个对象的字典字节（直接对象或 ObjStm 内的对象）。
-pub(crate) fn object_dict(pdf: &[u8], reference: PdfObjectRef) -> Result<Option<Vec<u8>>, String> {
-    let mut objects: HashMap<(u32, u16), RawObject> = HashMap::new();
-    let mut arrays: HashMap<(u32, u16), Vec<u8>> = HashMap::new();
-    scan_objects(pdf, &mut objects, &mut arrays);
-    scan_object_streams(pdf, &mut objects, &mut arrays);
-    Ok(objects
-        .get(&(reference.num, reference.gen))
-        .map(|object| object.dict.clone()))
 }
 
 /// PDF trailer 的关键字段（用于追加增量更新）。
@@ -271,18 +284,7 @@ fn last_number_after(text: &str, key: &str) -> Option<usize> {
     digits.parse().ok()
 }
 
-fn get_object(
-    objects: &HashMap<(u32, u16), RawObject>,
-    reference: PdfObjectRef,
-) -> Option<&RawObject> {
-    objects.get(&(reference.num, reference.gen))
-}
-
-fn annots_of(
-    dict: &[u8],
-    arrays: &HashMap<(u32, u16), Vec<u8>>,
-    objects: &HashMap<(u32, u16), RawObject>,
-) -> PageAnnotations {
+fn annots_of(dict: &[u8], index: &ObjectIndex<'_>) -> PageAnnotations {
     let Some(range) = field_range(dict, b"Annots")? else {
         return Ok(Vec::new());
     };
@@ -293,10 +295,7 @@ fn annots_of(
         return Ok(Vec::new());
     } else {
         let r = parse_ref_at(value, &mut 0).ok_or("页 /Annots 不是数组或引用")?;
-        arrays
-            .get(&(r.num, r.gen))
-            .ok_or("找不到 /Annots 数组对象")?
-            .as_slice()
+        index.array(r).ok_or("找不到 /Annots 数组对象")?
     };
     let mut out = Vec::new();
     let mut cursor = 0;
@@ -311,8 +310,7 @@ fn annots_of(
             (None, &array[start..cursor])
         } else {
             let r = parse_ref_at(array, &mut cursor).ok_or("注释数组条目无法识别")?;
-            let object = get_object(objects, r).ok_or("找不到注释对象")?;
-            (Some(r), object.dict.as_slice())
+            (Some(r), index.dict(r).ok_or("找不到注释对象")?)
         };
         out.push(annotation_entry(reference, entry)?);
     }
@@ -414,30 +412,22 @@ pub(crate) fn parse_ref_at(bytes: &[u8], cursor: &mut usize) -> Option<PdfObject
     })
 }
 
-fn refs_for(
-    dict: &[u8],
-    key: &[u8],
-    arrays: &HashMap<(u32, u16), Vec<u8>>,
-) -> Option<Vec<PdfObjectRef>> {
-    let array = array_value(dict, key, arrays)?;
+fn refs_for(dict: &[u8], key: &[u8], index: &ObjectIndex<'_>) -> Option<Vec<PdfObjectRef>> {
+    let array = array_value(dict, key, index)?;
     let mut out = Vec::new();
     let mut cursor = 0;
     while cursor < array.len() {
-        skip_space(&array, &mut cursor);
+        skip_space(array, &mut cursor);
         if cursor >= array.len() {
             break;
         }
-        out.push(parse_ref_at(&array, &mut cursor)?);
+        out.push(parse_ref_at(array, &mut cursor)?);
     }
     Some(out)
 }
 
-fn get_ref(
-    objects: &HashMap<(u32, u16), RawObject>,
-    reference: PdfObjectRef,
-    key: &[u8],
-) -> Option<PdfObjectRef> {
-    let dict = &get_object(objects, reference)?.dict;
+fn get_ref(objects: &ObjectIndex<'_>, reference: PdfObjectRef, key: &[u8]) -> Option<PdfObjectRef> {
+    let dict = objects.dict(reference)?;
     let index = find_from(dict, 0, key)?;
     let mut cursor = index + key.len();
     parse_ref_at(dict, &mut cursor)
@@ -454,24 +444,27 @@ fn is_name(dict: &[u8], key: &[u8], name: &[u8]) -> bool {
     dict[cursor..].starts_with(name) && dict.get(cursor + name.len()) != Some(&b's')
 }
 
-fn array_value(dict: &[u8], key: &[u8], arrays: &HashMap<(u32, u16), Vec<u8>>) -> Option<Vec<u8>> {
+fn array_value<'a>(dict: &'a [u8], key: &[u8], objects: &'a ObjectIndex<'_>) -> Option<&'a [u8]> {
     let index = find_from(dict, 0, key)?;
     let mut cursor = index + key.len();
     skip_space(dict, &mut cursor);
     if dict.get(cursor) == Some(&b'[') {
         let end = balanced_end(dict, cursor)?;
-        return Some(dict[cursor + 1..end - 1].to_vec());
+        return Some(&dict[cursor + 1..end - 1]);
     }
-    // `/Annots 16 0 R`：数组是独立对象
+    // `/Kids 16 0 R`：数组是独立对象
     let reference = parse_ref_at(dict, &mut cursor)?;
-    arrays.get(&(reference.num, reference.gen)).cloned()
+    objects.array(reference)
 }
 
-fn scan_objects(
-    pdf: &[u8],
-    objects: &mut HashMap<(u32, u16), RawObject>,
-    arrays: &mut HashMap<(u32, u16), Vec<u8>>,
-) {
+#[cfg(test)]
+thread_local! {
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn scan_objects<'a>(pdf: &'a [u8], objects: &mut HashMap<PdfObjectRef, RawObject<'a>>) {
+    #[cfg(test)]
+    SCANS.set(SCANS.get() + 1);
     let mut cursor = 0;
     while let Some(found) = find_from(pdf, cursor, b" obj") {
         let mut line_start = found;
@@ -487,48 +480,40 @@ fn scan_objects(
         let (Ok(num), Ok(gen)) = (tokens[0].parse::<u32>(), tokens[1].parse::<u16>()) else {
             continue;
         };
-        let mut dict_start = cursor;
-        while dict_start < pdf.len() && pdf[dict_start].is_ascii_whitespace() {
-            dict_start += 1;
+        let mut body_start = cursor;
+        while body_start < pdf.len() && pdf[body_start].is_ascii_whitespace() {
+            body_start += 1;
         }
-        if dict_start < pdf.len() && pdf[dict_start] == b'[' {
-            if let Some(end) = balanced_end(pdf, dict_start) {
-                arrays.insert((num, gen), pdf[dict_start + 1..end - 1].to_vec());
-            }
+        let body = &pdf[body_start..];
+        if !body.starts_with(b"[") && !body.starts_with(b"<<") {
             continue;
         }
-        if dict_start + 1 >= pdf.len() || &pdf[dict_start..dict_start + 2] != b"<<" {
-            continue;
-        }
-        let Some(dict_end) = balanced_end(pdf, dict_start) else {
+        let Some(body_end) = balanced_end(pdf, body_start) else {
             continue;
         };
-        let mut after = dict_end;
+        let mut after = body_end;
         while after < pdf.len() && pdf[after].is_ascii_whitespace() {
             after += 1;
         }
         let mut stream = None;
-        if pdf[after..].starts_with(b"stream") {
+        if body.starts_with(b"<<")
+            && pdf[after..].starts_with(b"stream")
+            && is_name(&pdf[body_start..body_end], b"/Type", b"/ObjStm")
+        {
             let data_start = after + b"stream".len();
             let data_start = skip_eol(pdf, data_start);
-            let data_end = if let Some(length) = dict_length(&pdf[dict_start..dict_end]) {
-                (data_start + length).min(pdf.len())
+            let data_end = if let Some(length) = dict_length(&pdf[body_start..body_end]) {
+                data_start.saturating_add(length).min(pdf.len())
             } else {
                 find_from(pdf, data_start, b"endstream").unwrap_or(pdf.len())
             };
-            let raw = &pdf[data_start..data_end];
-            let decoded = if is_flate(&pdf[dict_start..dict_end]) {
-                decompress(raw).unwrap_or_else(|| raw.to_vec())
-            } else {
-                raw.to_vec()
-            };
-            stream = Some(decoded);
+            stream = Some(data_start..data_end);
         }
         objects.insert(
-            (num, gen),
+            PdfObjectRef { num, gen },
             RawObject {
                 offset: line_start,
-                dict: pdf[dict_start..dict_end].to_vec(),
+                bytes: Cow::Borrowed(&pdf[body_start..body_end]),
                 stream,
             },
         );
@@ -574,33 +559,29 @@ fn skip_eol(bytes: &[u8], mut index: usize) -> usize {
 }
 
 /// 解析 ObjStm：把其中的对象按对象号放进同一个表。
-fn scan_object_streams(
-    _pdf: &[u8],
-    objects: &mut HashMap<(u32, u16), RawObject>,
-    arrays: &mut HashMap<(u32, u16), Vec<u8>>,
-) {
-    let streams: Vec<PdfObjectRef> = objects
-        .iter()
-        .filter(|(_, object)| is_name(&object.dict, b"/Type", b"/ObjStm"))
-        .map(|((num, gen), _)| PdfObjectRef {
-            num: *num,
-            gen: *gen,
+fn scan_object_streams(pdf: &[u8], objects: &mut HashMap<PdfObjectRef, RawObject<'_>>) {
+    // 同一对象流可能有多个增量版本，只解析直接对象表中仍生效的流。
+    let streams: Vec<_> = objects
+        .values()
+        .filter_map(|object| {
+            let range = object.stream.clone()?;
+            let count = number_value(&object.bytes, b"/N")?;
+            let first = number_value(&object.bytes, b"/First")?;
+            Some((object.offset, range, count, first, is_flate(&object.bytes)))
         })
         .collect();
-    for reference in streams {
-        let Some((offset, data, count, first)) = (|| {
-            let object = get_object(objects, reference)?;
-            let data = object.stream.clone()?;
-            let count = number_value(&object.dict, b"/N")?;
-            let first = number_value(&object.dict, b"/First")?;
-            Some((object.offset, data, count, first))
-        })() else {
+    for (stream_offset, range, count, first, flate) in streams {
+        let raw = &pdf[range];
+        let decoded = if flate { decompress(raw) } else { None };
+        let data = decoded.as_deref().unwrap_or(raw);
+        // 每个对象至少要有一对编号和偏移，异常头部不能令循环越过流本身。
+        if first > data.len() || count > first / 3 {
             continue;
-        };
+        }
         let mut header_cursor = 0;
         let mut entries = Vec::new();
         for _ in 0..count {
-            skip_space(&data, &mut header_cursor);
+            skip_space(data, &mut header_cursor);
             let num_start = header_cursor;
             while header_cursor < data.len() && data[header_cursor].is_ascii_digit() {
                 header_cursor += 1;
@@ -609,7 +590,7 @@ fn scan_object_streams(
                 .ok()
                 .and_then(|text| text.parse().ok())
                 .unwrap_or(0);
-            skip_space(&data, &mut header_cursor);
+            skip_space(data, &mut header_cursor);
             let offset_start = header_cursor;
             while header_cursor < data.len() && data[header_cursor].is_ascii_digit() {
                 header_cursor += 1;
@@ -618,7 +599,7 @@ fn scan_object_streams(
                 .ok()
                 .and_then(|text| text.parse().ok())
                 .unwrap_or(0);
-            entries.push((num, first + offset));
+            entries.push((num, first.saturating_add(offset)));
         }
         for (index, (num, start)) in entries.iter().enumerate() {
             let end = entries
@@ -628,22 +609,40 @@ fn scan_object_streams(
             if *start >= end || end > data.len() {
                 continue;
             }
-            let dict = data[*start..end].to_vec();
-            if dict.first() == Some(&b'[') {
-                if let Some(close) = balanced_end(&dict, 0) {
-                    arrays.insert((*num, 0), dict[1..close - 1].to_vec());
-                }
+            // 对同一 (num,gen) 按源文件位置取较新的版本。不能让哈希表遍历顺序
+            // 或旧对象流覆盖后面追加的字典或数组。
+            let reference = PdfObjectRef { num: *num, gen: 0 };
+            if objects
+                .get(&reference)
+                .is_some_and(|existing| existing.offset >= stream_offset)
+            {
                 continue;
             }
-            // 增量更新的直接对象可能比 ObjStm 里的旧版本新；
-            // 已经由直接扫描读到的对象不能被对象流覆盖。
-            objects.entry((*num, 0)).or_insert_with(|| RawObject {
-                offset: offset + index,
-                dict,
-                stream: None,
-            });
+            // 无法解析的新版也要遮住旧版，避免查到过期的字典或数组。
+            let bytes = object_stream_container(&data[*start..end]).unwrap_or_default();
+            objects.insert(
+                reference,
+                RawObject {
+                    offset: stream_offset,
+                    bytes: Cow::Owned(bytes.to_vec()),
+                    stream: None,
+                },
+            );
         }
     }
+}
+
+/// 对象流偏移之间可能有空白或注释。只接受一个完整的字典或数组。
+fn object_stream_container(entry: &[u8]) -> Option<&[u8]> {
+    let mut start = 0;
+    skip_space(entry, &mut start);
+    if !entry[start..].starts_with(b"<<") && !entry[start..].starts_with(b"[") {
+        return None;
+    }
+    let end = balanced_end(entry, start)?;
+    let mut after = end;
+    skip_space(entry, &mut after);
+    (after == entry.len()).then(|| &entry[start..end])
 }
 
 pub(crate) fn number_value(dict: &[u8], key: &[u8]) -> Option<usize> {
@@ -764,6 +763,111 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/s6b")
             .join(name)
+    }
+
+    #[test]
+    fn batch_updates_share_one_scan_and_reindex_new_bytes() {
+        use crate::pdf_patch::{append_content_updates, append_indexed_content_updates};
+        let source = crate::fixtures::batch_notes_pdf();
+        let initial = SCANS.get();
+        let index = ObjectIndex::new(&source);
+        let entries = index.annotation_index().unwrap();
+        let mut updates: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, page)| {
+                let reference = page.as_ref().unwrap()[0].reference.unwrap();
+                (reference, Some(format!("changed {i}")))
+            })
+            .collect();
+        let dates = updates.iter().map(|(r, _)| (*r, 0)).collect();
+        let bytes = append_indexed_content_updates(&index, &updates, &dates).unwrap();
+        assert_eq!(SCANS.get() - initial, 1);
+        assert!(bytes.starts_with(&source));
+        assert_eq!(
+            append_content_updates(&source, &updates, &dates).unwrap(),
+            bytes
+        );
+        assert_eq!(SCANS.get() - initial, 2);
+        let first = updates[0].0;
+        assert!(find_from(index.dict(first).unwrap(), 0, b"(note 1)").is_some());
+        let next = ObjectIndex::new(&bytes);
+        for (reference, _) in &updates {
+            let dict = next.dict(*reference).unwrap();
+            assert!(find_from(dict, 0, b"/Contents <FEFF").is_some());
+            assert!(find_from(dict, 0, b"/M (D:1970").is_some());
+        }
+        let cleared = append_indexed_content_updates(&next, &[(first, None)], &dates).unwrap();
+        let final_index = ObjectIndex::new(&cleared);
+        assert!(find_from(final_index.dict(first).unwrap(), 0, b"/Contents").is_none());
+        assert_eq!(final_index.dict(updates[1].0), next.dict(updates[1].0));
+        updates.last_mut().unwrap().0.gen = 1;
+        assert!(append_content_updates(&source, &updates, &dates).is_err());
+        let before_empty = SCANS.get();
+        assert_eq!(
+            append_content_updates(&source, &[], &dates).unwrap(),
+            source
+        );
+        assert_eq!(SCANS.get(), before_empty);
+    }
+
+    #[test]
+    fn indirect_arrays_and_restored_references_do_not_rescan_per_page() {
+        use crate::pdf_patch::{append_deletes, capture_removed_annotations, restore_annotations};
+        let source = crate::fixtures::batch_notes_pdf();
+        let positions: Vec<_> = (0..100).map(|p| (p, 0)).collect();
+        let before = SCANS.get();
+        let removed = capture_removed_annotations(&source, &positions).unwrap();
+        assert_eq!(SCANS.get() - before, 1);
+        let refs: Vec<_> = removed.iter().map(|r| r.reference().unwrap()).collect();
+        let deleted = append_deletes(&source, &refs).unwrap();
+        assert_eq!(SCANS.get() - before, 2);
+        let restored = restore_annotations(&deleted, &removed).unwrap();
+        assert_eq!(SCANS.get() - before, 3);
+        assert!(page_annotations(&deleted)
+            .unwrap()
+            .iter()
+            .all(Vec::is_empty));
+        assert_eq!(
+            page_annotation_refs(&restored).unwrap(),
+            page_annotation_refs(&source).unwrap()
+        );
+    }
+
+    #[test]
+    fn object_stream_entries_allow_comments_but_no_extra_values() {
+        let pdf = b"1 0 obj\n<< /Type /ObjStm /N 2 /First 9 >>\nstream\n5 0 6 11 [6 0 R]% x\n<< /Contents (a %) >> % end\nendstream\nendobj\n";
+        let index = ObjectIndex::new(pdf);
+        assert_eq!(
+            index.array(PdfObjectRef { num: 5, gen: 0 }).unwrap(),
+            b"6 0 R"
+        );
+        assert_eq!(
+            index.dict(PdfObjectRef { num: 6, gen: 0 }).unwrap(),
+            b"<< /Contents (a %) >>"
+        );
+        assert_eq!(object_stream_container(b"[6 0 R] [7 0 R]"), None);
+        assert_eq!(object_stream_container(b"[6 0 R"), None);
+    }
+
+    #[test]
+    fn newer_direct_objects_and_arrays_survive_object_stream_expansion() {
+        let pdf = b"1 0 obj\n<< /Type /ObjStm /N 2 /First 8 >>\nstream\n5 0 6 7 [4 0 R]<< /Contents (old) >>\nendstream\nendobj\n";
+        let array = PdfObjectRef { num: 5, gen: 0 };
+        let note = PdfObjectRef { num: 6, gen: 0 };
+        let mut older =
+            b"5 0 obj\n[3 0 R]\nendobj\n6 0 obj\n<< /Contents (earlier) >>\nendobj\n".to_vec();
+        older.extend_from_slice(pdf);
+        let index = ObjectIndex::new(&older);
+        assert_eq!(index.array(array).unwrap(), b"4 0 R");
+        assert!(find_from(index.dict(note).unwrap(), 0, b"(old)").is_some());
+        let mut bytes = pdf.to_vec();
+        bytes.extend_from_slice(
+            b"5 0 obj\n[6 0 R]\nendobj\n6 0 obj\n<< /Contents (new) >>\nendobj\n",
+        );
+        let index = ObjectIndex::new(&bytes);
+        assert_eq!(index.array(array).unwrap(), b"6 0 R");
+        assert_eq!(index.dict(note).unwrap(), b"<< /Contents (new) >>");
     }
 
     #[test]

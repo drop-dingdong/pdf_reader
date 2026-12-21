@@ -1,3 +1,4 @@
+mod batch;
 mod identity;
 mod integrity;
 use super::*;

@@ -33,6 +33,8 @@ pub enum Sample {
     Search,
     /// 500 页密集正文。
     SearchLong,
+    /// 100 页独立便签及间接注释数组。
+    BatchNotes,
 }
 
 impl Sample {
@@ -49,6 +51,7 @@ impl Sample {
             Self::AnnotationIndex => "annotation-index",
             Self::Search => "search",
             Self::SearchLong => "search-long",
+            Self::BatchNotes => "batch-notes",
         }
     }
 
@@ -65,6 +68,7 @@ impl Sample {
             "annotation-index" => Some(Self::AnnotationIndex),
             "search" => Some(Self::Search),
             "search-long" => Some(Self::SearchLong),
+            "batch-notes" => Some(Self::BatchNotes),
             _ => None,
         }
     }
@@ -82,11 +86,12 @@ impl Sample {
             Self::AnnotationIndex => "annotation-index.pdf",
             Self::Search => "search.pdf",
             Self::SearchLong => "search-long.pdf",
+            Self::BatchNotes => "batch-notes.pdf",
         }
     }
 
     /// 全部样本（脚本自检用）。
-    pub fn all() -> [Self; 10] {
+    pub fn all() -> [Self; 11] {
         [
             Self::A4,
             Self::Rotated,
@@ -98,6 +103,7 @@ impl Sample {
             Self::AnnotationIndex,
             Self::Search,
             Self::SearchLong,
+            Self::BatchNotes,
         ]
     }
 
@@ -109,6 +115,7 @@ impl Sample {
             Self::AnnotationIndex => backend_pdfium::fixtures::annotation_index_pdf(),
             Self::Search => backend_pdfium::fixtures::search_pdf(),
             Self::SearchLong => backend_pdfium::fixtures::long_search_pdf(),
+            Self::BatchNotes => backend_pdfium::fixtures::batch_notes_pdf(),
             Self::Rotated => backend_pdfium::fixtures::two_page_pdf(),
             // A0：2384×3370 pt，100% 时 2384×3370 px ≈ 8MP > 4MP，必然分块
             Self::Large => backend_pdfium::fixtures::many_page_pdf(1, 2383.94, 3370.39),

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use pdfcore::annotation::{Annotation, AnnotationKind, TEXT_MARK_LINE_WIDTH, UNDERLINE_GAP};
 use pdfcore::prelude::{PageIndex, Point, Rect};
 
-use crate::pdf_index::{annotation_index, PageAnnotations, PdfObjectRef};
+use crate::pdf_index::{ObjectIndex, PageAnnotations, PdfObjectRef};
 
 // ============================================================ 对外类型
 
@@ -284,7 +284,9 @@ fn write_with_mode(
     let ffi = Ffi::load()?;
     let source_bytes = std::fs::read(&spec.source)
         .map_err(|error| WritebackError::Io(format!("读取源文件失败：{error}")))?;
-    let page_entries = annotation_index(&source_bytes)
+    let source_index = ObjectIndex::new(&source_bytes);
+    let page_entries = source_index
+        .annotation_index()
         .map_err(|error| WritebackError::Invalid(format!("解析注释对象号失败：{error}")))?;
     let mut locations: HashMap<PdfObjectRef, (usize, usize)> = HashMap::new();
     let mut popups: HashMap<PdfObjectRef, PdfObjectRef> = HashMap::new();
@@ -501,17 +503,21 @@ fn write_with_mode(
                 *slot += added;
             }
             (ffi.close_document)(document);
-            let source_bytes = std::fs::read(&spec.source)
-                .map_err(|error| WritebackError::Io(format!("读取源文件失败：{error}")))?;
             let updates: Vec<(PdfObjectRef, Option<String>)> = spec
                 .updates
                 .iter()
                 .map(|update| (update.reference, update.body.clone()))
                 .collect();
             let modified = modified_by_ref(meta);
-            let mut bytes =
-                crate::pdf_patch::append_content_updates(&source_bytes, &updates, &modified)
-                    .map_err(WritebackError::Invalid)?;
+            let mut bytes = crate::pdf_patch::append_indexed_content_updates(
+                &source_index,
+                &updates,
+                &modified,
+            )
+            .map_err(WritebackError::Invalid)?;
+            // 下一个补丁的输入可能已经有新版本，不能沿用源文件索引。
+            drop(source_index);
+            drop(source_bytes);
             // 内联位置以源页为准，必须在删除其它对象使下标前移之前应用。
             if !inline.is_empty() {
                 bytes = crate::pdf_patch::append_inline_changes(&bytes, inline)
@@ -544,6 +550,8 @@ fn write_with_mode(
             });
         }
 
+        drop(source_index);
+        drop(source_bytes);
         let mut desired: HashMap<u32, HashMap<u64, &WritebackAnnotation>> = HashMap::new();
         for page in &spec.pages {
             let entry = desired.entry(page.page.get()).or_default();

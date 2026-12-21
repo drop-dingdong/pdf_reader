@@ -6,7 +6,7 @@
 
 use crate::pdf_dict::{field_range, fields, name_is};
 use crate::pdf_index::{
-    balanced_end, object_dict, parse_ref_at, skip_space, trailer, PdfObjectRef,
+    balanced_end, parse_ref_at, skip_space, trailer, ObjectIndex, PdfObjectRef,
 };
 
 /// 追加若干条正文更新；返回新字节。
@@ -18,6 +18,19 @@ pub fn append_content_updates(
     if updates.is_empty() {
         return Ok(pdf.to_vec());
     }
+    append_indexed_content_updates(&ObjectIndex::new(pdf), updates, modified)
+}
+
+/// 写回子进程已经用同一版字节核对了对象号，正文更新直接复用这份索引。
+pub(crate) fn append_indexed_content_updates(
+    index: &ObjectIndex<'_>,
+    updates: &[(PdfObjectRef, Option<String>)],
+    modified: &std::collections::HashMap<PdfObjectRef, i64>,
+) -> Result<Vec<u8>, String> {
+    let pdf = index.bytes();
+    if updates.is_empty() {
+        return Ok(pdf.to_vec());
+    }
     let trailer = trailer(pdf)?;
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
@@ -26,9 +39,10 @@ pub fn append_content_updates(
 
     let mut entries: Vec<(PdfObjectRef, usize)> = Vec::with_capacity(updates.len());
     for (reference, body) in updates {
-        let dict = object_dict(pdf, *reference)?
+        let dict = index
+            .dict(*reference)
             .ok_or_else(|| format!("对象 {reference:?} 不在源文件里"))?;
-        let dict = replace_contents(&dict, body.as_deref(), modified.get(reference).copied())?;
+        let dict = replace_contents(dict, body.as_deref(), modified.get(reference).copied())?;
         let offset = out.len();
         out.extend_from_slice(format!("{} {} obj\n", reference.num, reference.gen).as_bytes());
         out.extend_from_slice(&dict);
@@ -111,7 +125,8 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
     if deletes.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let pages = crate::pdf_index::page_objects(pdf)?;
+    let index = ObjectIndex::new(pdf);
+    let pages = index.page_objects()?;
     let mut locations: HashMap<PdfObjectRef, usize> = HashMap::new();
     let mut deleted: HashSet<PdfObjectRef> = deletes.iter().copied().collect();
     for (page, object) in pages.iter().enumerate() {
@@ -152,7 +167,7 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
         {
             continue;
         }
-        let dict = rewrite_annots(pdf, &object.dict, &deleted)?;
+        let dict = rewrite_annots(&index, object.dict, &deleted)?;
         let offset = out.len();
         out.extend_from_slice(
             format!("{} {} obj\n", object.reference.num, object.reference.gen).as_bytes(),
@@ -191,11 +206,11 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
 }
 
 fn rewrite_annots(
-    pdf: &[u8],
+    index: &ObjectIndex<'_>,
     dict: &[u8],
     deleted: &std::collections::HashSet<PdfObjectRef>,
 ) -> Result<Vec<u8>, String> {
-    let (mut entries, range) = annots_entries(pdf, dict)?;
+    let (mut entries, range) = annots_entries(index, dict)?;
     entries.retain(|entry| !entry_ref(entry).is_some_and(|r| deleted.contains(&r)));
     replace_annots(dict, range, &entries)
 }
@@ -253,7 +268,8 @@ pub fn append_new_highlights(pdf: &[u8], highlights: &[NewHighlight]) -> Result<
     if highlights.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let pages = crate::pdf_index::page_objects(pdf)?;
+    let index = ObjectIndex::new(pdf);
+    let pages = index.page_objects()?;
     let trailer = trailer(pdf)?;
     let next_object = trailer.size.max(
         pages
@@ -319,7 +335,7 @@ pub fn append_new_highlights(pdf: &[u8], highlights: &[NewHighlight]) -> Result<
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
         page.annots.as_ref().map_err(Clone::clone)?;
-        let new_dict = append_annots(pdf, &page.dict, &refs)?;
+        let new_dict = append_annots(&index, page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
             format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
@@ -332,8 +348,12 @@ pub fn append_new_highlights(pdf: &[u8], highlights: &[NewHighlight]) -> Result<
     append_xref(pdf, trailer, &mut out, entries)
 }
 
-fn append_annots(pdf: &[u8], dict: &[u8], new_refs: &[PdfObjectRef]) -> Result<Vec<u8>, String> {
-    let (mut entries, range) = annots_entries(pdf, dict)?;
+fn append_annots(
+    index: &ObjectIndex<'_>,
+    dict: &[u8],
+    new_refs: &[PdfObjectRef],
+) -> Result<Vec<u8>, String> {
+    let (mut entries, range) = annots_entries(index, dict)?;
     entries.extend(
         new_refs
             .iter()
@@ -463,7 +483,8 @@ pub fn append_new_annotations(
     if markups.is_empty() && inks.is_empty() && notes.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let pages = crate::pdf_index::page_objects(pdf)?;
+    let index = ObjectIndex::new(pdf);
+    let pages = index.page_objects()?;
     let trailer = trailer(pdf)?;
     let mut next_object = trailer.size.max(
         pages
@@ -794,7 +815,7 @@ pub fn append_new_annotations(
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
         page.annots.as_ref().map_err(Clone::clone)?;
-        let new_dict = append_annots(pdf, &page.dict, &refs)?;
+        let new_dict = append_annots(&index, page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
             format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
@@ -812,7 +833,8 @@ pub fn append_new_markups(pdf: &[u8], markups: &[NewMarkup]) -> Result<Vec<u8>, 
     if markups.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let pages = crate::pdf_index::page_objects(pdf)?;
+    let index = ObjectIndex::new(pdf);
+    let pages = index.page_objects()?;
     let trailer = trailer(pdf)?;
     let mut next_object = trailer.size.max(
         pages
@@ -936,7 +958,7 @@ pub fn append_new_markups(pdf: &[u8], markups: &[NewMarkup]) -> Result<Vec<u8>, 
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
         page.annots.as_ref().map_err(Clone::clone)?;
-        let new_dict = append_annots(pdf, &page.dict, &refs)?;
+        let new_dict = append_annots(&index, page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
             format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
@@ -1007,7 +1029,8 @@ pub fn append_new_inks(pdf: &[u8], inks: &[NewInk]) -> Result<Vec<u8>, String> {
     if inks.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let pages = crate::pdf_index::page_objects(pdf)?;
+    let index = ObjectIndex::new(pdf);
+    let pages = index.page_objects()?;
     let trailer = trailer(pdf)?;
     let mut next_object = trailer.size.max(
         pages
@@ -1144,7 +1167,7 @@ pub fn append_new_inks(pdf: &[u8], inks: &[NewInk]) -> Result<Vec<u8>, String> {
     for (page_index, refs) in by_page {
         let page = &pages[page_index];
         page.annots.as_ref().map_err(Clone::clone)?;
-        let new_dict = append_annots(pdf, &page.dict, &refs)?;
+        let new_dict = append_annots(&index, page.dict, &refs)?;
         let offset = out.len();
         out.extend_from_slice(
             format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
@@ -1281,14 +1304,15 @@ pub fn capture_removed_annotations(
     if positions.is_empty() {
         return Ok(Vec::new());
     }
-    let pages = crate::pdf_index::page_objects(pdf)?;
+    let index = ObjectIndex::new(pdf);
+    let pages = index.page_objects()?;
     let mut arrays = std::collections::BTreeMap::new();
     let mut result = Vec::with_capacity(positions.len());
     for &(page, position) in positions {
         let object = pages.get(page as usize).ok_or("注释页号越界")?;
         let annots = object.annots.as_ref().map_err(Clone::clone)?;
         if let std::collections::btree_map::Entry::Vacant(slot) = arrays.entry(page) {
-            let (raw, _) = annots_entries(pdf, &object.dict)?;
+            let (raw, _) = annots_entries(&index, object.dict)?;
             if raw.len() != annots.len() {
                 return Err("页 /Annots 条目数与索引不一致".into());
             }
@@ -1337,7 +1361,8 @@ fn patch_page_annotations(
     if changes.is_empty() && restored.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let pages = crate::pdf_index::page_objects(pdf)?;
+    let index = ObjectIndex::new(pdf);
+    let pages = index.page_objects()?;
     let trailer = trailer(pdf)?;
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
@@ -1356,7 +1381,7 @@ fn patch_page_annotations(
         let page = pages
             .get(page_index)
             .ok_or_else(|| format!("页号 {page_index} 越界"))?;
-        let (mut raw, range) = annots_entries(pdf, &page.dict)?;
+        let (mut raw, range) = annots_entries(&index, page.dict)?;
         let annots = page.annots.as_ref().map_err(Clone::clone)?;
         let supported = supported_positions(annots);
         if raw.len() != annots.len() {
@@ -1401,7 +1426,7 @@ fn patch_page_annotations(
         for annotation in restored.iter().filter(|a| a.page as usize == page_index) {
             if let Some(reference) = annotation.reference() {
                 if annots.iter().any(|a| a.reference == Some(reference))
-                    || object_dict(pdf, reference)?.is_none()
+                    || index.dict(reference).is_none()
                 {
                     return Err("待恢复的注释引用重复或原对象已不存在".into());
                 }
@@ -1418,7 +1443,7 @@ fn patch_page_annotations(
             .enumerate()
             .filter_map(|(index, entry)| (!remove.contains(&index)).then_some(entry))
             .collect();
-        let new_dict = replace_annots(&page.dict, range, &raw)?;
+        let new_dict = replace_annots(page.dict, range, &raw)?;
         let offset = out.len();
         out.extend_from_slice(
             format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
@@ -1432,23 +1457,24 @@ fn patch_page_annotations(
 
 type AnnotsEntries = (Vec<Vec<u8>>, (usize, usize));
 
-fn annots_entries(pdf: &[u8], dict: &[u8]) -> Result<AnnotsEntries, String> {
+fn annots_entries(index: &ObjectIndex<'_>, dict: &[u8]) -> Result<AnnotsEntries, String> {
     let Some(range) = field_range(dict, b"Annots")? else {
         let insert = dict.len() - 2;
         return Ok((Vec::new(), (insert, insert)));
     };
     let value = &dict[range.clone()];
     let array = if value.starts_with(b"[") {
-        value[1..value.len() - 1].to_vec()
+        &value[1..value.len() - 1]
     } else if value == b"null" {
-        Vec::new()
+        &[]
     } else {
         let reference = parse_ref_at(value, &mut 0)
             .ok_or_else(|| "页 /Annots 不是数组也不是引用".to_string())?;
-        crate::pdf_index::array_object(pdf, reference)?
+        index
+            .array(reference)
             .ok_or_else(|| format!("数组对象 {reference:?} 不存在"))?
     };
-    Ok((split_entries(&array)?, (range.start, range.end)))
+    Ok((split_entries(array)?, (range.start, range.end)))
 }
 
 fn replace_annots(
@@ -1537,11 +1563,11 @@ mod annotation_array_tests {
     fn only_the_escaped_top_level_array_is_changed() {
         let page=b"<< /Test (/Annots [5 0 R]) /Other << /Annots [] >> /AnnotsExtra [8 0 R] % /Annots []\r/Ann#6fts [6 0 R] >>";
         let reference = PdfObjectRef { num: 42, gen: 0 };
-        let updated = append_annots(&[], page, &[reference]).unwrap();
+        let updated = append_annots(&ObjectIndex::new(&[]), page, &[reference]).unwrap();
         let expected = String::from_utf8_lossy(page).replace("[6 0 R]", "[6 0 R 42 0 R]");
         assert_eq!(updated, expected.as_bytes());
         assert_eq!(
-            rewrite_annots(&[], &updated, &[reference].into()).unwrap(),
+            rewrite_annots(&ObjectIndex::new(&[]), &updated, &[reference].into()).unwrap(),
             page
         );
     }
@@ -1553,7 +1579,12 @@ mod annotation_array_tests {
             b"<< /Annots 9 0 R >>",
             b"<< /Annots [1 0 R bad] >>",
         ] {
-            assert!(append_annots(&[], page, &[PdfObjectRef { num: 1, gen: 0 }]).is_err());
+            assert!(append_annots(
+                &ObjectIndex::new(&[]),
+                page,
+                &[PdfObjectRef { num: 1, gen: 0 }]
+            )
+            .is_err());
         }
     }
 }
