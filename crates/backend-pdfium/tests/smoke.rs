@@ -1,16 +1,20 @@
 //! 冒烟测试：验证"绑定 PDFium → 打开现场生成的 PDF → 读到页数与页尺寸"这条最关键路径。
 //!
-//! 找不到 PDFium 动态库时**跳过并给出指引**（不静默忽略）：先跑 `scripts/fetch-pdfium.sh`。
+//! 发布检查要求真实加载。局部测试可在缺库时跳过。
 
 mod common;
 
 #[test]
 fn binds_pdfium_and_reads_page_geometry() {
-    let Ok(pdfium) = backend_pdfium::pdfium() else {
-        eprintln!(
-            "跳过：未找到 PDFium 动态库。请先运行 scripts/fetch-pdfium.sh 或设置 PDFIUM_PATH。"
-        );
-        return;
+    let pdfium = match backend_pdfium::pdfium() {
+        Ok(pdfium) => pdfium,
+        Err(error) if std::env::var("PDF_READER_REQUIRE_PDFIUM").as_deref() == Ok("1") => {
+            panic!("后端测试必须加载 PDFium：{error}");
+        }
+        Err(error) => {
+            eprintln!("跳过：{error}");
+            return;
+        }
     };
 
     let bytes = common::two_page_pdf();
@@ -58,4 +62,7 @@ fn binds_pdfium_and_reads_page_geometry() {
         }
     }
     assert!(checked >= 10, "至少应有 10 个字符带包围盒，实际 {checked}");
+    if let Some(dir) = std::env::var_os("PDF_READER_CHECK_DIR") {
+        std::fs::write(std::path::PathBuf::from(dir).join("pdfium.ok"), b"ok").unwrap();
+    }
 }

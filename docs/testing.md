@@ -6,21 +6,27 @@
 ## 1. 命令
 
 ```bash
-./scripts/check.sh           # fmt --check → clippy -D warnings → test → 回放基线 → 文档链接
-cargo test --workspace         # 全部（PDFium 就绪时含真实样本）
+./scripts/check.sh           # 完整检查，含真实读写、回放、结构基线、脚本编码和文档链接
+cargo test --workspace       # 局部开发，依赖未就绪时部分用例会直接返回
 cargo test -p pdfcore         # 核心：几何/布局/分块/波段/调度/缓存/会话
 cargo test -p app           # UI 纯逻辑 + 存档 + 设置 + 联调
 cargo test -p backend-pdfium      # 真实后端（缺动态库时静默跳过，见 §4）
 cargo test -p pdfcore --lib tiling   # 单模块
 ```
 
-在 Linux 上可指定真实写回程序，覆盖手动关联、写回核验和 Ctrl+S 保留浮窗的连续操作。未指定该变量时，依赖写回程序的用例会跳过相应检查。先用自检确认 PDFium 可用。
+发布前使用 `./scripts/check.sh`。准备好 Python 3、离线 Cargo 依赖和 PDFium 即可，无需先手动构建。
+[发布检查](../scripts/release_checks.py)从 Cargo 构建消息获取实际可执行文件，支持自定义 `CARGO_TARGET_DIR`。
+如已设置 `PDF_READER_WRITEBACK_EXE` 且指向其他程序，先取消这个变量。只跑某组保存测试时仍可自行指定绝对路径。
 
-```bash
-cargo build -p app
-target/debug/app --selftest
-PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" ./scripts/check.sh
-```
+完整检查先运行 `app --selftest`，再将同一个程序作为写回子进程传给工作区测试。每次使用独立临时目录收集以下结果，缺少任一结果都失败。
+
+- 后端打开两页 PDF，核对尺寸、提取文字并读取字符框。
+- 保存测试模拟一条正文漏写，核对回滚，再用真实子进程重试，重开后逐条验证正文和对象号。
+- 整组回放逐项验证无违规、实际绘制和动作稳定。完成列表必须与 `scripts/replay` 中的脚本一一对应，忽略样本的配套数据文件。
+
+随后在临时目录生成样本并用命令行逐项比较 `perf/baseline` 的结构基线。当前有 18 个脚本，其中 10 个要求结构基线。
+新增脚本时同步更新 [CASES](../crates/app/tests/replay_scripts.rs)，新增必备基线时将名称加入 `release_checks.py` 的 `REQUIRED`。
+脚本故障测试可单独运行 `python3 -B scripts/test_release_checks.py`。
 
 ## 2. 分层
 
@@ -49,15 +55,18 @@ PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" ./scripts/check.sh
 
 ## 4. PDFium 缺失
 
-真实后端用例开头 `let Some(backend) = backend() else { return };`，找不到动态库时静默跳过。
-准备：`scripts/fetch-pdfium.sh`。CI 上没库时这些用例“绿得没有意义”，门禁脚本会提示。
-`app --selftest` 可单独验证加载。
+完整检查缺库时直接失败。运行 `./scripts/fetch-pdfium.sh` 或将 `PDFIUM_PATH` 指向本机库文件或目录，再用
+`cargo run -p app -- --selftest` 单独确认加载。直接运行 `cargo test` 时，缺库或未设置写回程序会使部分测试提前返回。
+`PDF_READER_REQUIRE_PDFIUM=1 cargo test -p backend-pdfium --test smoke` 可以要求后端冒烟测试必须加载库。
 
 ## 5. 回放器（`--replay`）
 
 ```bash
-cargo run -p app -- --replay scripts/replay/tiling_800.json --out /tmp/run.jsonl
-cargo run -p app -- --replay scripts/replay/tiling_800.json --timing
+work="$(mktemp -d)"
+cp scripts/replay/tiling_800.json "$work/"
+cargo run -p app -- --samples "$work"
+cargo run -p app -- --replay "$work/tiling_800.json" --out "$work/run.jsonl"
+cargo run -p app -- --replay "$work/tiling_800.json" --timing
 ```
 
 - 确定性来自 `Clock::manual()`（每帧推进 20ms）+ 诊断缓冲；动作“稳定”= 连续 3 帧无在飞渲染、

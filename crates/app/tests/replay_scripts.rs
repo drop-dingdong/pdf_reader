@@ -501,6 +501,7 @@ fn every_script_finishes_with_no_violations() {
         eprintln!("跳过：未找到 PDFium 动态库（scripts/fetch-pdfium.sh）");
         return;
     }
+    let mut completed = Vec::new();
     for (script, sample) in CASES {
         let report = run(script, *sample);
         assert!(
@@ -517,6 +518,10 @@ fn every_script_finishes_with_no_violations() {
                 action.id, action.notes
             );
         }
+        completed.push(*script);
+    }
+    if let Some(dir) = std::env::var_os("PDF_READER_CHECK_DIR") {
+        std::fs::write(PathBuf::from(dir).join("replays.txt"), completed.join("\n")).unwrap();
     }
 }
 

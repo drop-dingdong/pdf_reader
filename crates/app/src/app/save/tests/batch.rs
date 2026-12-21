@@ -112,4 +112,8 @@ fn one_missing_body_rolls_back_the_batch_and_allows_retry() {
         assert_eq!(saved.pdf_ref, Some(reference));
         assert_eq!(saved.body, Some(format!("new {}", page.get())));
     }
+    // 完成重开核对后才报告，避免依赖缺失或用例被过滤时误判写回成功。
+    if let Some(dir) = std::env::var_os("PDF_READER_CHECK_DIR") {
+        fs::write(PathBuf::from(dir).join("writeback.ok"), b"ok").unwrap();
+    }
 }

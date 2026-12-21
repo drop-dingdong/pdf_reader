@@ -354,16 +354,20 @@ RaTeX 的 CJK `\text{...}` 需要系统 Unicode 字体，或设置 `RATEX_UNICOD
 ./scripts/check.sh
 ```
 
-依次执行 `fmt --check` → `clippy -D warnings` → `cargo test --workspace` → 回放结构基线比较
-→ 文档链接检查。测试数量以实际 `cargo test` 为准。
+完整检查需要 Python 3、已缓存的 Cargo 依赖和可加载的 PDFium。脚本检查格式、Clippy，自动构建
+`app` 并运行自检，再使用它执行工作区测试中的真实写回。读页、写回重开或回放漏跑，结构基线缺失或
+比较失败，都会以非零状态退出。最后检查 PowerShell 编码和文档链接。
 
-PDFium 缺失时相关测试会跳过并打印指引；设置 `PDF_READER_REQUIRE_PDFIUM=1` 可让缺库变成失败。
+没有 PDFium 时可用 `cargo test -p pdfcore` 做局部验证。完整流程见[测试与验收](docs/testing.md)。
 
 ### 回放
 
 ```bash
-cargo run -p app -- --replay scripts/replay/tiling_800.json --out /tmp/run.jsonl
-cargo run -p app -- --replay scripts/replay/tiling_800.json --timing
+work="$(mktemp -d)"
+cp scripts/replay/tiling_800.json "$work/"
+cargo run -p app -- --samples "$work"
+cargo run -p app -- --replay "$work/tiling_800.json" --out "$work/run.jsonl"
+cargo run -p app -- --replay "$work/tiling_800.json" --timing
 ```
 
 回放不是普通阅读功能，用于结构基线、性能诊断和无人窗口回归；只覆盖主视图渲染主线，
@@ -383,7 +387,8 @@ cargo run -p app -- --replay scripts/replay/tiling_800.json --timing
 | `RATEX_UNICODE_FONT` | RaTeX CJK 字体路径 |
 | `CHECK_PDF_FILE=1` | 保存时用 qpdf 检查暂存 PDF 副本；失败时不替换目标 |
 | `PDF_READER_DEV_ENTRY=1` | 显示开发/验收辅助入口（截图、测试浮窗） |
-| `PDF_READER_WRITEBACK_EXE` | 测试用：指定写回子进程可执行文件 |
+| `PDF_READER_WRITEBACK_EXE` | 单独运行测试时指定写回程序的绝对路径。`check.sh` 自动设置，拒绝与本次构建不同的程序 |
+| `PDF_READER_REQUIRE_PDFIUM=1` | 后端冒烟测试缺库时失败。`check.sh` 自动启用 |
 
 <a id="docs"></a>
 ## 文档

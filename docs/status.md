@@ -262,7 +262,7 @@
 | `crates/app/src/persist.rs` | `<pdf>.json` 自定义数据（手写 JSON + 版本迁移） |
 | `crates/app/src/settings.rs` | `settings.json`（全局 UI + 每文件阅读状态 + 保存选项） |
 | `crates/app/src/annotations_md.rs` | 注释摘要（Markdown） |
-| `scripts/check.sh` | fmt → clippy → test → 回放基线 → 文档链接 |
+| `scripts/check.sh` | 格式、Clippy、脚本自测、自动构建与 PDFium 自检、工作区测试与真实写回重开核对、回放清单和结构基线、PowerShell 编码、文档链接 |
 
 ## 6. 接手建议
 

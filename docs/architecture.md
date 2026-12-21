@@ -324,6 +324,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-68 | 可重建纹理不由历史持有。替换、撤销、删除、重开和引用点重选按来源重建。仅 Markdown 引用时不上传额外的浮窗纹理 | `app::snapshots::tests` |
 | INV-69 | 撤销与重做共用预算，移动游标不改变总额。新分支只释放未应用的记录，裁剪后仍可回到正确的 PDF 修订位置 | `cursor_moves_keep_bytes_and_branch_releases_only_future_entries`、`mixed_edits_return_to_saved_boundary_after_eviction`、`restored_ink_survives_trimming_and_discarding_redo_before_save` |
 | INV-70 | 历史记录计入前后两份数据和保底图片。连续调整尺寸不跨保存合并，历史窗口显示实际重做步数 | `weight_counts_both_versions_geometry_and_reserved_buffers`、`only_fallback_images_charge_pixel_bytes_to_history`、`data_save_breaks_resize_merge_even_within_one_second`、`history_window_shows_all_redo_steps` |
+| INV-71 | 完整检查必须实际加载 PDFium、读页、通过本次构建的程序写回并重开、跑完脚本并比较结构基线。漏测或缺少必备基线时失败 | [发布检查自测](../scripts/test_release_checks.py)、`binds_pdfium_and_reads_page_geometry`、`one_missing_body_rolls_back_the_batch_and_allows_retry`、`every_script_finishes_with_no_violations` |
 
 ## 9. 架构层面的已知限制
 
