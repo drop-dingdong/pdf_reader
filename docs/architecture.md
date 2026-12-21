@@ -102,13 +102,13 @@
 ```text
 open / reopen_after_save → PreparedDocument::read
    → 创建候选会话，检查页数，构建 PDF 对象索引，读取同名 JSON
-   → 等待旧会话渲染空闲，读回注释，归一化页面坐标
+   → 停止旧会话的搜索并等待渲染空闲，读回注释，归一化页面坐标
    → Open 构建导航和笔记，AfterSave 核对页数、注释和本次写入的 JSON
    → install_document 提交会话，更新对象号、阅读位置、文档标识和保存点
 ```
 
 [`prepare.rs`](../crates/app/src/app/document/prepare.rs) 负责所有可失败的加载和校验步骤。原生注释接口调用前，
-旧会话取消在途渲染并等待工作线程空闲。校验失败时不提交候选会话，旧会话可以继续请求渲染。
+旧会话先断开搜索结果通道并等待搜索线程退出，再取消在途渲染并等待渲染线程空闲。校验失败时旧会话仍可使用，已完成的查询保留，已取消的查询可以重新提交。
 [`notes.rs`](../crates/app/src/app/document/notes.rs) 在普通打开时建立导航、链接和预览索引。
 保存重开保留内存中的预览、引用点和链接，防止目标目录中未参与保存的 JSON 替换笔记。
 [`annotations.rs`](../crates/app/src/app/document/annotations.rs) 负责读回配对和历史对象号更新。
@@ -225,8 +225,13 @@ app::compact::run_child → app --compact <in> <out>
 | 谁 | 跑什么 | 约束 |
 | --- | --- | --- |
 | UI 线程 | `handle/pump`、纹理上传、绘制 | 不直接碰后端 |
-| 工作线程 ×N | `PageRaster::render` | `N = capabilities.max_concurrency`，PDFium 为 1；按 `RenderKey` 去重 |
+| 搜索线程 | `TextLayer::search_page` | 按需创建，每会话复用一个线程，与渲染共用 pdfium-render 的线程安全绑定。在直接调用原生注释接口前退出 |
+| 渲染线程 ×N | `PageRaster::render` | `N = capabilities.max_concurrency`，PDFium 为 1；按 `RenderKey` 去重 |
 | 子进程 | `--writeback` / `--compact` | 裸 FFI 不与渲染线程同进程；主进程只做编排/校验 |
+
+[搜索任务](../crates/app/src/app/search/worker.rs)逐页扫描会话持有的文本层。每次提交有独立的结果通道，最多排队 32 页，每帧非阻塞接收至多 32 页。取消时断开接收端，并在进入下一页前检查取消标记。正在读取的一页可以完成，结果无法流入新查询。队列满时取消也会唤醒发送端。
+
+同步接口和后台查询共用 [`match_chars`](../crates/pdfcore/src/text/search.rs)。PDFium 逐字符取文字，只查询匹配范围内的包围盒。结果按页序追加，绘制时对每个可见页二分定位并借用矩形。结果总量随命中数增长，不在会话中缓存整本书的字符框。
 
 ## 7. 持久化分工
 
@@ -303,6 +308,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-60 | 读取、增删和内联修改共用顶层字典解析，支持转义名称。重复或损坏的数组不能当作空页追加 | `only_the_escaped_top_level_array_is_changed`、`ambiguous_and_broken_arrays_cannot_be_extended`、`mixed_deletes_and_inline_update_use_original_positions` |
 | INV-61 | 搜索命中范围、全词边界和矩形均以原始页面字符为准。小写展开不能使后续命中偏移 | `expanded_letters_map_both_ends_to_the_original_text`、`search_ranges_and_boxes_refer_to_original_pdf_characters` |
 | INV-62 | 搜索计数、跳转和高亮共用已提交查询的结果。编辑关键词、查询失败或重建文档会话后旧命中失效 | `search_navigation_and_edits_share_the_current_results`、`failed_query_cannot_leave_previous_highlights_or_jump_targets` |
+| INV-63 | 未完成的搜索可取消，旧结果不能进入新查询。原生注释读回前必须等搜索退出，满队列不能阻碍退出 | `replacement_and_shutdown_disconnect_a_full_queue`、`partial_hits_cancel_and_never_follow_a_new_query_or_document`、`pdf_writeback_stops_search_but_notes_keep_the_same_session` |
+| INV-64 | 按需读框与选区字符编号一致，只绘制可见页的命中并保留全局活动序号 | `only_matched_characters_need_geometry`、`search_ranges_and_boxes_refer_to_original_pdf_characters`、`search_navigation_and_edits_share_the_current_results` |
 
 ## 9. 架构层面的已知限制
 

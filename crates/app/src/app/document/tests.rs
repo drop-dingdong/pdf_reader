@@ -447,6 +447,7 @@ fn empty_page_losing_its_index_cannot_replace_the_session() {
     let mut candidate = PreparedDocument::read(
         &pdf,
         app.session.as_mut(),
+        &mut app.search,
         LoadRequest::Open { password: None },
     )
     .unwrap();

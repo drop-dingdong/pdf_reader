@@ -1,4 +1,4 @@
-//! 候选会话的创建和读回校验。只有原生读回前的渲染同步需要借用当前会话。
+//! 候选会话的创建和读回校验。原生读回前等待渲染和搜索归还 PDFium。
 use super::*;
 use backend_pdfium::{
     pdf_index::PdfVersion,
@@ -57,6 +57,7 @@ impl PreparedDocument {
     pub fn read(
         path: &Path,
         previous: Option<&mut DocumentSession>,
+        search: &mut search::SearchState,
         request: LoadRequest<'_>,
     ) -> Result<Self> {
         let password = match &request {
@@ -140,6 +141,7 @@ impl PreparedDocument {
         }
 
         // 新会话尚未提交渲染。原生注释接口不受 pdfium-render 全局锁保护。
+        search.stop();
         if let Some(old) = previous {
             old.cancel_and_wait_for_renders();
         }

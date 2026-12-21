@@ -241,24 +241,7 @@ impl PageText {
 
     /// 取区间的高亮矩形：**按行合并**，避免一个字符一个矩形导致 UI 抖动与绘制开销。
     pub fn rects_for_range(&self, range: TextRange) -> Vec<Rect> {
-        let mut out: Vec<Rect> = Vec::new();
-        for ch in self.chars_in(range) {
-            if ch.bbox.is_empty() {
-                continue; // 换行符与合成字符没有可见范围
-            }
-            // 先尝试并入上一行；失败则在 match 之外 push，避免与 last_mut 的借用冲突。
-            let merged = match out.last_mut() {
-                Some(last) if vertical_overlap(*last, ch.bbox) => {
-                    *last = last.union(ch.bbox);
-                    true
-                }
-                _ => false,
-            };
-            if !merged {
-                out.push(ch.bbox);
-            }
-        }
-        out
+        line_rects(self.chars_in(range).iter().map(|ch| ch.bbox))
     }
 
     /// 框选：返回与矩形相交的字符区间（按字符中心是否落在矩形内判断，符合直觉）。
@@ -463,6 +446,13 @@ pub trait TextLayer: Send + Sync {
     /// 取某页文本层。实现应保证重复调用不会重复付出解析代价（内部缓存或依赖会话层缓存）。
     fn page_text(&self, page: PageIndex) -> Result<Arc<PageText>>;
 
+    /// 单页匹配，limit 为本页剩余额度。可按需读取包围盒，以减少跨后端调用。
+    fn search_page(&self, page: PageIndex, query: &SearchQuery) -> Result<Vec<SearchHit>> {
+        let source = self.page_text(page)?;
+        let chars: Vec<_> = source.text.chars().collect();
+        Ok(query.match_chars(page, &chars, |i| source.chars[i].bbox))
+    }
+
     /// 全文搜索。
     ///
     /// 默认实现返回"不支持"：这使只做渲染、或只做文本提取的后端**只需实现一个方法**，
@@ -608,6 +598,19 @@ impl TextSelection for RangeSelection {
             _ => None,
         }
     }
+}
+
+/// 选区和按需读取的搜索字符框使用同一套合并规则。
+fn line_rects(boxes: impl Iterator<Item = Rect>) -> Vec<Rect> {
+    // 多数命中只有一行，大量短词匹配时避免为每次命中保留四个矩形。
+    let mut out: Vec<Rect> = Vec::with_capacity(1);
+    for rect in boxes.filter(|rect| !rect.is_empty()) {
+        match out.last_mut() {
+            Some(last) if vertical_overlap(*last, rect) => *last = last.union(rect),
+            _ => out.push(rect),
+        }
+    }
+    out
 }
 
 /// 两个矩形在纵向上是否重叠（用于判定"同一行"）。

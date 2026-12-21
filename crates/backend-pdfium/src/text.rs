@@ -24,19 +24,10 @@ impl TextLayer for PdfiumTextLayer {
 
         let mut buffer = String::new();
         let mut chars = Vec::with_capacity(text.len().max(0) as usize);
-        // 渲染盒原点：文本坐标按 MediaBox 给出，而渲染按 MediaBox ∩ CropBox。
-        // 原点不为 0 的 PDF 上必须减去它，否则选取/搜索高亮会相对渲染图整体偏移。
-        let origin = self
-            .0
-            .geometries
-            .get(page.get() as usize)
-            .map(|geometry| geometry.origin)
-            .unwrap_or(Point::ORIGIN);
+        let origin = self.0.geometries[page.get() as usize].origin;
         for character in text.chars().iter() {
             let ch = character.unicode_char().unwrap_or('\u{FFFD}');
-            // 包围盒在 PDF 页面空间（左下原点）—— 与 pdfcore 的约定一致，不做任何翻转
-            let raw = character.tight_bounds().map(to_rect).unwrap_or(Rect::ZERO);
-            let bbox = Rect::new(raw.x - origin.x, raw.y - origin.y, raw.width, raw.height);
+            let bbox = character_box(&character, origin);
             buffer.push(ch);
             chars.push(TextChar {
                 ch,
@@ -55,9 +46,33 @@ impl TextLayer for PdfiumTextLayer {
         }))
     }
 
+    fn search_page(&self, page: PageIndex, query: &SearchQuery) -> Result<Vec<SearchHit>> {
+        let pdf_page = self.0.page(page)?;
+        let text = pdf_page.text().map_err(to_core_error)?;
+        let origin = self.0.geometries[page.get() as usize].origin;
+        // 批量提取字符串可能跳过合成/不可映射字符，必须保留与选区一致的字符编号。
+        let chars = text.chars();
+        let source: Vec<_> = chars
+            .iter()
+            .map(|ch| ch.unicode_char().unwrap_or('\u{FFFD}'))
+            .collect();
+        Ok(query.match_chars(page, &source, |index| {
+            chars
+                .get(index)
+                .map(|ch| character_box(&ch, origin))
+                .unwrap_or(Rect::ZERO)
+        }))
+    }
+
     fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
         query.search_pages(self, self.0.geometries.len())
     }
+}
+
+// PDFium 文本坐标按 MediaBox 给出，渲染按 MediaBox ∩ CropBox，选区和搜索均减去原点。
+fn character_box(ch: &pdfium_render::prelude::PdfPageTextChar<'_>, origin: Point) -> Rect {
+    let raw = ch.tight_bounds().map(to_rect).unwrap_or(Rect::ZERO);
+    Rect::new(raw.x - origin.x, raw.y - origin.y, raw.width, raw.height)
 }
 
 /// 目前只给一个覆盖全页的段。

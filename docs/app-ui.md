@@ -19,7 +19,7 @@
 | `app/canvas/` | `mod.rs` 编排、`paint.rs` 绘制、`interact.rs` 点击和滚轮、[`drag.rs`](../crates/app/src/app/canvas/drag.rs) 拖动 | 回放 + 人工 |
 | [`app/toolbar.rs`](../crates/app/src/app/toolbar.rs) (~0.6k) | 顶栏三行（文件菜单 / 视图开关 / 页与缩放） | 人工 |
 | [`app/sidebar.rs`](../crates/app/src/app/sidebar.rs) (~0.6k) | 目录、自定义 preview 列表 | 人工 |
-| [`app/search.rs`](../crates/app/src/app/search.rs) | 全文搜索栏、结果状态、跳转 | `cargo test -p app --lib app::search` + 人工 |
+| [`app/search.rs`](../crates/app/src/app/search.rs) 和 [`worker.rs`](../crates/app/src/app/search/worker.rs) | 全文搜索栏、后台查询、进度与跳转 | `cargo test -p app --lib app::search` + 人工 |
 | [`app/previews.rs`](../crates/app/src/app/previews.rs) | 自定义预览的会话键、链接、顺序及浮窗唤出 | `float_link_tests` + 人工 |
 | [`app/floats.rs`](../crates/app/src/app/floats.rs) (~1.1k) | 浮窗绘制/打开/关闭/正文内容；指针归属（`topmost_float_at`/`canvas_hover_allowed`） | 无窗口测试 + 人工 |
 | [`app/hover.rs`](../crates/app/src/app/hover.rs) (~0.4k) | 悬停预览（含 hover MD） | 人工 |
@@ -113,9 +113,11 @@
 
 Ctrl+F 打开搜索栏并聚焦输入框。输入非空关键词，按 Enter 或点「查找」从第一页搜索，默认忽略大小写。全词和区分大小写仅供核心接口使用。搜索栏和画布共用一份结果。
 
-- 查到内容后定位第一处，显示当前序号与总数。「上一个」「下一个」按页序循环，定位到命中的首个矩形。没有矩形时只跳页。
+- 逐页扫描时显示进度和「取消」。`1 / 25+` 表示当前是第 1 处，已找到 25 处，扫描尚未完成。扫完后去掉 `+` 并显示最终计数。
+- 第一批命中到达时自动定位第一处，弹窗占用键盘或正在截图时不自动跳转。后续结果只追加，不改变用户已选中的序号。「上一个」「下一个」按页序在已知结果中循环，定位到命中的首个矩形。没有矩形时只跳页。
+- 点「取消」保留关键词，清空未完成的结果。重新点「查找」从第一页开始。
 - 编辑或清空关键词立即移除计数、跳转按钮和高亮。查询结束后若无命中，显示「未找到」。读取出错时显示「搜索失败」，悬停查看原因。
-- 按 Esc、再按 Ctrl+F 或点「关闭」均可收起搜索栏并隐藏高亮。同一会话中重新展开时保留关键词、结果和当前序号。写回 PDF 或切换文档时的状态见[文档切换与交互](architecture-review.md#文档切换与交互)。
+- 按 Esc、再次按 Ctrl+F 或点「关闭」均可收起搜索栏并隐藏高亮。收起时取消进行中的搜索。已完成的结果和当前序号在同一会话内保留。写回 PDF 或切换文档时的状态见[文档切换与交互](architecture-review.md#文档切换与交互)。
 
 ## 4. 交互状态机
 

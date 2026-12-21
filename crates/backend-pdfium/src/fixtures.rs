@@ -177,17 +177,22 @@ pub fn annotation_index_pdf() -> Vec<u8> {
 pub fn search_pdf() -> Vec<u8> {
     let page = |contents| {
         format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 7 0 R >> >> /Contents {contents} 0 R >>"
-    )
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F 7 0 R /L 10 0 R >> >> /Contents {contents} 0 R >>"
+        )
     };
+    // 自带 İ 的竖笔和点。标准 Helvetica 的替代字体不保证包含 Idotaccent。
     assemble_pdf(vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>".into(),
         page(4),
-        stream_object("BT /F 48 Tf 92 620 Td (IAB) Tj ET\n"),
+        stream_object("BT /F 48 Tf 92 620 Td (I) Tj /L 48 Tf (AB) Tj ET\n"),
         page(6),
-        stream_object("BT /F 48 Tf 92 420 Td (IIab) Tj ET\n"),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [73 /Idotaccent] >> /ToUnicode 8 0 R >>".into(),
+        stream_object("BT /F 48 Tf 92 420 Td (II) Tj /L 48 Tf (ab) Tj ET\n"),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [80 0 200 920] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 73 /LastChar 73 /Widths [280] \
+         /CharProcs << /Idotaccent 9 0 R >> /Encoding << /Type /Encoding /Differences [73 /Idotaccent] >> \
+         /Resources << >> /ToUnicode 8 0 R >>".into(),
         stream_object("/CIDInit /ProcSet findresource begin
 12 dict begin begincmap
 /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
@@ -195,15 +200,13 @@ pub fn search_pdf() -> Vec<u8> {
 1 begincodespacerange
 <00> <FF>
 endcodespacerange
-5 beginbfchar
+1 beginbfchar
 <49> <0130>
-<41> <0041>
-<42> <0042>
-<61> <0061>
-<62> <0062>
 endbfchar
 endcmap CMapName currentdict /CMap defineresource pop end end
 "),
+        stream_object("280 0 80 0 200 920 d1 90 0 100 720 re 80 800 120 120 re f\n"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
     ])
 }
 
@@ -356,4 +359,31 @@ pub fn offset_media_box_pdf_file(name: &str) -> std::path::PathBuf {
     path.push(format!("pdfcore-fixture-{name}.pdf"));
     std::fs::write(&path, offset_media_box_pdf()).expect("写入临时 PDF");
     path
+}
+
+/// 500 页可检索正文，每页一个页码标题和 40 行等长文本。
+pub fn long_search_pdf() -> Vec<u8> {
+    let count = 500;
+    let kids = (0..count)
+        .map(|i| format!("{} 0 R", 4 + 2 * i))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for i in 0..count {
+        let contents = 5 + 2 * i;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F 3 0 R >> >> /Contents {contents} 0 R >>"
+        ));
+        let mut text = format!("BT /F 11 Tf 50 792 Td 18 TL (Chapter {:04}) Tj\n", i + 1);
+        for line in 1..=40 {
+            text.push_str(&format!("T* (Row {line:02} - The quick brown fox jumps over the lazy dog near the river.) Tj\n"));
+        }
+        text.push_str("ET\n");
+        objects.push(stream_object(&text));
+    }
+    assemble_pdf(objects)
 }

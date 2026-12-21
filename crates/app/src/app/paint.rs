@@ -163,19 +163,21 @@ pub(super) fn paint_preview(
 pub(super) fn paint_highlight(
     painter: &egui::Painter,
     session: &DocumentSession,
-    highlight: &Highlight,
+    page: PageIndex,
+    kind: HighlightKind,
+    rects: &[Rect],
     scroll: Vec2,
     canvas_min: egui::Pos2,
 ) {
-    let Some(placement) = session.placement(highlight.page).copied() else {
+    let Some(placement) = session.placement(page).copied() else {
         return;
     };
-    let color = match highlight.kind {
+    let color = match kind {
         HighlightKind::Selection => Color32::from_rgba_unmultiplied(0, 120, 255, 90),
         HighlightKind::SearchMatch => Color32::from_rgba_unmultiplied(255, 220, 0, 80),
         HighlightKind::ActiveSearchMatch => Color32::from_rgba_unmultiplied(255, 140, 0, 110),
     };
-    for rect in &highlight.rects {
+    for rect in rects {
         // 坐标系换算链：PDF 页面空间 → 内容空间 → 视图空间
         let content = placement.rect_to_content(*rect);
         let screen = egui::Rect::from_min_size(

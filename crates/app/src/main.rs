@@ -161,12 +161,12 @@ fn main() -> eframe::Result<()> {
         let kind = args.get(1).map(String::as_str).unwrap_or("a4");
         let Some(out) = args.get(2).map(PathBuf::from) else {
             eprintln!(
-                "用法：app --sample <a4|rotated|large|many|preview|strip|annotations|annotation-index|search> <输出.pdf>"
+                "用法：app --sample <a4|rotated|large|many|preview|strip|annotations|annotation-index|search|search-long> <输出.pdf>"
             );
             std::process::exit(2);
         };
         let Some(sample) = app::replay::samples::Sample::parse(kind) else {
-            eprintln!("未知样本 {kind}（可选 a4 / rotated / large / many / preview / strip / annotations / annotation-index / search）");
+            eprintln!("未知样本 {kind}（可选 a4 / rotated / large / many / preview / strip / annotations / annotation-index / search / search-long）");
             std::process::exit(2);
         };
         match sample.write_to(&out) {

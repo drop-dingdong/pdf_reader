@@ -1,8 +1,16 @@
 //! 文档搜索。搜索栏和画布使用同一份结果，编辑关键词时立即使上次结果失效。
 use super::*;
+mod worker;
+use worker::Worker;
 
 #[derive(Default)]
-pub(super) enum SearchResults {
+pub(super) struct SearchState {
+    results: SearchResults,
+    worker: Option<Worker>,
+}
+
+#[derive(Default)]
+enum SearchResults {
     #[default]
     Idle,
     Matches {
@@ -13,26 +21,113 @@ pub(super) enum SearchResults {
     Failed(String),
 }
 
+impl SearchState {
+    fn progress(&self) -> Option<(u32, u32)> {
+        self.worker.as_ref()?.progress()
+    }
+
+    fn cancel_scan(&mut self) {
+        if self.progress().is_some() {
+            if let Some(worker) = &mut self.worker {
+                worker.cancel();
+            }
+            self.results = SearchResults::Idle;
+        }
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.cancel_scan();
+        self.worker = None;
+    }
+
+    fn start(&mut self, session: &DocumentSession, needle: String) -> Result<()> {
+        self.results = SearchResults::Idle;
+        if !session.capabilities().search {
+            return Err(CoreError::unsupported("全文搜索"));
+        }
+        if self.worker.is_none() {
+            let layer = session
+                .opened()
+                .text_layer()
+                .ok_or_else(|| CoreError::unsupported("全文搜索"))?;
+            self.worker = Some(Worker::new(layer.clone(), session.page_count())?);
+        }
+        self.worker.as_mut().unwrap().start(needle)
+    }
+}
+
 impl PdfReaderApp {
     pub(super) fn visible_search_hits(&self) -> (&[SearchHit], Option<usize>) {
-        match &self.search_results {
+        match &self.search.results {
             SearchResults::Matches { hits, active } if self.search_open => (hits, Some(*active)),
             _ => (&[], None),
         }
     }
 
-    fn set_search_results(&mut self, result: pdfcore::error::Result<Vec<SearchHit>>) {
-        self.search_results = match result {
-            Ok(hits) if hits.is_empty() => SearchResults::NotFound,
-            Ok(hits) => SearchResults::Matches { hits, active: 0 },
-            Err(error) => SearchResults::Failed(error.to_string()),
+    /// 按页序二分定位，借用原有矩形，当前命中沿用全局序号。
+    pub(super) fn page_search_hits(
+        &self,
+        page: PageIndex,
+    ) -> impl Iterator<Item = (&SearchHit, HighlightKind)> {
+        let (hits, active) = self.visible_search_hits();
+        let start = hits.partition_point(|hit| hit.page < page);
+        hits[start..]
+            .iter()
+            .take_while(move |hit| hit.page == page)
+            .enumerate()
+            .map(move |(offset, hit)| {
+                let kind = if active == Some(start + offset) {
+                    HighlightKind::ActiveSearchMatch
+                } else {
+                    HighlightKind::SearchMatch
+                };
+                (hit, kind)
+            })
+    }
+
+    fn poll_search(&mut self, ctx: &egui::Context) {
+        let Some(worker) = &mut self.search.worker else {
+            return;
         };
-        self.goto_hit(0);
+        if worker.progress().is_none() {
+            return;
+        }
+        let result = worker.poll();
+        let running = worker.progress().is_some();
+        if running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(12));
+        }
+        // 结果在面板绘制后到达，下一帧刷新计数并处理首个跳转。
+        match result {
+            Err(error) => {
+                self.search.stop();
+                self.search.results = SearchResults::Failed(error.to_string());
+            }
+            Ok(hits) if !hits.is_empty() => {
+                if let SearchResults::Matches { hits: existing, .. } = &mut self.search.results {
+                    existing.extend(hits);
+                    if running {
+                        return;
+                    }
+                } else {
+                    self.search.results = SearchResults::Matches { hits, active: 0 };
+                    if !self.dialog_owns_keyboard(ctx) && !self.interaction.capturing() {
+                        self.goto_hit(0);
+                    }
+                }
+            }
+            Ok(_) if running => return,
+            Ok(_) if matches!(self.search.results, SearchResults::Idle) => {
+                self.search.results = SearchResults::NotFound
+            }
+            Ok(_) => {}
+        }
+        ctx.request_repaint();
     }
 
     /// 首个可见矩形居中。无可见包围盒的命中仍能跳到所在页。
     fn goto_hit(&mut self, index: usize) {
-        let SearchResults::Matches { hits, active } = &mut self.search_results else {
+        let SearchResults::Matches { hits, active } = &mut self.search.results else {
             return;
         };
         let Some(hit) = hits.get(index) else {
@@ -55,6 +150,7 @@ impl PdfReaderApp {
         session: &DocumentSession,
     ) {
         if !self.search_open {
+            self.search.cancel_scan();
             return;
         }
         egui::Panel::bottom("search-bar").show(ui, |ui| {
@@ -71,16 +167,22 @@ impl PdfReaderApp {
                     self.focus_search = false;
                 }
                 if response.changed() {
-                    self.search_results = SearchResults::Idle;
+                    self.search.cancel_scan();
+                    self.search.results = SearchResults::Idle;
                 }
                 let submitted =
                     response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button("查找").clicked() || submitted) && !self.search_input.is_empty() {
-                    self.set_search_results(
-                        session.search(&SearchQuery::new(self.search_input.clone())),
-                    );
+                    if let Err(error) = self.search.start(session, self.search_input.clone()) {
+                        self.search.stop();
+                        self.search.results = SearchResults::Failed(error.to_string());
+                    }
                 }
-                match &self.search_results {
+                if self.search.progress().is_some() && ui.button("取消").clicked() {
+                    self.search.cancel_scan();
+                }
+                let running = self.search.progress().is_some();
+                match &self.search.results {
                     SearchResults::Idle => {}
                     SearchResults::NotFound => {
                         ui.label("未找到")
@@ -104,145 +206,27 @@ impl PdfReaderApp {
                             };
                             self.goto_hit(index);
                         }
-                        ui.label(format!("{} / {}", index + 1, count));
+                        let suffix = if running { "+" } else { "" };
+                        ui.label(format!("{} / {count}{suffix}", index + 1));
                     }
+                }
+                if let Some((scanned, total)) = self.search.progress() {
+                    ui.label(format!("搜索中 {scanned}/{total} 页"));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("关闭").clicked() {
                         self.search_open = false;
+                        self.search.cancel_scan();
                     }
                 });
             });
         });
+        self.poll_search(ui.ctx());
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::replay::samples::Sample;
-    use crate::app::test_support::{click, frame, reader, Scratch};
-    use egui::{Event, Key, Modifiers, RawInput};
+mod tests;
 
-    fn press(app: &mut PdfReaderApp, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
-        let event = |pressed| Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers,
-        };
-        frame(
-            app,
-            ctx,
-            RawInput {
-                events: vec![
-                    Event::ModifiersChanged(modifiers),
-                    event(true),
-                    event(false),
-                ],
-                ..Default::default()
-            },
-        );
-    }
-
-    fn type_text(app: &mut PdfReaderApp, ctx: &egui::Context, text: &str) {
-        frame(
-            app,
-            ctx,
-            RawInput {
-                events: vec![
-                    Event::ModifiersChanged(Modifiers::NONE),
-                    Event::Text(text.into()),
-                ],
-                ..Default::default()
-            },
-        );
-    }
-
-    #[test]
-    fn search_navigation_and_edits_share_the_current_results() {
-        let _guard = crate::pdfium_test_lock();
-        if backend_pdfium::pdfium().is_err() {
-            return;
-        }
-        let dir = Scratch::new();
-        let pdf = Sample::Search.write(&dir.0).unwrap();
-        let mut app = reader();
-        app.open(&pdf, None);
-        let ctx = egui::Context::default();
-        frame(
-            &mut app,
-            &ctx,
-            RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280., 760.),
-                )),
-                ..Default::default()
-            },
-        );
-        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
-        press(&mut app, &ctx, Key::F, ctrl);
-        assert!(app.search_open);
-        type_text(&mut app, &ctx, "b");
-        press(&mut app, &ctx, Key::Enter, Modifiers::NONE);
-        let (hits, active) = app.visible_search_hits();
-        assert_eq!(hits.len(), 2);
-        assert_eq!(active, Some(0));
-        assert_eq!(hits[0].range, TextRange::new(2, 3));
-        assert_eq!(hits[1].range, TextRange::new(3, 4));
-        for (button, index) in [("上一个", 1), ("下一个", 0), ("下一个", 1)] {
-            click(&mut app, &ctx, button);
-            frame(&mut app, &ctx, Default::default());
-            assert_eq!(app.visible_search_hits().1, Some(index));
-            assert_eq!(
-                app.session.as_ref().unwrap().state().current_page.get(),
-                index as u32
-            );
-        }
-        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
-        assert!(!app.search_open && app.visible_search_hits().0.is_empty());
-        press(&mut app, &ctx, Key::F, ctrl);
-        assert_eq!(app.visible_search_hits().1, Some(1));
-        press(&mut app, &ctx, Key::A, ctrl);
-        press(&mut app, &ctx, Key::Backspace, Modifiers::NONE);
-        assert!(app.search_input.is_empty());
-        assert_eq!(app.visible_search_hits(), (&[][..], None));
-        type_text(&mut app, &ctx, "a");
-        press(&mut app, &ctx, Key::Enter, Modifiers::NONE);
-        assert_eq!(app.visible_search_hits().0.len(), 2);
-        click(&mut app, &ctx, "关闭");
-        assert!(!app.search_open && app.visible_search_hits().0.is_empty());
-        press(&mut app, &ctx, Key::F, ctrl);
-        type_text(&mut app, &ctx, "z");
-        assert!(matches!(app.search_results, SearchResults::Idle));
-        assert_eq!(app.visible_search_hits(), (&[][..], None));
-        click(&mut app, &ctx, "查找");
-        assert!(matches!(app.search_results, SearchResults::NotFound));
-        app.open(&pdf, None);
-        assert!(!app.search_open && app.search_input.is_empty());
-        assert!(matches!(app.search_results, SearchResults::Idle));
-    }
-
-    #[test]
-    fn failed_query_cannot_leave_previous_highlights_or_jump_targets() {
-        let mut app = reader();
-        app.search_open = true;
-        app.set_search_results(Ok(vec![SearchHit {
-            page: PageIndex::FIRST,
-            range: TextRange::new(1, 2),
-            rects: vec![Rect::new(20., 40., 8., 12.)],
-        }]));
-        assert!(matches!(
-            app.commands.last(),
-            Some(ViewerCommand::CenterOnPagePoint { point, .. }) if *point == Point::new(24., 46.)
-        ));
-        app.commands.clear();
-        app.set_search_results(Err(CoreError::Backend("read failed".into())));
-        assert!(matches!(app.search_results, SearchResults::Failed(_)));
-        assert_eq!(app.visible_search_hits(), (&[][..], None));
-        app.goto_hit(0);
-        assert!(app.commands.is_empty());
-    }
-}
+#[cfg(test)]
+mod benchmark;

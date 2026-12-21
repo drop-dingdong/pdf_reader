@@ -868,3 +868,39 @@ fn search_ranges_and_boxes_refer_to_original_pdf_characters() {
     assert_eq!(pages[0].text_for_range(folded[0].range), "İAB");
     assert_eq!(pages[1].text_for_range(folded[1].range), "İab");
 }
+
+#[test]
+fn dotted_i_has_a_visible_glyph_inside_each_search_box() {
+    let Some(backend) = backend() else { return };
+    let bytes = backend_pdfium::fixtures::search_pdf();
+    let opened = backend.open(Source::Bytes(&bytes), None).unwrap();
+    let hits = opened
+        .text
+        .as_ref()
+        .unwrap()
+        .search(&SearchQuery::new("İ"))
+        .unwrap();
+    assert_eq!(hits.len(), 3);
+    for hit in hits {
+        let image = opened
+            .raster
+            .render(&RenderRequest::new(
+                hit.page,
+                Scale::IDENTITY,
+                Rotation::None,
+            ))
+            .unwrap();
+        assert_eq!(hit.rects.len(), 1, "{hit:?}");
+        let rect = hit.rects[0];
+        let mut ink = 0;
+        for y in rect.y.ceil() as usize..(rect.y + rect.height).floor() as usize {
+            for x in rect.x.ceil() as usize..(rect.x + rect.width).floor() as usize {
+                let offset = (image.height as usize - 1 - y) * image.stride() + x * 4;
+                if image.data()[offset] < 100 {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(ink > 30, "高亮内应有清晰笔画，实测 {ink} 像素 {hit:?}");
+    }
+}

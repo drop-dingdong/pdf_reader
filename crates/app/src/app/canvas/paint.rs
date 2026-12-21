@@ -256,11 +256,22 @@ impl PdfReaderApp {
         let scroll = ctx.scroll;
         // 2) 高亮（选区 + 搜索命中）
         for highlight in session.highlight_selection() {
-            paint_highlight(&painter, session, &highlight, scroll, canvas.min);
+            paint_highlight(
+                &painter,
+                session,
+                highlight.page,
+                highlight.kind,
+                &highlight.rects,
+                scroll,
+                canvas.min,
+            );
         }
-        let (hits, active) = self.visible_search_hits();
-        for highlight in session.highlights_for_search(hits, active) {
-            paint_highlight(&painter, session, &highlight, scroll, canvas.min);
+        for &page in &self.render.visible {
+            for (hit, kind) in self.page_search_hits(page) {
+                paint_highlight(
+                    &painter, session, page, kind, &hit.rects, scroll, canvas.min,
+                );
+            }
         }
     }
 

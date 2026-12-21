@@ -1,6 +1,7 @@
 //! 全文搜索。比较时允许 Unicode 小写展开，返回值始终用原始页面字符编号。
-use super::{is_word_char, PageText, SearchHit, SearchQuery, TextLayer, TextRange};
+use super::{is_word_char, line_rects, SearchHit, SearchQuery, TextLayer, TextRange};
 use crate::error::Result;
+use crate::geometry::Rect;
 use crate::ids::PageIndex;
 
 impl SearchQuery {
@@ -10,51 +11,73 @@ impl SearchQuery {
         if self.needle.is_empty() || self.limit == Some(0) {
             return Ok(hits);
         }
-        let needle = comparable(&self.needle, self.case_sensitive);
+        let mut query = self.clone();
         let first = self.start_page.unwrap_or(PageIndex::FIRST).get() as usize;
         for index in first..page_count {
-            let page = layer.page_text(PageIndex::new(index as u32))?;
-            let text = comparable(&page.text, self.case_sensitive);
-            // 绝大多数页面仍然一一对应，只有展开时才需要建立反向索引。
-            let origins = (text.len() != page.len()).then(|| {
-                page.text
-                    .chars()
-                    .enumerate()
-                    .flat_map(|(i, ch)| lowercase(ch).map(move |_| i))
-                    .collect::<Vec<_>>()
-            });
-            let original = |i: usize| origins.as_ref().map_or(i, |map| map[i]);
-            for (start, candidate) in text.windows(needle.len()).enumerate() {
-                if candidate != needle {
-                    continue;
-                }
-                // 首尾各自映射。即使命中只覆盖展开结果的一部分，也要高亮完整原字。
-                let end = start + needle.len();
-                let from = original(start);
-                let to = original(end - 1) + 1;
-                if self.whole_word && !whole_word(&page, from, to) {
-                    continue;
-                }
-                let range = TextRange::new(from as u32, to as u32);
-                hits.push(SearchHit {
-                    page: page.page,
-                    range,
-                    rects: page.rects_for_range(range),
-                });
-                if self.limit == Some(hits.len()) {
-                    return Ok(hits);
-                }
+            query.limit = self.limit.map(|limit| limit - hits.len());
+            hits.extend(layer.search_page(PageIndex::new(index as u32), &query)?);
+            if self.limit == Some(hits.len()) {
+                break;
             }
         }
         Ok(hits)
     }
+
+    /// 匹配原始字符序列，只为命中范围读取字符框。框的索引与选区相同。
+    pub fn match_chars(
+        &self,
+        page: PageIndex,
+        source: &[char],
+        mut bbox: impl FnMut(usize) -> Rect,
+    ) -> Vec<SearchHit> {
+        let mut hits = Vec::new();
+        if self.needle.is_empty() || self.limit == Some(0) {
+            return hits;
+        }
+        let needle: Vec<_> = self.needle.chars().collect();
+        let needle = comparable(&needle, self.case_sensitive);
+        let text = comparable(source, self.case_sensitive);
+        // 只有小写展开时才需要反向索引。
+        let origins = (text.len() != source.len()).then(|| {
+            source
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &ch)| lowercase(ch).map(move |_| i))
+                .collect::<Vec<_>>()
+        });
+        let original = |i: usize| origins.as_ref().map_or(i, |map| map[i]);
+        for (start, candidate) in text.windows(needle.len()).enumerate() {
+            if candidate != needle.as_ref() {
+                continue;
+            }
+            // 首尾各自映射。即使命中只覆盖展开结果的一部分，也要高亮完整原字。
+            let from = original(start);
+            let to = original(start + needle.len() - 1) + 1;
+            if self.whole_word && !whole_word(source, from, to) {
+                continue;
+            }
+            hits.push(SearchHit {
+                page,
+                range: TextRange::new(from as u32, to as u32),
+                rects: line_rects((from..to).map(&mut bbox)),
+            });
+            if self.limit == Some(hits.len()) {
+                break;
+            }
+        }
+        hits
+    }
 }
 
-fn comparable(text: &str, case_sensitive: bool) -> Vec<char> {
+fn comparable(text: &[char], case_sensitive: bool) -> std::borrow::Cow<'_, [char]> {
     if case_sensitive {
-        return text.chars().collect();
+        return text.into();
     }
-    text.chars().flat_map(lowercase).collect()
+    text.iter()
+        .copied()
+        .flat_map(lowercase)
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn lowercase(ch: char) -> impl Iterator<Item = char> {
@@ -62,9 +85,8 @@ fn lowercase(ch: char) -> impl Iterator<Item = char> {
     ch.to_lowercase().map(|ch| if ch == 'ς' { 'σ' } else { ch })
 }
 
-fn whole_word(page: &PageText, from: usize, to: usize) -> bool {
-    (from == 0 || !is_word_char(page.chars[from - 1].ch))
-        && (to == page.len() || !is_word_char(page.chars[to].ch))
+fn whole_word(page: &[char], from: usize, to: usize) -> bool {
+    (from == 0 || !is_word_char(page[from - 1])) && (to == page.len() || !is_word_char(page[to]))
 }
 
 #[cfg(test)]
@@ -88,6 +110,23 @@ mod tests {
                 })
                 .collect(),
         ))
+    }
+
+    #[test]
+    fn only_matched_characters_need_geometry() {
+        let text: Vec<_> = "İabc a".chars().collect();
+        let mut requested = Vec::new();
+        let mut query = SearchQuery::new("A");
+        query.limit = Some(1);
+        let hits = query.match_chars(PageIndex::FIRST, &text, |index| {
+            requested.push(index);
+            Rect::ZERO
+        });
+        assert_eq!(hits.len(), 1);
+        assert_eq!(requested, [1]);
+        assert!(SearchQuery::new("absent")
+            .match_chars(PageIndex::FIRST, &text, |_| panic!("无命中不应读框"))
+            .is_empty());
     }
 
     #[test]

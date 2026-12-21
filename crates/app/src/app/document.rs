@@ -26,7 +26,12 @@ impl PdfReaderApp {
             self.request_open(path.to_owned());
             return;
         }
-        match PreparedDocument::read(path, self.session.as_mut(), LoadRequest::Open { password }) {
+        match PreparedDocument::read(
+            path,
+            self.session.as_mut(),
+            &mut self.search,
+            LoadRequest::Open { password },
+        ) {
             Ok(document) if document.base.relinking() => {
                 self.password_for = None;
                 self.password_input.clear();
@@ -85,7 +90,8 @@ impl PdfReaderApp {
                 })
                 .collect(),
         };
-        let document = PreparedDocument::read(path, self.session.as_mut(), request)?;
+        let document =
+            PreparedDocument::read(path, self.session.as_mut(), &mut self.search, request)?;
         let ids = self.verify_external_annotations(&document)?;
         self.install_document(document, ids);
         Ok(())
@@ -215,7 +221,7 @@ impl PdfReaderApp {
         self.zoom_edit = None;
         self.focus_edit = None;
         self.focus_search = false;
-        self.search_results = Default::default();
+        self.search = Default::default();
         self.error = None;
     }
 

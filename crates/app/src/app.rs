@@ -191,7 +191,7 @@ pub struct PdfReaderApp {
     search_input: String,
     /// 页码输入框（第二轮验收：支持键入页码跳转）。
     page_input: String,
-    search_results: search::SearchResults,
+    search: search::SearchState,
     /// 侧栏是否显示（原"目录"按钮，现在叫"侧栏"）。
     show_outline: bool,
     /// 侧栏当前标签页。
@@ -409,7 +409,7 @@ impl PdfReaderApp {
             password_input: String::new(),
             search_input: String::new(),
             page_input: String::new(),
-            search_results: Default::default(),
+            search: Default::default(),
             show_outline: true,
             sidebar_tab: SidebarPane::Outline,
             annotation_show_highlight: true,
