@@ -4,7 +4,7 @@
 //! 生成用 `backend_pdfium::fixtures`（纯字符串拼 PDF，不需要动态库），因此样本可以在
 //! 任何环境里复现 —— 这比把几十 MB 的 PDF 提交进仓库可靠。
 //!
-//! 需要 sidecar 的样本（`preview`）会一并写出 `<pdf>.json`，这样"打开 → 唤出预览"
+//! 需要 sidecar 的样本（`preview`、`snapshots`）会一并写出 `<pdf>.json`，这样"打开 → 唤出预览"
 //! 就能在回放里复现真实的数据链路（存档 → 按记录分辨率请求渲染 → 拼图）。
 
 use std::io;
@@ -35,6 +35,8 @@ pub enum Sample {
     SearchLong,
     /// 100 页独立便签及间接注释数组。
     BatchNotes,
+    /// 六个页码可辨的高分辨率图片预览，覆盖闲置纹理淘汰与重建。
+    Snapshots,
 }
 
 impl Sample {
@@ -52,6 +54,7 @@ impl Sample {
             Self::Search => "search",
             Self::SearchLong => "search-long",
             Self::BatchNotes => "batch-notes",
+            Self::Snapshots => "snapshots",
         }
     }
 
@@ -69,6 +72,7 @@ impl Sample {
             "search" => Some(Self::Search),
             "search-long" => Some(Self::SearchLong),
             "batch-notes" => Some(Self::BatchNotes),
+            "snapshots" => Some(Self::Snapshots),
             _ => None,
         }
     }
@@ -87,11 +91,12 @@ impl Sample {
             Self::Search => "search.pdf",
             Self::SearchLong => "search-long.pdf",
             Self::BatchNotes => "batch-notes.pdf",
+            Self::Snapshots => "snapshots.pdf",
         }
     }
 
     /// 全部样本（脚本自检用）。
-    pub fn all() -> [Self; 11] {
+    pub fn all() -> [Self; 12] {
         [
             Self::A4,
             Self::Rotated,
@@ -104,6 +109,7 @@ impl Sample {
             Self::Search,
             Self::SearchLong,
             Self::BatchNotes,
+            Self::Snapshots,
         ]
     }
 
@@ -116,6 +122,7 @@ impl Sample {
             Self::Search => backend_pdfium::fixtures::search_pdf(),
             Self::SearchLong => backend_pdfium::fixtures::long_search_pdf(),
             Self::BatchNotes => backend_pdfium::fixtures::batch_notes_pdf(),
+            Self::Snapshots => backend_pdfium::fixtures::many_page_pdf(6, 595.28, 841.89),
             Self::Rotated => backend_pdfium::fixtures::two_page_pdf(),
             // A0：2384×3370 pt，100% 时 2384×3370 px ≈ 8MP > 4MP，必然分块
             Self::Large => backend_pdfium::fixtures::many_page_pdf(1, 2383.94, 3370.39),
@@ -141,6 +148,15 @@ impl Sample {
         if self == Self::Preview {
             let sidecar = sidecar_path(path);
             std::fs::write(sidecar, preview_sidecar())?;
+        } else if self == Self::Snapshots {
+            // 与 preview 相同的导入路径。每个区域都包含 PDF 页上的 Page N。
+            let entries=(0..6).map(|page|format!(
+                r#"{{"page":{page},"point":[125,720],"rect":[50,690,150,80],"body":[300,160],"scale":8.0,"title":"图片 {}"}}"#,page+1
+            )).collect::<Vec<_>>().join(",");
+            std::fs::write(
+                sidecar_path(path),
+                format!(r#"{{"version":2,"custom_images":[{entries}]}}"#),
+            )?;
         }
         Ok(path.to_path_buf())
     }

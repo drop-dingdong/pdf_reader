@@ -17,7 +17,7 @@ impl PdfReaderApp {
         let body = preview.body_size;
         let id = self.next_float_id;
         self.next_float_id += 1;
-        let content = match (preview.kind, preview.snapshot.clone()) {
+        let content = match (preview.kind, self.custom_snapshot(key).cloned()) {
             (CustomKind::Image, Some(texture)) => FloatContent::Image(texture),
             _ => FloatContent::Text(preview.text.clone().unwrap_or_default()),
         };

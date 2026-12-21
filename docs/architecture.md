@@ -65,6 +65,8 @@
   打开新文档时重置。保存重开保留阅读工具、墨迹或文本标记工具，清理手势和取点目标。
 - [`app/textures.rs`](../crates/app/src/app/textures.rs) 中的 `PageRenderState` 管理页面纹理、预算、可见页、绘制决策和等待计时。
   纹理按渲染键复用，绘制决策仅跨连续可见帧复用。打开其他文档或保存后重开都会重置这组状态，保留配置的字节预算。
+- [`app/snapshots.rs`](../crates/app/src/app/snapshots.rs) 的 `SnapshotCache` 以预览键或引用点位置定位可重建快照。
+  每帧绘制后按闲置顺序裁剪，预算独立于页面纹理与 Markdown PNG。删除、替换、重选和历史反向操作使对应纹理失效。原地写回保留浮窗缓存，打开文档或切换副本时清空。
 - `app/frame.rs`（~0.5k）：每帧编排（命令采集、pump、布局切换、纹理上传、绘制顺序）。
 - `app/canvas/`：`mod.rs` 编排与输入；`paint.rs` 页面/选区/链接/标注/引用点；
   `interact.rs` 点击/滚轮/右键/帧尾浮窗，`drag.rs` 拖动起点、预览与松手提交。画布内容的原始命中先按 canvas 裁剪。
@@ -314,6 +316,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-64 | 按需读框与选区字符编号一致，只绘制可见页的命中并保留全局活动序号 | `only_matched_characters_need_geometry`、`search_ranges_and_boxes_refer_to_original_pdf_characters`、`search_navigation_and_edits_share_the_current_results` |
 | INV-65 | 同一版 PDF 的批量正文更新不按条重建索引，间接注释数组和恢复引用不按页重扫。增量追加后使用新字节的索引 | `batch_updates_share_one_scan_and_reindex_new_bytes`、`indirect_arrays_and_restored_references_do_not_rescan_per_page`、`newer_direct_objects_and_arrays_survive_object_stream_expansion` |
 | INV-66 | 多页正文更新中任意一条读回不符，PDF 与配套存档整批回滚，编辑可重试 | `one_missing_body_rolls_back_the_batch_and_allows_retry` |
+| INV-67 | 可重建的闲置快照合计至多 16 MiB、8 张。悬停与正式浮窗共用纹理，独立截图与无法重建的手动截图不参与回收 | `idle_limits_protect_hover_pinned_and_standalone_images`、`oversized_texture_leaves_only_after_last_window_closes`、`non_rebuildable_capture_survives_eviction_delete_and_undo` |
+| INV-68 | 可重建纹理不由历史持有。替换、撤销、删除、重开和引用点重选按来源重建。仅 Markdown 引用时不上传额外的浮窗纹理 | `app::snapshots::tests` |
 
 ## 9. 架构层面的已知限制
 

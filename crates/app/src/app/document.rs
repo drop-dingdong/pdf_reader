@@ -162,6 +162,7 @@ impl PdfReaderApp {
         };
         self.clear_session_interactions();
         if !keep_floats {
+            self.snapshots = SnapshotCache::default();
             self.floats.clear();
             self.next_float_id = 1;
             self.markdown.clear_float_caches();

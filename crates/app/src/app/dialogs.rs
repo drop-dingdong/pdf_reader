@@ -690,7 +690,7 @@ impl PdfReaderApp {
             kind,
             title: dialog.title.clone(),
             text: (kind == CustomKind::Text).then(|| dialog.content.clone()),
-            snapshot: None,
+            fallback: None,
             body_size: DEFAULT_CUSTOM_TEXT_BODY,
             scale: 1.0,
             image_id: new_image_id(if kind == CustomKind::Text {

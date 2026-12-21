@@ -276,6 +276,8 @@ scale = min(1.6, sqrt(1.5 MP / 页面面积), 纹理上限 / 最长边)
 → 吸到波段 → `request_region` / `region_tiles` → `compose_region_snapshot` 在**渲染像素**里
 1:1 拼图。输出尺寸 = 区域 × 渲染比例，**与当前缩放无关**。
 
+[`SnapshotCache`](../crates/app/src/app/snapshots.rs) 缓存拼合后的纹理。可重建的截图进入闲置队列后，超出 16 MiB 或 8 张时先释放最早闲置的图片。正在显示或悬停的来源不进队列。独立截图只由浮窗持有。无法按页面区域重建的手动图片预览在会话记录中保留原图。Markdown 的内部图片按需生成 PNG，由已有加载器管理其显示纹理。见[测量结果](architecture-review.md#图片浮窗纹理)。
+
 ## 10. 已知限制
 
 * `TileGrid` 的层级最大 32×32；超大页在高倍下块边长会小于 512px（可接受）。

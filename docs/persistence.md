@@ -120,7 +120,7 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
 
 | 对象 | 触发 | 重试入口 |
 | --- | --- | --- |
-| 被引用点（链接目的地） | 悬停链接（`update_hover_preview`） | 每帧（只要指针还在链接上） |
+| 被引用点（链接目的地） | 悬停链接、固定浮窗或重选区域 | 临时预览与已固定窗口按需重试 |
 | 自定义图片 preview | 侧栏条目悬浮/单击；**浮窗正在显示** | 每帧（`ensure_pending_custom_snapshots`，只处理被浮窗引用的） |
 
 诊断（`PDF_READER_DIAGNOSE=1`）：
@@ -128,7 +128,7 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
 ```text
 [预览] 初次生成：被引用点 页=3 区域pt=(…) 记录分辨率=800% 渲染比例=10.486 可见块=(…) 提交渲染=6 块（等待就绪）
 [预览] 初次生成完成：被引用点 页=3 … 尺寸=2097x1573
-[预览] 初次生成失败：…（区域为空 / 不在页面内 / 块都为空）
+[预览] 初次生成失败：…（区域无效 / 超出纹理限制 / 块都为空）
 ```
 
 守它的测试：`app/tests/tiling_plan.rs::region_render_feeds_the_preview_at_the_recorded_scale`、
@@ -139,7 +139,7 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
 
 | 时机 | 行为 |
 | --- | --- |
-| 打开 PDF | 读 `<pdf>.json` → `migrate` → 用存档的链接**替换** `NavigationIndex.links_by_page`、覆盖被引用点的 `rect/body/scale`、重建 `custom_previews`（`snapshot: None`，按需生成） |
+| 打开 PDF | 读 `<pdf>.json` → `migrate` → 用存档的链接**替换** `NavigationIndex.links_by_page`、覆盖被引用点的 `rect/body/scale`、重建 `custom_previews`（初始缓存为空，按需生成） |
 | 「保存」 | 数据脏时把当前内存数据写成 JSON（写 `CURRENT_VERSION`），成功后 `data_dirty = false` |
 | 置脏 | 改矩形/重截图/新建/删除/改题目/改正文/浮窗尺寸真的变化（带容差）/存档迁移 |
 | 切换文档 | 先清理 UI 与自定义数据，**再**读新文档的存档（顺序错会导致数据丢失） |

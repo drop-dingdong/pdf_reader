@@ -106,8 +106,7 @@ impl PdfReaderApp {
                     .images
                     .set_revision(&current.record_id, current.revision);
                 if !self.markdown.images.available(&current) {
-                    self.custom_previews[&key].snapshot = None;
-                    self.ensure_custom_snapshot(ui, session, key);
+                    self.render_snapshot(session, SnapshotKey::Custom(key), None);
                 }
                 continue;
             }
@@ -122,7 +121,7 @@ impl PdfReaderApp {
                         .map(|index| (page, index))
                 });
             if let Some((page, index)) = target {
-                let mark = &mut self.dest_marks[page][index];
+                let mark = &self.dest_marks[page][index];
                 let current = crate::image_store::ImageRef {
                     record_id,
                     revision: mark.image_revision,
@@ -131,8 +130,11 @@ impl PdfReaderApp {
                     .images
                     .set_revision(&current.record_id, current.revision);
                 if !self.markdown.images.available(&current) {
-                    mark.snapshot = None;
-                    self.ensure_dest_snapshot(ui, session, PageIndex::new(page as u32), index);
+                    self.render_snapshot(
+                        session,
+                        SnapshotKey::Dest(PageIndex::new(page as u32), index),
+                        None,
+                    );
                 }
             } else {
                 self.markdown.images.remove_record(&record_id);
@@ -156,14 +158,13 @@ impl PdfReaderApp {
         }
     }
 
-    /// 确保显示中的 dest 浮窗有截图；重选 rect 后提交 `snapshot=None`，
-    /// 这里按 `preview_texture` 的 overscan 分辨率生成，避免固定浮窗比 hover 糊。
+    /// 已有固定浮窗在重选区域后也需要重试。
     pub(super) fn ensure_pending_dest_snapshots(
         &mut self,
         ui: &mut egui::Ui,
         session: &mut DocumentSession,
     ) {
-        let mut shown: Vec<(PageIndex, usize)> = self
+        let mut shown: Vec<_> = self
             .floats
             .iter()
             .filter_map(|window| window.origin)
@@ -171,18 +172,10 @@ impl PdfReaderApp {
         shown.sort_unstable();
         shown.dedup();
         for (page, index) in shown {
-            let missing = self
-                .dest_marks
-                .get(page.get() as usize)
-                .and_then(|marks| marks.get(index))
-                .is_some_and(|mark| mark.snapshot.is_none());
-            if missing {
-                self.ensure_dest_snapshot(ui, session, page, index);
-            }
+            self.ensure_dest_snapshot(ui, session, page, index);
         }
     }
 
-    /// 按记录的分辨率生成一条 dest 截图。
     pub(super) fn ensure_dest_snapshot(
         &mut self,
         ui: &mut egui::Ui,
@@ -190,74 +183,20 @@ impl PdfReaderApp {
         page: PageIndex,
         index: usize,
     ) {
-        let Some(mark) = self
-            .dest_marks
-            .get(page.get() as usize)
-            .and_then(|marks| marks.get(index))
-        else {
-            return;
-        };
-        if mark.snapshot.is_some() {
-            return;
-        }
-        let (rect, scale) = (mark.rect, mark.scale);
-        let image_ref = (!mark.image_id.is_empty()).then(|| crate::image_store::ImageRef {
-            record_id: mark.image_id.clone(),
-            revision: mark.image_revision,
-        });
-        let Some(texture) = self.preview_texture(
-            ui,
-            session,
-            page,
-            rect,
-            scale,
-            format!("dest-image-{}-{}", page.get(), index),
-            "被引用点",
-            image_ref,
-        ) else {
-            return;
-        };
-        if let Some(mark) = self
-            .dest_marks
-            .get_mut(page.get() as usize)
-            .and_then(|marks| marks.get_mut(index))
-        {
-            mark.snapshot = Some(texture);
+        let key = SnapshotKey::Dest(page, index);
+        if self.snapshots.get(key).is_none() {
+            self.render_snapshot(session, key, Some(ui.ctx()));
         }
     }
 
-    /// 确保某个自定义**图片** preview 有可用截图（缺则按**记录的分辨率**重新生成）。
     pub(super) fn ensure_custom_snapshot(
         &mut self,
         ui: &mut egui::Ui,
         session: &mut DocumentSession,
         key: PreviewKey,
     ) {
-        let Some(preview) = self.custom_previews.get(&key) else {
-            return;
-        };
-        if preview.kind != CustomKind::Image || preview.snapshot.is_some() {
-            return;
-        }
-        let (page, page_rect, scale) = (preview.page, preview.rect, preview.scale);
-        let image_ref = (!preview.image_id.is_empty()).then(|| crate::image_store::ImageRef {
-            record_id: preview.image_id.clone(),
-            revision: preview.image_revision,
-        });
-        let Some(texture) = self.preview_texture(
-            ui,
-            session,
-            page,
-            page_rect,
-            scale,
-            format!("custom-image-{}-{}", key.page.get(), key.id),
-            "自定义图片",
-            image_ref,
-        ) else {
-            return;
-        };
-        if let Some(preview) = self.custom_previews.get_mut(&key) {
-            preview.snapshot = Some(texture);
+        if self.custom_snapshot(key).is_none() {
+            self.render_snapshot(session, SnapshotKey::Custom(key), Some(ui.ctx()));
         }
     }
 
@@ -818,7 +757,7 @@ impl PdfReaderApp {
             // 自定义 preview 的浮窗：内容从记录里**每帧刷新**，这样"快照迟到"也能自动补上
             if let Some(key) = self.floats[index].custom_key() {
                 if let Some(preview) = self.custom_previews.get(&key) {
-                    let fresh = match (preview.kind, preview.snapshot.clone()) {
+                    let fresh = match (preview.kind, self.custom_snapshot(key).cloned()) {
                         (CustomKind::Image, Some(texture)) => Some(FloatContent::Image(texture)),
                         (CustomKind::Text, _) => {
                             Some(FloatContent::Text(preview.text.clone().unwrap_or_default()))
@@ -837,22 +776,11 @@ impl PdfReaderApp {
                     self.floats[index].title = title;
                 }
             }
-            // 引用点浮窗：重选 dest rect 后 snapshot 已更新，已有浮窗也要换图，
-            // 否则浮窗一直显示旧截图（用户实测）。
-            if let Some((page, mark_index)) = self.floats[index].origin {
-                if let Some(mark) = self
-                    .dest_marks
-                    .get(page.get() as usize)
-                    .and_then(|marks| marks.get(mark_index))
-                {
-                    if let Some(texture) = mark.snapshot.clone() {
-                        let stale = match &self.floats[index].content {
-                            FloatContent::Image(current) => current.id() != texture.id(),
-                            FloatContent::Text(_) => true,
-                        };
-                        if stale {
-                            self.floats[index].content = FloatContent::Image(texture);
-                        }
+            if let Some((page, index_on_page)) = self.floats[index].origin {
+                if let Some(texture) = self.snapshots.get(SnapshotKey::Dest(page, index_on_page)) {
+                    if !matches!(&self.floats[index].content, FloatContent::Image(old) if old.id()==texture.id())
+                    {
+                        self.floats[index].content = FloatContent::Image(texture.clone());
                     }
                 }
             }

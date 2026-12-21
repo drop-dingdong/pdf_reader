@@ -1227,7 +1227,7 @@ pub fn run(
             .values()
             .enumerate()
             .filter_map(|(index, preview)| {
-                let texture = preview.snapshot.as_ref()?;
+                let texture = app.custom_snapshot(preview.key())?;
                 let size = texture.size();
                 Some((index, size[0], size[1]))
             })
@@ -1363,12 +1363,16 @@ impl Harness {
                 egui::ColorImage::new([32, 32], vec![egui::Color32::WHITE; 32 * 32]),
                 egui::TextureOptions::LINEAR,
             );
-            if let Some(mark) = app
+            if app
                 .dest_marks
-                .get_mut(*page as usize)
-                .and_then(|marks| marks.get_mut(*index))
+                .get(*page as usize)
+                .and_then(|marks| marks.get(*index))
+                .is_some()
             {
-                mark.snapshot = Some(texture);
+                app.snapshots.insert(
+                    super::SnapshotKey::Dest(PageIndex::new(*page), *index),
+                    texture,
+                );
             }
             return;
         }
@@ -1888,7 +1892,7 @@ impl Harness {
             if preview.kind != CustomKind::Image {
                 continue;
             }
-            let Some(texture) = &preview.snapshot else {
+            let Some(texture) = app.custom_snapshot(preview.key()) else {
                 continue;
             };
             let Some(placement) = session.placement(preview.page) else {

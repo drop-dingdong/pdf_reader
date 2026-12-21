@@ -333,6 +333,24 @@ cargo run -p app -- "$d/notes.pdf"
 
 将第 1、50、100 页的 `note 1`、`note 50`、`note 100` 分别改为不同正文，每条按 Ctrl+Enter 提交。最后点一下画布，只按一次 Ctrl+S。未保存标记应消失。退出后再次运行最后一条命令，应仍有 100 条注释，三条新正文各在原页，第 49、51 页仍为 `note 49`、`note 51`。无需手动计时。
 
+## 12. 图片浮窗纹理
+
+使用无窗口 egui 和 PDFium 测量 16 个浮窗。输出中 `peak` 是各次打开后的最大采样值，`closed` 是关闭后下一帧的采样值，括号内依次为去重的纹理数与像素字节数。
+
+```bash
+cargo test -p app --lib snapshot_residency -- --ignored --nocapture
+```
+
+人工验收使用单独的临时目录。以下样本会同时生成预览存档，沿用旧版预览样本的导入路径，打开后可能提示存档迁移。
+
+```bash
+d=$(mktemp -d)
+cargo run -p app -- --sample snapshots "$d/images.pdf"
+cargo run -p app -- "$d/images.pdf"
+```
+
+在「自定义preview」中，打开「图片 1」并保持浮窗。依次打开「图片 2」至「图片 6」，每次等看到对应的 `Page N` 再关闭该张，最后重新打开「图片 2」。第一张始终显示 `Page 1`，重开的图片显示 `Page 2`。可拖开重叠的窗口核对。初次加载和重建允许短暂等待。无需手动读显存数值。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

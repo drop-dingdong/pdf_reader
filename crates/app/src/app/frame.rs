@@ -407,9 +407,11 @@ impl PdfReaderApp {
             self.toggle_fullscreen(&ctx);
         }
         session.begin_preview_frame();
+        self.custom_hover = None;
         self.draw_sidebar(ui, &mut session);
         self.draw_status(ui);
         self.draw_canvas(ui, &mut session, shortcuts);
+        self.trim_snapshots();
         let after_draw = frame_start.elapsed();
 
         // 每帧耗时分解：拖动期间（或单帧明显慢时）打印，用来定位"不跟手"到底花在哪

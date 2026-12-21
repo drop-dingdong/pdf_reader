@@ -47,6 +47,7 @@ mod save_plan;
 mod save_snapshot;
 mod search;
 mod sidebar;
+mod snapshots;
 mod state;
 mod textures;
 mod toolbar;
@@ -56,6 +57,7 @@ use interaction::{Drag, InkMove, InteractionState};
 pub(super) use model::*;
 use paint::*;
 use save_plan::{Changes, CopyOptions, Overwrite, SavePlan, SavePoint};
+use snapshots::{SnapshotCache, SnapshotKey};
 use state::{AnnotationPdfState, MarkdownState, RuntimeState, SaveFlowState};
 
 /// 应用状态。
@@ -101,6 +103,7 @@ pub struct PdfReaderApp {
     outline_rows: Vec<crate::view::OutlineRow>,
     /// 视图区域内的浮窗；**后加入的排在后面 → 绘制与交互都在更上层**（用户要求"后出现的浮窗更高"）。
     floats: Vec<Float>,
+    snapshots: SnapshotCache,
     /// 下一个浮窗 id。
     next_float_id: u64,
     /// 是否标注"被引用的点"（链接跳转目的地）。
@@ -374,6 +377,7 @@ impl PdfReaderApp {
             show_history: false,
             hovered_annotation: None,
             outline_rows: Vec::new(),
+            snapshots: SnapshotCache::default(),
             floats: Vec::new(),
             next_float_id: 1,
             show_dest_points: ui_settings.show_dest_points,

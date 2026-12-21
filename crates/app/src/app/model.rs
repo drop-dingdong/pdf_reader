@@ -578,8 +578,8 @@ pub(super) struct CustomPreview {
     pub(super) title: String,
     /// 文字预览的内容
     pub(super) text: Option<String>,
-    /// 截图预览的图像
-    pub(super) snapshot: Option<egui::TextureHandle>,
+    /// 仅在手动截图无法按记录的页面区域重建时保留原图。
+    pub(super) fallback: Option<egui::TextureHandle>,
     /// **浮窗正文尺寸**（egui 单位），语义同 `DestMark::body_size`。
     pub(super) body_size: egui::Vec2,
     /// ▲v2 截图时的**显示比例**（`1.0` = 100%）：预览图按它请求渲染，
@@ -618,16 +618,13 @@ pub(super) struct HoverTip {
 /// 一个**被引用点**（链接跳转目的地）及其可编辑的截图信息。
 ///
 /// * `rect`：页面空间的一块矩形，初始化时是点周围的一小块；用户可在截图模式里改；
-/// * `snapshot`：**初始为 `None`** —— 没有额外动作前不渲染任何截图（用户要求）；
-///   只有"点击标识 → 截图模式 → Enter"之后才会变成 `Some`。
+/// * 纹理按需生成，存放在会话的浮窗缓存中。
 #[derive(Clone)]
 pub(super) struct DestMark {
     /// 页面空间的位置。
     pub(super) point: Point,
     /// 页面空间的矩形（与当前页重叠的部分）。
     pub(super) rect: Rect,
-    /// 已构建的截图（自包含纹理）。
-    pub(super) snapshot: Option<egui::TextureHandle>,
     /// **浮窗正文尺寸**（egui 单位）：生成浮窗时正文按它显示；
     /// 用户改浮窗大小后回写。
     pub(super) body_size: egui::Vec2,
@@ -904,7 +901,7 @@ impl AppEdit {
         }
     }
 
-    /// 估算权重：截图类命令持有位图（在 `Arc` 后面共享），按 1 MiB 估。
+    /// 估算权重：图片类命令沿用固定估算。可重建的浮窗纹理由独立缓存管理。
     pub(super) fn weight(&self) -> usize {
         match self {
             Self::DeletePreview { .. } | Self::AddPreview { .. } | Self::ReplacePreview { .. } => {

@@ -153,7 +153,6 @@ impl DocumentNotes {
                         DestMark {
                             point,
                             rect,
-                            snapshot: None,
                             body_size: egui::vec2(rect.width, rect.height),
                             scale: 1.0,
                             image_id: new_image_id("dest"),
@@ -199,7 +198,7 @@ impl DocumentNotes {
             kind,
             title: item.title,
             text: item.text,
-            snapshot: None,
+            fallback: None,
             body_size: egui::vec2(item.body[0], item.body[1]),
             scale: item.scale,
             image_id: item.image_id,

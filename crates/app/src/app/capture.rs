@@ -174,7 +174,7 @@ impl PdfReaderApp {
         // 回写：矩形 + **正文尺寸**（= 该选区在**当时缩放比例**下的显示尺寸）。
         // 不直接用 `snapshot_for` 的缓存块：那是当前视图的渲染分辨率，固定浮窗
         // 放大后很容易比 hover 预览糊。这里清空快照，交给 `ensure_dest_snapshot`
-        // 用 `preview_texture` 按 overscan 区域渲染，分辨率与临时预览一致。
+        // 用 `preview_image` 按 overscan 区域渲染，分辨率与临时预览一致。
         let old = self
             .dest_marks
             .get(page.get() as usize)
@@ -184,7 +184,6 @@ impl PdfReaderApp {
         if let Some(old) = old {
             let mut after = old.clone();
             after.rect = page_rect;
-            after.snapshot = None;
             after.body_size = egui::vec2(overlap.width, overlap.height);
             after.image_revision = old.image_revision.saturating_add(1);
             after.scale = session.state().zoom;
@@ -384,7 +383,10 @@ impl PdfReaderApp {
             return;
         };
         let mut after = before.clone();
-        after.snapshot = Some(texture);
+        // 极小选区取整后可能变成空矩形。无法从页面重新拼合时保留唯一的原图。
+        let rebuildable =
+            Self::preview_region(session, page, page_rect, session.state().zoom).is_some();
+        after.fallback = (!rebuildable).then(|| texture.clone());
         after.rect = page_rect;
         after.body_size = egui::vec2(overlap.width, overlap.height);
         after.image_revision = before.image_revision.saturating_add(1);
@@ -402,6 +404,9 @@ impl PdfReaderApp {
             },
             true,
         );
+        if rebuildable {
+            self.snapshots.insert(SnapshotKey::Custom(key), texture);
+        }
         if let Some(png) = png {
             self.markdown.images.insert(&image_ref, png);
         }

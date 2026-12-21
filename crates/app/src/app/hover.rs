@@ -126,56 +126,9 @@ impl PdfReaderApp {
             }
         }
 
-        // 需要时**按记录的分辨率**生成一次（之后复用；缺像素则提交渲染、下帧重试）
-        let Some(tip) = self.hover_tip.as_ref() else {
-            return;
-        };
-        let (page, index) = tip.target;
-        let pending = self
-            .dest_marks
-            .get(page.get() as usize)
-            .and_then(|marks| marks.get(index))
-            .filter(|mark| mark.snapshot.is_none())
-            .map(|mark| (mark.rect, mark.scale));
-        if let Some((saved_rect, scale)) = pending {
-            let image_ref = self
-                .dest_marks
-                .get(page.get() as usize)
-                .and_then(|marks| marks.get(index))
-                .filter(|mark| !mark.image_id.is_empty())
-                .map(|mark| crate::image_store::ImageRef {
-                    record_id: mark.image_id.clone(),
-                    revision: mark.image_revision,
-                });
-            let texture = self.preview_texture(
-                ui,
-                session,
-                page,
-                saved_rect,
-                scale,
-                format!("dest-hover-{}-{}", page.get(), index),
-                "被引用点",
-                image_ref,
-            );
-            if let Some(texture) = texture {
-                if let Some(mark) = self
-                    .dest_marks
-                    .get_mut(page.get() as usize)
-                    .and_then(|marks| marks.get_mut(index))
-                {
-                    mark.snapshot = Some(texture);
-                }
-            }
+        if let Some(tip) = &self.hover_tip {
+            self.ensure_dest_snapshot(ui, session, tip.target.0, tip.target.1);
         }
-
-        // 快照已就绪；实际绘制在 `draw_hover_preview`（要画在固定浮窗之上 → 最上层）
-        if self
-            .dest_marks
-            .get(page.get() as usize)
-            .and_then(|marks| marks.get(index))
-            .and_then(|mark| mark.snapshot.clone())
-            .is_none()
-        {}
     }
 
     /// 绘制临时预览浮窗并处理"点击固定"（本函数在所有固定浮窗之后调用 → 位于最上层）。
@@ -185,12 +138,7 @@ impl PdfReaderApp {
         };
         let (page, index) = tip.target;
         let anchor = tip.anchor;
-        let Some(texture) = self
-            .dest_marks
-            .get(page.get() as usize)
-            .and_then(|marks| marks.get(index))
-            .and_then(|mark| mark.snapshot.clone())
-        else {
+        let Some(texture) = self.snapshots.get(SnapshotKey::Dest(page, index)).cloned() else {
             self.message = "该被引用点还没有可用的截图（稍后重试）".to_string();
             return;
         };
@@ -288,7 +236,7 @@ impl PdfReaderApp {
             preview.title.clone()
         };
         let text = preview.text.clone();
-        let texture = preview.snapshot.clone();
+        let texture = self.custom_snapshot(key).cloned();
         // 与"点击生成的固定浮窗"用同一套定位：紧贴侧边栏、与条目行垂直对齐；
         // 正文尺寸同样取该条目的 body_size（用户要求）
         let size = float_size_for_body(preview.body_size, FLOAT_TITLE_HEIGHT);

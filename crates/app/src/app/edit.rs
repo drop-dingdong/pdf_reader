@@ -112,6 +112,7 @@ impl PdfReaderApp {
                 self.markdown.math_cache.borrow_mut().clear();
             }
             AppEdit::DeletePreview { key, .. } => {
+                self.snapshots.remove(SnapshotKey::Custom(*key));
                 if let Some(preview) = self.custom_previews.shift_remove(key) {
                     if preview.kind == CustomKind::Image {
                         self.markdown.images.remove_record(&preview.image_id);
@@ -166,13 +167,20 @@ impl PdfReaderApp {
             }
             AppEdit::ReplacePreview { key, after, .. } => {
                 if let Some(preview) = self.custom_previews.get_mut(key) {
+                    self.snapshots.remove(SnapshotKey::Custom(*key));
                     self.markdown.images.remove_record(&preview.image_id);
                     debug_assert_eq!(*key, after.key());
                     *preview = (**after).clone();
-                    if let Some(snapshot) = &after.snapshot {
+                    if after.fallback.is_some()
+                        || (after.rect.width > 0.0 && after.rect.height > 0.0)
+                    {
                         for window in &mut self.floats {
                             if window.custom_key() == Some(*key) {
-                                window.content = FloatContent::Image(snapshot.clone());
+                                window.content = after
+                                    .fallback
+                                    .clone()
+                                    .map(FloatContent::Image)
+                                    .unwrap_or_else(|| FloatContent::Text(String::new()));
                                 window.body = after.body_size;
                                 window.rect = egui::Rect::from_min_size(
                                     window.rect.min,
@@ -199,10 +207,12 @@ impl PdfReaderApp {
                     .get_mut(page.get() as usize)
                     .and_then(|marks| marks.get_mut(*index))
                 {
+                    self.snapshots.remove(SnapshotKey::Dest(*page, *index));
                     self.markdown.images.remove_record(&slot.image_id);
                     *slot = (**after).clone();
                     for window in &mut self.floats {
                         if window.origin == Some((*page, *index)) {
+                            window.content = FloatContent::Text(String::new());
                             window.body = after.body_size;
                             window.rect = egui::Rect::from_min_size(
                                 window.rect.min,

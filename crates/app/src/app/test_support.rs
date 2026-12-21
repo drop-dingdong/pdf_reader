@@ -43,7 +43,7 @@ pub(super) fn add_text_preview(app: &mut PdfReaderApp, text: &str) {
                 kind: CustomKind::Text,
                 title: "保存测试".to_owned(),
                 text: Some(text.to_owned()),
-                snapshot: None,
+                fallback: None,
                 body_size: DEFAULT_CUSTOM_TEXT_BODY,
                 scale: 1.0,
                 image_id: new_image_id("preview"),

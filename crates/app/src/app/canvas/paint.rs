@@ -570,9 +570,9 @@ impl PdfReaderApp {
                     let content = placement.page_to_content(mark.point);
                     let center =
                         canvas.min + EVec2::new(content.x - scroll.x, content.y - scroll.y);
-                    // 有截图的点画实心（一眼可辨），没有的画空心
+                    // 标记用户已重选的区域，不能让缓存淘汰改变标识。
                     painter.circle_stroke(center, 5.0, Stroke::new(1.5, LINK_OVERLAY_COLOR));
-                    if mark.snapshot.is_some() {
+                    if mark.image_revision > 0 {
                         painter.circle_filled(center, 2.5, LINK_OVERLAY_COLOR);
                     } else {
                         painter.circle_filled(center, 1.5, LINK_OVERLAY_COLOR);

@@ -10,6 +10,14 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub(super) struct PreviewRegion {
+    display_scale: f32,
+    requested_scale: f32,
+    render: Scale,
+    grid: TileGrid,
+    range: (u32, u32, u32, u32),
+}
+
 /// 页面渲染资源。纹理可保留相邻页，等待时间与绘制决策只属于连续可见的页。
 pub(super) struct PageRenderState {
     pub(super) textures: KeyedStore<egui::TextureHandle>,
@@ -280,42 +288,14 @@ impl PdfReaderApp {
         self.render.textures.insert(key, texture);
     }
 
-    /// 按**记录的分辨率**取得某页某区域的预览图；缺像素就**提交渲染**并返回 `None`（D-101）。
-    ///
-    /// 流程：
-    /// 1. 记录的分辨率 `scale`（v2 存档字段，`1.0` = 100%）→ 吸到波段上
-    ///    （`render_scale_for`），这样与主视图同波段时能直接命中已有缓存；
-    /// 2. `region_tiles` 已全部就绪 → 在**渲染像素**里 1:1 拼图（输出尺寸 = 区域 × 渲染比例，
-    ///    与当前缩放无关）；
-    /// 3. 缺块 → `request_region` 提交覆盖该区域的块，本帧返回 `None`（调用方下帧重试）。
-    ///
-    /// 这样"初次生成"不再依赖"用户是否在这个缩放下走过那块地方"。
-    // 8 个参数都是"这次生成预览需要的事实"，打包成结构体只会把调用点变长
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn preview_texture(
-        &mut self,
-        ui: &mut egui::Ui,
-        session: &mut DocumentSession,
+    /// 截图进入可回收缓存与按需重建时，共用页面范围、像素尺寸和纹理上限检查。
+    pub(super) fn preview_region(
+        session: &DocumentSession,
         page: PageIndex,
         page_rect: Rect,
         scale: f32,
-        texture_name: String,
-        tag: &str,
-        image_ref: Option<crate::image_store::ImageRef>,
-    ) -> Option<egui::TextureHandle> {
-        let placement = session.placement(page).copied()?;
-        if page_rect.width.is_nan()
-            || page_rect.height.is_nan()
-            || page_rect.width <= 0.0
-            || page_rect.height <= 0.0
-        {
-            if self.runtime.diag.enabled() {
-                self.runtime.diag.line(format!(
-                    "[预览] 初次生成失败：{tag} 页={page:?} 区域为空 {page_rect:?}"
-                ));
-            }
-            return None;
-        }
+    ) -> Option<PreviewRegion> {
+        let placement = session.placement(page)?;
         let display_scale = if scale > 0.0 && scale.is_finite() {
             scale
         } else {
@@ -332,17 +312,61 @@ impl PdfReaderApp {
         );
         let render = Scale::from_zoom(render_value);
         let grid = TileGrid::new(placement.page_size.rotated(placement.rotation), render.0);
-        let Some(range) =
-            grid.tiles_for_page_rect(page_rect, placement.page_size, placement.rotation)
+        let (w, h) = crate::view::region_pixel_size(
+            page_rect,
+            placement.page_size,
+            placement.rotation,
+            render_value,
+        )?;
+        if session.max_texture_side() != 0 && w.max(h) > session.max_texture_side() {
+            return None;
+        }
+        let range = grid.tiles_for_page_rect(page_rect, placement.page_size, placement.rotation)?;
+        Some(PreviewRegion {
+            display_scale,
+            requested_scale,
+            render,
+            grid,
+            range,
+        })
+    }
+
+    /// 按**记录的分辨率**取得某页某区域的预览图；缺像素就**提交渲染**并返回 `None`（D-101）。
+    ///
+    /// 流程：
+    /// 1. 记录的分辨率 `scale`（v2 存档字段，`1.0` = 100%）→ 吸到波段上
+    ///    （`render_scale_for`），这样与主视图同波段时能直接命中已有缓存；
+    /// 2. `region_tiles` 已全部就绪 → 在**渲染像素**里 1:1 拼图（输出尺寸 = 区域 × 渲染比例，
+    ///    与当前缩放无关）；
+    /// 3. 缺块 → `request_region` 提交覆盖该区域的块，本帧返回 `None`（调用方下帧重试）。
+    ///
+    /// 这样"初次生成"不再依赖"用户是否在这个缩放下走过那块地方"。
+    pub(super) fn preview_image(
+        &mut self,
+        session: &mut DocumentSession,
+        page: PageIndex,
+        page_rect: Rect,
+        scale: f32,
+        tag: &str,
+    ) -> Option<egui::ColorImage> {
+        let placement = session.placement(page).copied()?;
+        let Some(PreviewRegion {
+            display_scale,
+            requested_scale,
+            render,
+            grid,
+            range,
+        }) = Self::preview_region(session, page, page_rect, scale)
         else {
             if self.runtime.diag.enabled() {
                 self.runtime.diag.line(format!(
-                    "[预览] 初次生成失败：{tag} 页={} 区域 {page_rect:?} 不在页面内",
+                    "[预览] 初次生成失败：{tag} 页={} 区域 {page_rect:?} 无效或超出纹理限制",
                     page.display_number()
                 ));
             }
             return None;
         };
+        let render_value = render.0;
         let Some(tiles) = session.region_tiles(page, page_rect, render) else {
             let count = session.request_region(page, page_rect, render);
             if self.runtime.diag.enabled() {
@@ -421,15 +445,7 @@ impl PdfReaderApp {
                 image.size[1]
             ));
         }
-        if let Some(image_ref) = image_ref {
-            if let Some(png) = crate::image_store::encode_png(&image) {
-                self.markdown.images.insert(&image_ref, png);
-            }
-        }
-        Some(
-            ui.ctx()
-                .load_texture(texture_name, image, egui::TextureOptions::LINEAR),
-        )
+        Some(image)
     }
 }
 
