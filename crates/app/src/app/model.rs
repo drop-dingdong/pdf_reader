@@ -705,7 +705,7 @@ pub(super) struct PreviewKey {
 
 /// 一条可撤销的编辑（S3）。
 ///
-/// 命令里**持有旧值**（`Arc` 共享，不做深拷贝）：撤销时把它移回应用即可。
+/// 保存编辑前后的值，预览和引用点快照通过 `Arc` 共享。
 #[derive(Clone)]
 pub(super) enum AppEdit {
     /// 新增一条标注（快照含正文，撤销/重做天然带着走）。
@@ -901,26 +901,78 @@ impl AppEdit {
         }
     }
 
-    /// 估算权重：图片类命令沿用固定估算。可重建的浮窗纹理由独立缓存管理。
-    pub(super) fn weight(&self) -> usize {
-        match self {
-            Self::DeletePreview { .. } | Self::AddPreview { .. } | Self::ReplacePreview { .. } => {
-                1024 * 1024
-            }
-            Self::SetPreviewTitle { .. }
-            | Self::SetPreviewBody { .. }
-            | Self::ResizePreview { .. }
-            | Self::MovePreview { .. } => 512,
-            Self::EditDestMark { .. } => 1024 * 1024,
+    /// 按活跃记录占用的槽位和各字段实际分配的容量估算，包含前后两个版本。
+    /// 跨记录共享的 Arc 和无法重建的纹理按各自引用保守计费。
+    pub(super) fn weight(&self, description_capacity: usize) -> usize {
+        let payload = match self {
             Self::DeleteAnnotation { annotation } | Self::AddAnnotation { annotation } => {
-                768 + annotation
-                    .ink_strokes()
-                    .map(std::mem::size_of_val)
-                    .sum::<usize>()
+                annotation_bytes(annotation)
             }
-            _ => 768,
-        }
+            Self::RestyleAnnotation { before, after } | Self::MoveAnnotation { before, after } => {
+                annotation_bytes(before) + annotation_bytes(after)
+            }
+            Self::SetBody { before, after, .. } | Self::SetPreviewBody { before, after, .. } => {
+                text_bytes(before) + text_bytes(after)
+            }
+            Self::SetPreviewTitle { before, after, .. } => before.capacity() + after.capacity(),
+            Self::DeletePreview { preview, .. } | Self::AddPreview { preview, .. } => {
+                preview_bytes(preview)
+            }
+            Self::ReplacePreview { before, after, .. } => {
+                preview_bytes(before).saturating_add(preview_bytes(after))
+            }
+            Self::EditDestMark { before, after, .. } => {
+                2 * arc_bytes::<DestMark>() + before.image_id.capacity() + after.image_id.capacity()
+            }
+            Self::ResizePreview { .. } | Self::MovePreview { .. } | Self::ResizeDestMark { .. } => {
+                0
+            }
+        };
+        size_of::<crate::history::Entry<Self>>()
+            .saturating_add(description_capacity)
+            .saturating_add(payload)
     }
+}
+
+fn text_bytes(text: &Option<String>) -> usize {
+    text.as_ref().map_or(0, String::capacity)
+}
+
+fn annotation_bytes(annotation: &Annotation) -> usize {
+    let geometry = match &annotation.kind {
+        AnnotationKind::Ink { points, .. } => points.capacity() * size_of::<Point>(),
+        AnnotationKind::Highlight { quads }
+        | AnnotationKind::Underline { quads }
+        | AnnotationKind::StrikeOut { quads } => quads.capacity() * size_of::<Rect>(),
+        AnnotationKind::Note { .. } => 0,
+    };
+    geometry
+        + annotation.extra_ink_strokes.capacity() * size_of::<Vec<Point>>()
+        + annotation
+            .extra_ink_strokes
+            .iter()
+            .map(|stroke| stroke.capacity() * size_of::<Point>())
+            .sum::<usize>()
+        + text_bytes(&annotation.body)
+        + text_bytes(&annotation.author)
+}
+
+/// Arc 的数据和强弱引用计数，指针本身已在 Entry 中。
+fn arc_bytes<T>() -> usize {
+    size_of::<T>() + 2 * size_of::<usize>()
+}
+
+fn preview_bytes(preview: &CustomPreview) -> usize {
+    let metadata = arc_bytes::<CustomPreview>()
+        + preview.image_id.capacity()
+        + preview.title.capacity()
+        + text_bytes(&preview.text);
+    // 能从 PDF 重建的图片归 SnapshotCache 管理，历史仅对保底原图计像素。
+    let pixels = preview
+        .fallback
+        .as_ref()
+        .map_or(0, crate::view::texture_bytes);
+    metadata.saturating_add(usize::try_from(pixels).unwrap_or(usize::MAX))
 }
 
 /// 浮窗内容：纯文字，或一张**自包含的截图**。

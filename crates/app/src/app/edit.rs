@@ -48,7 +48,6 @@ impl PdfReaderApp {
             self.message = "注释只读、标识不匹配或不支持此操作，未修改文档".into();
             return false;
         }
-        let description = edit.describe();
         match &edit {
             AppEdit::AddAnnotation { annotation } => {
                 let mut restored = annotation.clone();
@@ -245,7 +244,8 @@ impl PdfReaderApp {
         }
         let affects_pdf = edit.affects_pdf();
         if record {
-            let weight = edit.weight();
+            let description = edit.describe();
+            let weight = edit.weight(description.capacity());
             self.history
                 .push_tagged(description, edit, weight, affects_pdf);
         }

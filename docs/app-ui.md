@@ -47,7 +47,7 @@
 | [`export.rs`](../crates/app/src/export.rs) (~1.0k) | 写回 job 组装、`--writeback` 子进程调用、校验与原子改名 | `cargo test -p app --test writeback_cli` |
 | [`writeback.rs`](../crates/app/src/writeback.rs) (~0.5k) | 子进程侧 `--writeback` job 执行 | `cargo test -p app --test writeback_cli` |
 | [`compact.rs`](../crates/app/src/compact.rs) (~0.2k) | 整理副本子进程入口与校验 | `cargo test -p app --test compact_cli` |
-| [`history.rs`](../crates/app/src/history.rs) (~0.3k) | 撤销栈（带 `affects_pdf` 标记的修订号） | `cargo test -p app --lib history::` |
+| [`history.rs`](../crates/app/src/history.rs) | 双端队列、撤销与重做游标、字节预算和 PDF 修订号 | `cargo test -p app --lib history::` |
 | [`annotations_md.rs`](../crates/app/src/annotations_md.rs) (~0.2k) | 注释摘要 Markdown 渲染 | `cargo test -p app --lib annotations_md::` |
 | [`json.rs`](../crates/app/src/json.rs) (~0.3k) | 极简 JSON 解析/序列化 | `cargo test -p app --lib json::` |
 | `clock.rs` / `diag.rs` (~0.2k 合计) | 可注入时钟（回放/测试）、诊断去处（stderr 或内存缓冲） | `cargo test -p app --lib clock::` |
@@ -221,9 +221,9 @@ Ctrl+F 打开搜索栏并聚焦输入框。输入非空关键词，按 Enter 或
 * 已有注释改样式（自有注释）：右键「颜色 / 透明度（高亮）/ 线宽（墨迹）」，可撤销；
  外部注释只读（不重建，避免变成自有对象）。新注释的默认样式来自 `settings.json` 的
  `annotation_defaults`（[persistence.md](persistence.md) §6）。
-* 撤销：全局单栈（`Ctrl+Z` / `Ctrl+Shift+Z`）+ 可视历史窗口（点击行只定位，不做状态跳转）；
- 历史窗口**虚拟化**（`ScrollArea::show_rows`，行高 18、最大高 360）—— 1000 条编辑时也只排版可见行
- 。
+* **编辑历史**。注释和自定义数据按时间顺序撤销（`Ctrl+Z`）与重做（`Ctrl+Shift+Z`）。窗口显示两侧的实际步数，列表只排版可撤销记录的可见行。撤销后进行新编辑会清除重做分支。
+* 撤销和重做共用 64 MiB 估算预算。超限时从最早的记录开始裁剪并提示丢弃条数。单次编辑超过预算时，仍保留该步供撤销。裁剪不会改动当前文档。
+* 同一预览或引用点浮窗在一秒内的连续尺寸调整可以合并。保存成功后再次调整会另记一步，撤销可以回到刚保存的尺寸。
 * 压力门槛：回放 `ink_many.json`（1000 条）+ 结构基线保证"标注不进渲染管线"；
  时间上限只在测试里（debug 宽松值），见 [`testing.md`](testing.md)。
 * **带注释的副本**：用「文件 → 另存为…」；另存为允许覆盖已存在的目标（对话框里勾选）。

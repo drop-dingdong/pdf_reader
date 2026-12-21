@@ -214,7 +214,7 @@ impl PdfReaderApp {
                 && !self.history.can_redo()
         });
         let merged = merge
-            && self.history.last_mut().is_some_and(
+            && self.history.peek_undo().is_some_and(
                 |entry| matches!(entry.command, AppEdit::ResizePreview { key: k, .. } if k == key),
             );
         if merged {
@@ -224,7 +224,6 @@ impl PdfReaderApp {
                     *last = after;
                 }
             }
-            self.refresh_data_fingerprint();
         } else {
             self.apply_edit(AppEdit::ResizePreview { key, before, after }, true);
         }
@@ -272,7 +271,7 @@ impl PdfReaderApp {
                 && !self.history.can_redo()
         });
         let merged = merge
-            && self.history.last_mut().is_some_and(|entry| {
+            && self.history.peek_undo().is_some_and(|entry| {
                 matches!(
                     entry.command,
                     AppEdit::ResizeDestMark { page: p, index: i, .. } if (p, i) == target
@@ -293,7 +292,6 @@ impl PdfReaderApp {
                     *last = after;
                 }
             }
-            self.refresh_data_fingerprint();
         } else {
             self.apply_edit(
                 AppEdit::ResizeDestMark {

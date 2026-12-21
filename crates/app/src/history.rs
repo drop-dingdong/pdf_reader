@@ -1,13 +1,8 @@
-//! 编辑历史（撤销 / 重做）—— D-118 S3。
-//!
-//! **一条栈，严格时间序**：注释编辑与"重选截图/引用点"混在同一个历史里。分成两条栈会让
-//! Ctrl+Z 的语义变得不可预测（"撤销刚才那件事"必须按时间，而不是按类别）。
-//!
-//! 三个设计点：
-//! * **按字节设上限**（不是按条数）：注释命令一字节量级、截图命令数 MB，
-//!   按字节才能让"注释留很多、截图留很少"自然发生；
-//! * **命令持有旧值**：撤销时把值**移回**应用，不做深拷贝（否则截图会让内存翻 N 倍）；
-//! * **可撤销粒度由调用方决定**：一次拖拽 = 一条命令（不是每帧一条）。
+//! 注释与自定义数据共用一条按时间排列的双端队列。
+//! 游标左侧为可撤销记录，右侧为可重做记录。撤销和重做只移动游标，
+//! 新编辑截去右侧分支。裁剪左端时保留边界上的文档和 PDF 修订号。
+
+use std::collections::VecDeque;
 
 /// 一条历史记录：描述（给人看，也用于可视列表）+ 命令 + 估算字节数。
 #[derive(Debug, Clone)]
@@ -27,8 +22,12 @@ pub struct Entry<T> {
 /// 单栈历史（撤销 + 重做）。
 #[derive(Debug, Clone)]
 pub struct History<T> {
-    undo: Vec<Entry<T>>,
-    redo: Vec<Entry<T>>,
+    entries: VecDeque<Entry<T>>,
+    cursor: usize,
+    /// 全队列的权重，包含 redo。宽于 usize，避免添加超大条目时溢出。
+    bytes: u128,
+    /// last_mut 可修改公开的 weight。在移动游标之前核对这一项。
+    borrowed_weight: Option<usize>,
     /// 上限（字节）。`0` = 不限制。
     cap: usize,
     /// 已经裁掉多少条（可视列表里可以提示"更早的记录已丢弃"）。
@@ -37,12 +36,8 @@ pub struct History<T> {
     base: (u64, u64),
     /// 已发出的最大修订号。
     revision: u64,
-    /// 当前状态对应的修订号（空历史 = 0）。
-    position: u64,
     /// 已发出的最大 PDF 修订号。
     pdf_revision: u64,
-    /// 当前状态对应的 PDF 修订号。
-    pdf_position: u64,
 }
 
 impl<T> Default for History<T> {
@@ -52,26 +47,27 @@ impl<T> Default for History<T> {
 }
 
 impl<T> History<T> {
-    /// 默认上限：64 MiB（够放很多注释命令、但放不下几十张截图）。
+    /// 默认上限：64 MiB，撤销与重做共享。
     pub const DEFAULT_CAP: usize = 64 * 1024 * 1024;
 
     /// 空历史（默认上限）。
     pub fn new() -> Self {
         Self {
-            undo: Vec::new(),
-            redo: Vec::new(),
+            entries: VecDeque::new(),
+            cursor: 0,
+            bytes: 0,
+            borrowed_weight: None,
             cap: Self::DEFAULT_CAP,
             dropped: 0,
             base: (0, 0),
             revision: 0,
-            position: 0,
             pdf_revision: 0,
-            pdf_position: 0,
         }
     }
 
     /// 改上限（字节；`0` = 不限制）。
     pub fn set_cap(&mut self, cap: usize) {
+        self.sync_weight();
         self.cap = cap;
         self.trim();
     }
@@ -89,97 +85,100 @@ impl<T> History<T> {
         weight: usize,
         affects_pdf: bool,
     ) {
-        self.revision += 1;
-        self.position = self.revision;
-        if affects_pdf {
-            self.pdf_revision += 1;
-            self.pdf_position = self.pdf_revision;
+        self.sync_weight();
+        while self.can_redo() {
+            self.discard_future();
         }
-        // 仅改笔记时继承当前节点。撤销后，最大修订号可能属于已丢弃的分支。
-        self.undo.push(Entry {
+        self.revision += 1;
+        let pdf_revision = if affects_pdf {
+            self.pdf_revision += 1;
+            self.pdf_revision
+        } else {
+            // 编辑笔记时可能刚撤销过 PDF 操作，必须继承当前节点。
+            self.current_pdf_revision()
+        };
+        self.entries.push_back(Entry {
             description: description.into(),
             command,
             weight,
             revision: self.revision,
-            pdf_revision: self.pdf_position,
+            pdf_revision,
         });
-        self.redo.clear();
+        self.cursor += 1;
+        self.bytes += weight as u128;
         self.trim();
     }
 
-    /// 撤销：返回需要应用的那条命令（已移入重做栈）。
-    ///
-    /// 要求 `T: Clone` —— 但调用方的命令类型**必须让 clone 是廉价的**
-    /// （截图之类的大对象用 `Arc` 包一层），否则撤销会把内存放大 N 倍。
+    /// 撤销一步。队列保留原始记录，调用方取得用于反向应用的副本。
     pub fn undo(&mut self) -> Option<Entry<T>>
     where
         T: Clone,
     {
-        let entry = self.undo.pop()?;
-        self.position = self
-            .undo
-            .last()
-            .map(|entry| entry.revision)
-            .unwrap_or(self.base.0);
-        self.pdf_position = self
-            .undo
-            .last()
-            .map(|entry| entry.pdf_revision)
-            .unwrap_or(self.base.1);
-        self.redo.push(entry.clone());
+        self.sync_weight();
+        let entry = self.peek_undo()?.clone();
+        self.cursor -= 1;
         Some(entry)
     }
 
-    /// 重做：返回需要应用的那条命令。
+    /// 重做一步。队列中各条记录的顺序与容量不变。
     pub fn redo(&mut self) -> Option<Entry<T>>
     where
         T: Clone,
     {
-        let entry = self.redo.pop()?;
-        self.position = entry.revision;
-        self.pdf_position = entry.pdf_revision;
-        self.undo.push(entry.clone());
+        self.sync_weight();
+        let entry = self.peek_redo()?.clone();
+        self.cursor += 1;
         Some(entry)
     }
 
     /// 最后一条可撤销命令（用于合并连续 resize）。
     pub fn last_mut(&mut self) -> Option<&mut Entry<T>> {
-        self.undo.last_mut()
+        let entry = self.entries.get_mut(self.cursor.checked_sub(1)?)?;
+        self.borrowed_weight.get_or_insert(entry.weight);
+        Some(entry)
     }
 
     /// 是否可撤销。
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        self.cursor != 0
     }
 
     /// 是否可重做。
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.cursor < self.entries.len()
     }
 
     /// 下一条将被撤销的描述（用于提示"已撤销：…"之前先取）。
     pub fn peek_undo(&self) -> Option<&Entry<T>> {
-        self.undo.last()
+        self.entries.get(self.cursor.checked_sub(1)?)
     }
 
     /// 下一条将被重做的描述。
     pub fn peek_redo(&self) -> Option<&Entry<T>> {
-        self.redo.last()
+        self.entries.get(self.cursor)
     }
 
     /// 当前可撤销的全部描述（旧 → 新）。
     pub fn descriptions(&self) -> impl Iterator<Item = &str> {
-        self.undo.iter().map(|entry| entry.description.as_str())
+        self.entries
+            .iter()
+            .take(self.cursor)
+            .map(|entry| entry.description.as_str())
     }
 
     /// 可撤销的条数（虚拟化列表要知道总行数）。
     pub fn len(&self) -> usize {
-        self.undo.len()
+        self.cursor
+    }
+
+    /// 当前可重做的步数。
+    pub fn redo_len(&self) -> usize {
+        self.entries.len() - self.cursor
     }
 
     /// 是否没有任何可撤销的记录。
     pub fn is_empty(&self) -> bool {
-        self.undo.is_empty()
+        self.cursor == 0
     }
 
     /// 第 `index` 条（旧 → 新）的描述；越界返回 `None`。
@@ -187,7 +186,7 @@ impl<T> History<T> {
     /// 可视列表按**行号**取：1000 条编辑时不能每帧把所有描述都排版一遍
     /// （实测 undo 那一帧 323ms，其中几乎全是 1001 个 `ui.label` 的布局与布局缓存）。
     pub fn description(&self, index: usize) -> Option<&str> {
-        self.undo.get(index).map(|entry| entry.description.as_str())
+        (index < self.cursor).then(|| self.entries[index].description.as_str())
     }
 
     /// 已丢弃的条数。
@@ -197,53 +196,70 @@ impl<T> History<T> {
 
     /// 当前仍可撤销或重做的命令。
     pub fn commands(&self) -> impl Iterator<Item = &T> {
-        self.undo
-            .iter()
-            .chain(&self.redo)
-            .map(|entry| &entry.command)
+        self.entries.iter().map(|entry| &entry.command)
     }
 
-    /// 遍历/修改所有命令（撤销栈 + 重做栈），用于写回后把注释快照重新绑定到 PDF 对象号。
+    /// 重绑 PDF 对象号等不改变权重的字段，涵盖可撤销和可重做记录。
     pub fn commands_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.undo
-            .iter_mut()
-            .chain(self.redo.iter_mut())
-            .map(|entry| &mut entry.command)
+        self.entries.iter_mut().map(|entry| &mut entry.command)
     }
 
     /// 清空撤销/重做栈（新开文档时用）。
     pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-        self.dropped = 0;
-        self.base = (0, 0);
-        self.revision = 0;
-        self.position = 0;
-        self.pdf_revision = 0;
-        self.pdf_position = 0;
+        *self = Self {
+            cap: self.cap,
+            ..Self::new()
+        };
     }
 
-    /// 当前状态对应的修订号（保存点与它比较判断脏位）。
+    /// 当前状态对应的修订号。到达裁剪边界时，返回边界修订号。
     pub fn current_revision(&self) -> u64 {
-        self.position
+        self.peek_undo().map_or(self.base.0, |entry| entry.revision)
     }
 
-    /// 当前状态对应的 PDF 修订号（preview/引用点编辑不影响它）。
+    /// 当前 PDF 修订号。仅编辑笔记不会推进它。
     pub fn current_pdf_revision(&self) -> u64 {
-        self.pdf_position
+        self.peek_undo()
+            .map_or(self.base.1, |entry| entry.pdf_revision)
     }
 
-    /// 按字节裁剪：从**最旧**的一端丢。
-    fn trim(&mut self) {
-        if self.cap == 0 {
-            return;
+    /// 撤销与重做记录合计的估算字节数。
+    pub fn estimated_bytes(&self) -> u128 {
+        match (self.borrowed_weight, self.peek_undo()) {
+            (Some(old), Some(entry)) => self.bytes - old as u128 + entry.weight as u128,
+            _ => self.bytes,
         }
-        let mut total: usize = self.undo.iter().map(|entry| entry.weight).sum();
-        while total > self.cap && self.undo.len() > 1 {
-            let removed = self.undo.remove(0);
-            total = total.saturating_sub(removed.weight);
-            self.base = (removed.revision, removed.pdf_revision);
+    }
+
+    fn sync_weight(&mut self) {
+        if self.borrowed_weight.is_some() {
+            self.bytes = self.estimated_bytes();
+            self.borrowed_weight = None;
+        }
+    }
+
+    fn discard_future(&mut self) {
+        let entry = self.entries.pop_back().expect("有可重做的编辑");
+        self.bytes -= entry.weight as u128;
+    }
+
+    /// 优先裁剪最旧的撤销记录。运行中调低上限时，也可从最远端裁掉重做。
+    /// 始终保留最近一次可撤销的操作，只有重做时至少保留下一步。
+    fn trim(&mut self) {
+        while self.cap != 0 && self.bytes > self.cap as u128 && self.entries.len() > 1 {
+            if self.cursor > 1 {
+                let entry = self.entries.pop_front().expect("有可撤销的编辑");
+                self.bytes -= entry.weight as u128;
+                self.cursor -= 1;
+                self.base = (entry.revision, entry.pdf_revision);
+            } else {
+                self.discard_future();
+            }
             self.dropped += 1;
+        }
+        // 大量裁剪或放弃长重做分支后，归还空槽；留出增长空间避免反复扩缩容。
+        if self.entries.capacity() > 64 && self.entries.len() < self.entries.capacity() / 4 {
+            self.entries.shrink_to(self.entries.len() * 2);
         }
     }
 }
@@ -339,6 +355,73 @@ mod tests {
             1,
             "单条超限也保留（否则撤销等于失效）"
         );
+    }
+
+    #[test]
+    fn cursor_moves_keep_bytes_and_branch_releases_only_future_entries() {
+        let mut h = History::new();
+        h.set_cap(30);
+        for n in 1..=5 {
+            h.push(n.to_string(), n, 10);
+        }
+        assert_eq!((h.dropped(), h.estimated_bytes()), (2, 30));
+        h.undo();
+        h.undo();
+        assert_eq!((h.len(), h.redo_len(), h.estimated_bytes()), (1, 2, 30));
+        assert_eq!(h.descriptions().collect::<Vec<_>>(), ["3"]);
+        assert_eq!(h.description(1), None);
+        h.commands_mut().for_each(|n| *n += 10);
+        assert_eq!(h.redo().unwrap().command, 14);
+        h.push_tagged("new", 42, 7, false);
+        assert_eq!(h.commands().copied().collect::<Vec<_>>(), [13, 14, 42]);
+        assert_eq!((h.redo_len(), h.estimated_bytes(), h.dropped()), (0, 27, 2));
+        assert_eq!((h.current_revision(), h.current_pdf_revision()), (6, 4));
+        for _ in 0..3 {
+            h.undo().unwrap();
+        }
+        assert_eq!((h.current_revision(), h.current_pdf_revision()), (2, 2));
+        assert_eq!(h.estimated_bytes(), 27);
+        h.clear();
+        assert_eq!(h.estimated_bytes(), 0);
+    }
+
+    #[test]
+    fn lowering_cap_keeps_a_contiguous_path_around_cursor() {
+        let mut h = History::new();
+        h.set_cap(0);
+        for i in 1..=5 {
+            h.push("a", i, 10);
+        }
+        h.undo();
+        h.undo();
+        h.set_cap(20);
+        assert_eq!((h.len(), h.redo_len(), h.estimated_bytes()), (1, 1, 20));
+        assert_eq!(h.current_revision(), 3);
+        assert_eq!(h.undo().unwrap().command, 3);
+        assert_eq!(h.current_revision(), 2);
+        h.set_cap(1);
+        assert_eq!(h.estimated_bytes(), 10);
+        assert_eq!(h.redo().unwrap().command, 3);
+        assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn changed_tip_weight_and_extreme_weights_do_not_drift() {
+        let mut h = History::new();
+        h.set_cap(0);
+        h.push("a", (), usize::MAX);
+        h.push("b", (), 1);
+        h.last_mut().unwrap().weight = 2;
+        h.last_mut().unwrap().weight = usize::MAX;
+        assert_eq!(h.estimated_bytes(), 2 * usize::MAX as u128);
+        h.undo();
+        h.redo();
+        h.set_cap(usize::MAX);
+        assert_eq!(h.estimated_bytes(), usize::MAX as u128);
+        assert_eq!(h.dropped(), 1);
+        h.last_mut().unwrap().weight = 3;
+        h.push("c", (), 4);
+        assert_eq!(h.estimated_bytes(), 7);
     }
 
     #[test]

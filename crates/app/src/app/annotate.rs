@@ -604,7 +604,7 @@ impl PdfReaderApp {
                 ui.label(format!(
                     "可撤销 {} 步 · 可重做 {} 步",
                     self.history.len(),
-                    if self.history.can_redo() { 1 } else { 0 }
+                    self.history.redo_len()
                 ));
                 ui.separator();
                 // 虚拟化：只排版可见行。1000 条编辑时整表渲染要 300ms+（实测），
@@ -623,7 +623,7 @@ impl PdfReaderApp {
                 if self.history.dropped() > 0 {
                     ui.separator();
                     ui.weak(format!(
-                        "更早的 {} 条记录已因内存上限被丢弃",
+                        "已因内存上限丢弃 {} 条记录",
                         self.history.dropped()
                     ));
                 }

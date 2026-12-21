@@ -391,6 +391,9 @@ impl PdfReaderApp {
                 let backups = commit(files, source_guard, || snapshot.verify(&source))?;
                 self.sidecar_base = SidecarState::Loaded(data);
                 self.save_point.data_saved(self.data_fingerprint());
+                // 后续一秒内的连续拖动不能覆盖已经保存的尺寸。
+                self.last_preview_resize = None;
+                self.last_dest_resize = None;
                 let action = if rebuild {
                     "已重新建立数据文件"
                 } else {

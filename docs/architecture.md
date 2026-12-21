@@ -90,7 +90,7 @@
 - `writeback.rs`：子进程侧 `--writeback` job 执行。
 - `compact.rs`：`--compact` 整理副本与校验。
 - `image_store.rs`：内部图片 PNG 缓存与 `pd-img` loader。
-- `history.rs`：撤销栈（带 `affects_pdf` 标记的修订号）。
+- [`history.rs`](../crates/app/src/history.rs) 管理混合编辑历史、字节预算和 PDF 修订号。
 - `annotations_md.rs`：注释摘要（Markdown）。
 - `json.rs`：极简 JSON 解析/序列化。
 - `clock.rs` / `diag.rs`：可注入时钟、诊断去处。
@@ -153,6 +153,10 @@ DocumentSession::request_page/request_tiles/request_region
 
 - 只有前五类 `affects_pdf`；preview/引用点编辑只影响 `.json` 脏位。
 - 样式/几何编辑写回时需要重建对象：`pdf_ref = None`；旧对象由 `deletes` 清理。
+
+`History` 以 `VecDeque` 保存时间序列，游标左侧可以撤销，右侧可以重做。两侧共用 64 MiB 软上限。撤销和重做时移动游标，交给应用的命令是副本。新增、裁剪和放弃重做分支只增减相关记录的权重。裁剪左侧时保留边界的两个修订号，后续仅编辑笔记仍继承当前 PDF 修订号。仅写 JSON 成功后也会结束连续尺寸调整的合并。
+
+`AppEdit::weight` 统计活动记录槽位、描述、前后文本、作者、几何缓冲区、预览与引用点快照。可重建的图片归浮窗缓存管理。无法重建的原图按像素字节计费。跨记录共享的数据可能重复计费，空槽、分配器开销、应用中的当前文档和写回所需的原件另计。见[预算测量](architecture-review.md#编辑历史预算)。
 
 ### 4.5 保存与另存为
 
@@ -318,6 +322,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-66 | 多页正文更新中任意一条读回不符，PDF 与配套存档整批回滚，编辑可重试 | `one_missing_body_rolls_back_the_batch_and_allows_retry` |
 | INV-67 | 可重建的闲置快照合计至多 16 MiB、8 张。悬停与正式浮窗共用纹理，独立截图与无法重建的手动截图不参与回收 | `idle_limits_protect_hover_pinned_and_standalone_images`、`oversized_texture_leaves_only_after_last_window_closes`、`non_rebuildable_capture_survives_eviction_delete_and_undo` |
 | INV-68 | 可重建纹理不由历史持有。替换、撤销、删除、重开和引用点重选按来源重建。仅 Markdown 引用时不上传额外的浮窗纹理 | `app::snapshots::tests` |
+| INV-69 | 撤销与重做共用预算，移动游标不改变总额。新分支只释放未应用的记录，裁剪后仍可回到正确的 PDF 修订位置 | `cursor_moves_keep_bytes_and_branch_releases_only_future_entries`、`mixed_edits_return_to_saved_boundary_after_eviction`、`restored_ink_survives_trimming_and_discarding_redo_before_save` |
+| INV-70 | 历史记录计入前后两份数据和保底图片。连续调整尺寸不跨保存合并，历史窗口显示实际重做步数 | `weight_counts_both_versions_geometry_and_reserved_buffers`、`only_fallback_images_charge_pixel_bytes_to_history`、`data_save_breaks_resize_merge_even_within_one_second`、`history_window_shows_all_redo_steps` |
 
 ## 9. 架构层面的已知限制
 

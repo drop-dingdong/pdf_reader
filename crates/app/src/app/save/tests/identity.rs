@@ -427,3 +427,46 @@ fn broken_page_index_does_not_block_independent_incremental_edit() {
     assert_eq!(pages[1].as_ref().unwrap().len(), 1);
     assert_eq!(app.annotations.len(), 1);
 }
+
+#[test]
+fn restored_ink_survives_trimming_and_discarding_redo_before_save() {
+    with_annotations(|app, pdf| {
+        let id = id_for(app, "two strokes");
+        let original = app.annotations.get(id).unwrap().clone();
+        app.history.set_cap(1);
+        add_text_preview(app, "saved");
+        assert!(app.delete_annotation(id));
+        assert_eq!(app.history.dropped(), 1);
+        app.save_in_place_now().unwrap();
+        assert!(!app.is_dirty());
+        app.undo_edit();
+        assert_eq!(
+            app.changes(),
+            Changes {
+                pdf: true,
+                data: false
+            }
+        );
+        app.redo_edit();
+        assert!(!app.is_dirty());
+        app.undo_edit();
+        // 删除命令已经离开历史，但恢复的外部注释仍须按原件写回。
+        add_text_preview(app, "branch");
+        assert!(!app.history.can_redo());
+        assert_eq!(
+            app.changes(),
+            Changes {
+                pdf: true,
+                data: true
+            }
+        );
+        app.save_in_place_now().unwrap();
+        app.open(pdf, None);
+        assert!(app.error.is_none());
+        assert_eq!(app.custom_previews.len(), 2);
+        let restored = app.annotations.get(id_for(app, "two strokes")).unwrap();
+        assert_eq!(restored.pdf_ref, original.pdf_ref);
+        assert!(restored.ink_strokes().eq(original.ink_strokes()));
+        assert!(!app.is_dirty());
+    });
+}

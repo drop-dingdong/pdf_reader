@@ -472,3 +472,6 @@ impl eframe::App for PdfReaderApp {
 mod test_support;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod history_tests;
