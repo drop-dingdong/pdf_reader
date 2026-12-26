@@ -314,6 +314,49 @@ pub(crate) fn to_rect(rect: PdfRect) -> Rect {
 mod tests {
     use super::*;
 
+    /// 隔离 open_shared 中两次逐页访问。每轮新建 PDFium 文档，避免复用已加载的页。
+    #[test]
+    #[ignore = "手动分解页面几何与导航耗时，需 PDFium"]
+    fn document_page_passes() {
+        use std::time::Instant;
+
+        let pdfium = crate::pdfium().unwrap();
+        for (case, bytes) in [
+            ("text500", crate::fixtures::long_search_pdf()),
+            (
+                "lines2000",
+                crate::fixtures::many_page_pdf(2000, 595.28, 841.89),
+            ),
+        ] {
+            let bytes: Arc<[u8]> = bytes.into();
+            for run in 0..8 {
+                let start = Instant::now();
+                let document = pdfium
+                    .load_pdf_from_reader(std::io::Cursor::new(bytes.clone()), None)
+                    .unwrap();
+                let count = document.pages().len() as u32;
+                let loaded = Instant::now();
+                let geometries = collect_geometries(&document, count).unwrap();
+                let geometry = Instant::now();
+                let info = collect_info(&document, count);
+                let metadata = Instant::now();
+                let navigation = collect_navigation(&document, count, &geometries);
+                let end = Instant::now();
+                assert_eq!(info.page_count as usize, geometries.len());
+                assert_eq!(navigation.links_by_page.len(), geometries.len());
+                if run > 0 {
+                    println!(
+                        "PASSES case={case} run={run} load={} geometry={} info={} navigation={}",
+                        (loaded - start).as_micros(),
+                        (geometry - loaded).as_micros(),
+                        (metadata - geometry).as_micros(),
+                        (end - metadata).as_micros()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn rotation_mapping_round_trips() {
         for rotation in [

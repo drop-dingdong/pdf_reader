@@ -363,6 +363,15 @@ pub fn offset_media_box_pdf_file(name: &str) -> std::path::PathBuf {
 
 /// 500 页可检索正文，每页一个页码标题和 40 行等长文本。
 pub fn long_search_pdf() -> Vec<u8> {
+    search_book(false)
+}
+
+/// 同样的 500 页正文，另带 32 MiB 未压缩附件，用于单独测量文件大小的影响。
+pub fn large_search_pdf() -> Vec<u8> {
+    search_book(true)
+}
+
+fn search_book(attachment: bool) -> Vec<u8> {
     let count = 500;
     let kids = (0..count)
         .map(|i| format!("{} 0 R", 4 + 2 * i))
@@ -384,6 +393,17 @@ pub fn long_search_pdf() -> Vec<u8> {
         }
         text.push_str("ET\n");
         objects.push(stream_object(&text));
+    }
+    if attachment {
+        let stream = objects.len() + 1;
+        objects[0] = format!(
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(data.bin) << /Type /Filespec /F (data.bin) /EF << /F {stream} 0 R >> >>] >> >> >>"
+        );
+        let size = 32 * 1024 * 1024;
+        objects.push(format!(
+            "<< /Type /EmbeddedFile /Length {size} >>\nstream\n{}\nendstream",
+            "x".repeat(size)
+        ));
     }
     assemble_pdf(objects)
 }

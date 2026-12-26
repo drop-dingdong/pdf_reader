@@ -255,13 +255,18 @@ fn failed_query_cannot_leave_previous_highlights_or_jump_targets() {
 }
 
 impl PdfReaderApp {
-    /// 用真实文本层完成检索并停在第二个命中，便于文档切换测试区分保留和重置。
-    pub(in crate::app) fn search_pages_for_test(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn start_search_for_test(&mut self, needle: &str) {
         self.search_open = true;
-        self.search_input = "Page".into();
+        self.search_input = needle.into();
         self.search
             .start(self.session.as_ref().unwrap(), self.search_input.clone())
             .unwrap();
+        assert!(self.search.progress().is_some());
+    }
+
+    /// 用真实文本层完成检索并停在第二个命中，便于文档切换测试区分保留和重置。
+    pub(in crate::app) fn search_pages_for_test(&mut self, ctx: &egui::Context) {
+        self.start_search_for_test("Page");
         finish(self, ctx);
         self.goto_hit(1);
         assert_eq!(self.visible_search_hits().1, Some(1));
@@ -270,11 +275,7 @@ impl PdfReaderApp {
 
 // 每次 poll 最多取一批，120 页样本在首次得到两个命中时一定尚未完成。
 fn start_partial_search(app: &mut PdfReaderApp, ctx: &egui::Context) {
-    app.search_open = true;
-    app.search_input = "Page".into();
-    app.search
-        .start(app.session.as_ref().unwrap(), app.search_input.clone())
-        .unwrap();
+    app.start_search_for_test("Page");
     let start = std::time::Instant::now();
     while app.visible_search_hits().0.len() < 2 {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));

@@ -469,6 +469,8 @@ impl eframe::App for PdfReaderApp {
 }
 
 #[cfg(test)]
+pub(crate) mod load_benchmark;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;

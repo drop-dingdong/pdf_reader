@@ -388,6 +388,35 @@ cargo run -p app -- "$d/history.pdf"
 
 [搜索测试](../crates/app/src/app/search/tests.rs)使用 120 页样本，每页有一处 `Page`。前台只接收部分结果，停在第二处，再模拟注释读回核验失败或在存档不匹配提示中按 Esc。恢复后应仍在第二处，120 页各出现一次。接受切换、改词和关闭搜索栏分别验证旧进度已丢弃。无需人工抢在搜索结束前操作。
 
+## 15. 文档打开、切换与保存后重开
+
+在仓库根目录运行。需要 Python 3、已缓存的 Cargo 依赖和 PDFium。建议在机器空闲时运行，首次编译发布配置会较慢。
+
+```bash
+python3 scripts/measure-loading.py
+python3 scripts/measure-loading.py --debug --runs 3 --cases text500 large500 lines2000
+cargo test --release --offline --locked -p backend-pdfium --lib document_page_passes -- --ignored --nocapture
+```
+
+[计时脚本](../scripts/measure-loading.py)从 Cargo 取得同一配置下的应用与测试程序，默认每个样本启动 7 次独立测试进程。仅使用临时目录里的样本，写回子进程自动指定，关闭备份和可选的 qpdf 检查。测试要求页面数、注释数与保存点正确，重开后必须多出一条墨迹且文档会话已经更新。正常阅读不启用计时。
+
+| 样本 | 内容 |
+| --- | --- |
+| `small`、`lines120`、`lines2000` | 3、120、2,000 页横线和页码，页面结构相同 |
+| `notes100` | 100 页，每页一条外部便签，注释和数组各有独立对象 |
+| `text500` | 500 页，每页一个标题和 40 行正文 |
+| `large500` | 与 `text500` 相同的页面，另带一份 32 MiB 的未压缩附件，页面不绘制附件 |
+
+[应用计时](../crates/app/src/app/load_benchmark.rs)从同步调用开始到返回为止。原始 `LOAD` 行是微秒，`MEDIAN_MS` 按列输出毫秒中位数。各列中位数相加可能与总耗时中位数不同。
+
+- `first` 包含进程内首次加载 PDFium。样本已经写入临时目录，操作系统可能缓存文件。计时排除启动测试进程、生成样本、首帧绘制和 GPU 上传。
+- `idle` 从另一份 500 页正文切换到目标。仅 `text500` 再测三组，在旧文档中提交全文搜索 `fox`、提交第一页 400% 区域渲染、同时提交两者后立即切换，对应 `search`、`render`、`both`。任务可能在准备候选文档期间完成。显式等待只统计退出搜索线程和取消、等待渲染的调用，较早发生的 PDFium 锁竞争也可能计入 `backend`。
+- `source` 在打开时包含读取快照，重开时包含准备核验数据和复用快照。`backend` 包含打开 PDF、几何、元数据与导航。独立的 `document_page_passes` 测试对同样的几何和导航函数分段计时，跳过一轮预热后输出七轮微秒值。
+- `version` 为 PDF 版本判断，`session` 为创建会话及布局，`index` 为注释对象索引，`readback` 为原生读回及与索引核对，`verify` 为再次比较文件与快照。
+- `save` 计时前已在第一页添加一笔墨迹。`total` 覆盖整个原地保存，包含 `writer` 子进程写回、`smoke` 暂存文件打开与单页试渲染、`reopen` 最终重开核验和安装，以及文件操作等开销。重开中的各字段是 `reopen` 的组成部分。
+
+这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

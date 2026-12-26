@@ -63,7 +63,11 @@ impl PreparedDocument {
             LoadRequest::Open { .. } => PdfSource::read(path)?,
             LoadRequest::AfterSave { expected, .. } => expected.clone(),
         };
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("source");
         let opened = PdfiumBackend::new().open_shared(source.bytes.clone(), password)?;
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("backend");
         // PDFium 可能“打开成功但页数为 0”（空页树、损坏对象、未启用的过滤器）。
         // 必须在建 DocumentSession / 访问第 1 页之前拒绝，否则会报 page#1/0。
         if opened.page_count() == 0 {
@@ -80,6 +84,8 @@ impl PreparedDocument {
         }
         // 版本只用于注释能力提示；实际能否写回还看 pdf_index 的对象配对。
         let version = PdfVersion::document(&source.bytes);
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("version");
         let origins: Vec<Point> = opened
             .document
             .page_geometries()
@@ -98,7 +104,11 @@ impl PreparedDocument {
             Box::new(RangeSelection::new()),
         )?;
 
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("session");
         let index = backend_pdfium::pdf_index::annotation_index(&source.bytes);
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("index");
         let sidecar = load_notes(path, session.opened(), &source, &request);
         let (base, saved) = match sidecar {
             Ok(notes) => notes,
@@ -135,17 +145,25 @@ impl PreparedDocument {
             }
         }
 
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("sidecar");
         // 新会话尚未提交渲染。原生注释接口不受 pdfium-render 全局锁保护。
         search.pause_for_readback();
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("search_wait");
         if let Some(old) = previous {
             old.cancel_and_wait_for_renders();
         }
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("render_wait");
         let (mut readback, ref_pages) = check_annotations(
             session.page_count(),
             index,
             backend_pdfium::readback::read_bytes(&source.bytes, password),
             matches!(request, LoadRequest::AfterSave { .. }),
         )?;
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("readback");
         let transition = match request {
             LoadRequest::Open { .. } => Transition::Open(saved.map(Box::new)),
             LoadRequest::AfterSave {
@@ -175,10 +193,14 @@ impl PreparedDocument {
             }
         };
         PdfReaderApp::normalize_readback_geometry(&mut readback, &origins);
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("validate");
         // 打开期间发生变化，或替换后目标与暂存结果不同，都不能接管会话。
         source
             .verify(path)
             .map_err(|_| CoreError::Io("读取期间 PDF 发生变化或无法核验，请重试".into()))?;
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("verify");
         Ok(Self {
             source,
             path: path.to_owned(),

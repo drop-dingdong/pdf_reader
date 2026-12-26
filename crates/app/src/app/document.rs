@@ -74,6 +74,8 @@ impl PdfReaderApp {
         data: &str,
         expected: PdfSource,
     ) -> Result<()> {
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("before_reopen");
         let request = LoadRequest::AfterSave {
             expected,
             plan,
@@ -100,6 +102,8 @@ impl PdfReaderApp {
 
     /// 这里不再做会中断切换的操作。旧会话的阅读位置必须在替换 session 前读取。
     fn install_document(&mut self, document: PreparedDocument, external_ids: Vec<AnnotationId>) {
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("identity");
         let PreparedDocument {
             path,
             source,
@@ -134,6 +138,8 @@ impl PdfReaderApp {
         self.document_path = Some(path);
         self.session = Some(session);
         self.reset_save_point(pending_data);
+        #[cfg(test)]
+        crate::app::load_benchmark::mark("install");
     }
 
     fn describe_open(&mut self, title: &str, restored: usize, sidecar_migrated: bool) {

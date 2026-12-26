@@ -521,6 +521,8 @@ pub fn stage_in_place_with_refs_and_inline(
         .map_err(|error| format!("找不到自身可执行文件：{error}"))?;
     let temporary = temporary_path(&pdf);
     crate::private_file::create(&temporary).map_err(|e| format!("创建写回暂存文件失败：{e}"))?;
+    #[cfg(test)]
+    crate::app::load_benchmark::mark("before_writer");
     if let Err(error) = run_child_refs(
         &executable,
         &pdf,
@@ -534,10 +536,14 @@ pub fn stage_in_place_with_refs_and_inline(
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
+    #[cfg(test)]
+    crate::app::load_benchmark::mark("writer");
     if let Err(error) = smoke_check(&temporary, expected_pages, items) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
+    #[cfg(test)]
+    crate::app::load_benchmark::mark("smoke");
     Ok(temporary)
 }
 
