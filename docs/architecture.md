@@ -173,6 +173,9 @@ DocumentSession::request_page/request_tiles/request_region
 [`PdfSource`](../crates/app/src/app/document/source.rs) 保存打开时的不可变字节，供页面渲染、文本提取、
 注释索引与读回共享。写回子进程读取由这份快照生成的临时 PDF。复制无需重读源路径。
 [对象索引](../crates/backend-pdfium/src/pdf_index.rs) `ObjectIndex` 借用一版不可变字节，按对象号和代号定位字典或数组。
+整理和注释索引共用 [交叉引用解析](../crates/backend-pdfium/src/pdf_compact.rs)。从最后一次 `startxref` 沿修订链读取，
+按有效偏移和 generation 定位直接对象，按容器号和序号定位对象流成员。空闲条目也保留其编号。
+[增量核验](../crates/backend-pdfium/src/pdf_patch/verify.rs) 在主进程替换文件前检查新修订和原对象的允许改动范围。
 子进程核对注释和批量修改原对象正文时共享该索引。后续补丁若读取追加后的字节，须为新输入另建索引。
 存档从 v6 开始要求 `pdf_sha256`。快照按需计算一次 SHA-256，克隆快照共享结果。
 [`save/sidecar.rs`](../crates/app/src/app/save/sidecar.rs) 用目标原有的 PDF 核验待覆盖存档。
@@ -327,6 +330,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-70 | 历史记录计入前后两份数据和保底图片。连续调整尺寸不跨保存合并，历史窗口显示实际重做步数 | `weight_counts_both_versions_geometry_and_reserved_buffers`、`only_fallback_images_charge_pixel_bytes_to_history`、`data_save_breaks_resize_merge_even_within_one_second`、`history_window_shows_all_redo_steps` |
 | INV-71 | 完整检查必须实际加载 PDFium、读页、通过本次构建的程序写回并重开、跑完脚本并比较结构基线。漏测或缺少必备基线时失败 | [发布检查自测](../scripts/test_release_checks.py)、`binds_pdfium_and_reads_page_geometry`、`one_missing_body_rolls_back_the_batch_and_allows_retry`、`every_script_finishes_with_no_violations` |
 | INV-72 | 原生注释读回前停止搜索线程。保留旧会话时从前台已接收的页数续搜，命中不重复、当前序号不变。换词、主动取消或成功替换会话后不续搜 | `failed_readback_resumes_partial_search_without_repeating_pages`、`cancelling_sidecar_prompt_resumes_search_but_accepting_discards_it`、`closing_or_editing_search_before_resume_discards_the_paused_scan` |
+| INV-73 | 新对象从整条交叉引用链和已有对象号的安全上界开始分配。追加的每一段都要接回源修订，保留原正文、外观、资源和无关数组条目 | `linearized_adobe_survives_repeated_in_place_edits`、`allocation_respects_sparse_history_and_rejects_broken_chains`、`staged_revision_cannot_shadow_original_objects_or_change_page_content` |
 
 ## 9. 架构层面的已知限制
 

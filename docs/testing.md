@@ -183,6 +183,7 @@ cargo run -p app -- --replay "$work/tiling_800.json" --timing
 | 15ad | 本地 pdf.js 测试集：`cargo run -p app --example pdfjs_scan -- pdfjs_test_pdfs /tmp/pdfjs.tsv` | 只读扫描；测试集不入库；报告保留在 docs/pdfjs-corpus-scan.tsv |
 | 15ae | 1.5 文件中某页索引不完整，另一页正常 | 坏页旧注释只读、不能新建；完整页仍可新建/保存，不再整份 PDF 全局只读 |
 | 15af | 打开 `2.0_Brotli-Prototype-FileA.pdf` 或任意 0 页 PDF | 提示页数为 0 / 可能 Brotli 未启用；不进入第 1 页、不报 page#1/0 |
+| 15ai | 复制 [adobe.pdf](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)，在第一页下半部画六笔，每笔单独保存。修改原高亮正文并保存，删除该高亮并保存，撤销删除再保存。关闭后在本程序及另一款阅读器中打开 | 两页正文和原注释保留，六笔均可见，高亮正文是修改后的内容。无修复文件提示。 |
 | 15ag | 在 `2601.19991v3-1.pdf` 上连续添加 4 条注释并保存，用 Adobe 打开 | 四条注释都能显示；正文不被破坏；`qpdf --check` 无 `/Size` 小于最高对象号警告 |
 | 15ah | 顶栏「消息」；连续保存；`CHECK_PDF_FILE=1` 保存 | 侧栏最多 100 条、可滚动/清空；qpdf 检查结果显示在历史；qpdf 结构失败时不替换原文件；权限/占用错误只跳过 |
 | 15ac | 打开 `annotation_loss.pdf`（1.5 object stream） | 侧栏显示 2 条只读；信息栏提示索引不完整；保存注释写回被拒绝且不出现计数错误 |

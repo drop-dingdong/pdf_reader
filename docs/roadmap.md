@@ -4,7 +4,8 @@
 
 ## 下一步
 
-- 根据[文档加载测量](architecture-review.md#文档加载耗时)，优先优化 PDF 版本判断和注释索引中的字节查找。对照版本、页序、注释对象号和读回结果，复测打开与保存。随后评估合并页面几何与链接采集，保留原生注释读回及文件完整性检查。
+- 修复下划线、删除线和墨迹的外观流，验证不透明度、颜色及位置。检查高亮和便签在不同阅读器中的外观，补充五种注释的双向修改和再次保存验收。
+- 完成兼容性验收后，根据[文档加载测量](architecture-review.md#文档加载耗时)重新测量新索引和增量校验，再优化 PDF 版本判断和注释索引中的字节查找。对照版本、页序、注释对象号和读回结果，复测打开与保存。随后评估合并页面几何与链接采集，保留原生注释读回及文件完整性检查。
 
 ## 1. 暂缓（有触发条件再做）
 
@@ -31,9 +32,7 @@
 | `PdfReaderApp` 全量多级状态树 | 运行时、对话框、Markdown 和注释状态已分组，保存点由 `SavePoint` 管理，阅读工具、编辑模式和拖动由 `InteractionState` 管理，正文输入由 `BodyDraft` 管理，页面渲染资源由 `PageRenderState` 管理。见 [state-grouping-evaluation.md](state-grouping-evaluation.md) | 字段继续增长，或跨组借用明显变难 |
 
 
-- **PDF 1.5 注释兼容（P0-C）**：1.5 vs 1.7 的五类注释字段差异很小，问题在
-  xref/object stream 解析；字段矩阵与版本策略见
-  [annotation-versions.md](annotation-versions.md)。先做 P1，再做 P0-C。
+- **PDF 1.5 注释兼容**。使用本地 pdf.js 语料复查对象流、少见过滤器和异常修订链的只读范围。字段矩阵与版本策略见 [annotation-versions.md](annotation-versions.md)。
 
 ## 2. 已决定但还没做
 

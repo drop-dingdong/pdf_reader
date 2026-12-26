@@ -459,9 +459,26 @@ impl PdfReaderApp {
             pdf.use_temporary(output)?;
             let written = document::PdfSource::read(pdf.path())
                 .map_err(|e| format!("无法读取暂存 PDF：{e}"))?;
-            if !written.bytes.starts_with(&snapshot.bytes) {
-                return Err("增量写回结果与打开的 PDF 快照不一致，已停止保存".into());
-            }
+            let reference =
+                |r: pdfcore::annotation::PdfObjectRef| backend_pdfium::pdf_index::PdfObjectRef {
+                    num: r.num,
+                    gen: r.gen,
+                };
+            backend_pdfium::pdf_patch::verify_incremental(
+                &snapshot.bytes,
+                &written.bytes,
+                &ref_updates
+                    .iter()
+                    .map(|u| reference(u.reference))
+                    .collect::<Vec<_>>(),
+                &ref_deletes
+                    .iter()
+                    .copied()
+                    .map(reference)
+                    .collect::<Vec<_>>(),
+                &inline,
+            )
+            .map_err(|error| format!("PDF 增量校验失败，已停止保存（{error}）"))?;
             written
         };
         // 即使只改了注释，增量写回也会改变 PDF 指纹。最终字节确定后再生成配套 JSON。

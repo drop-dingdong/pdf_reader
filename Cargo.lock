@@ -173,6 +173,7 @@ dependencies = [
  "libloading 0.8.9",
  "pdfcore",
  "pdfium-render",
+ "sha2",
 ]
 
 [[package]]

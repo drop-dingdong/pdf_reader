@@ -289,6 +289,7 @@ fn write_with_mode(
         .annotation_index()
         .map_err(|error| WritebackError::Invalid(format!("解析注释对象号失败：{error}")))?;
     let mut locations: HashMap<PdfObjectRef, (usize, usize)> = HashMap::new();
+    let mut popup_pages = HashMap::new();
     let mut popups: HashMap<PdfObjectRef, PdfObjectRef> = HashMap::new();
     for (page, entries) in page_entries.iter().enumerate() {
         let entries = match entries {
@@ -299,6 +300,12 @@ fn write_with_mode(
         };
         for (index, entry) in entries.iter().enumerate() {
             if let Some(reference) = entry.reference {
+                if entry.subtype == Some(16) {
+                    popup_pages.insert(reference, page);
+                }
+                if !entry.visible_supported() {
+                    continue;
+                }
                 locations.insert(reference, (page, index));
                 if let Some(popup) = entry.popup {
                     popups.insert(reference, popup);
@@ -329,7 +336,7 @@ fn write_with_mode(
         };
         deleted_counts[page] += 1;
         if let Some(popup) = popups.get(reference) {
-            if let Some(&(popup_page, _)) = locations.get(popup) {
+            if let Some(&popup_page) = popup_pages.get(popup) {
                 deleted_counts[popup_page] += 1;
             }
         }
@@ -545,7 +552,7 @@ fn write_with_mode(
             })?;
             verify_counts(spec, &source_counts, &ffi)?;
             return Ok(WritebackReport {
-                annotations: new_markups.len() + new_inks.len(),
+                annotations: new_markups.len() + new_inks.len() + new_notes.len(),
                 bytes: bytes.len() as u64,
             });
         }
@@ -634,7 +641,9 @@ fn write_with_mode(
             (ffi.close_page)(handle);
         }
 
-        let mut bytes = save(&ffi, document, incremental)?;
+        let saved = save(&ffi, document, incremental);
+        (ffi.close_document)(document);
+        let mut bytes = saved?;
         // P4b：外部注释正文用同 (num,gen) 追加版本，不再交给 PDFium 的
         // SetStringValue（它会写 gen0，重开解析旧代）。
         if incremental && !spec.updates.is_empty() {
@@ -658,10 +667,11 @@ fn write_with_mode(
         }
         // PDFium 新建的注释是内联字典；Okular 保存这类注释会丢修改（D-142）。
         // 追加一段增量更新，把它们外置成独立对象。
-        if let Some(fixed) = crate::pdf_repair::externalize_annotations(&bytes) {
+        if let Some(fixed) =
+            crate::pdf_repair::externalize_annotations(&bytes).map_err(WritebackError::Invalid)?
+        {
             bytes = fixed;
         }
-        (ffi.close_document)(document);
         for (slot, deleted) in expected.iter_mut().zip(deleted_counts) {
             *slot = slot.saturating_sub(deleted);
         }

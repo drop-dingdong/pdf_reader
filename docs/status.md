@@ -135,8 +135,8 @@
 - **`CHECK_PDF_FILE`**：环境变量存在时，保存暂存 PDF 复制到系统临时目录后调用
   `qpdf --check`；0/3 放行，错误拒绝替换，qpdf 缺失/副本不可读记录跳过。
   副本不 chmod；旧流程直接检查目标目录隐藏暂存名会 Permission denied。
-- **增量 xref `/Size` 修复**：写回 trailer 的 `/Size` 取“现有最高对象号+1”，
-  不再被原文件旧 `/Size` 截断；针对 Adobe 多次保存后正文/注释异常。
+- **增量保存**沿交叉引用链确定编号上界，主进程在提交前检查新增修订、保留字段及原有注释和链接。
+  [Adobe 线性化样本](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf) 覆盖六次独立新增墨迹并保存、修改高亮正文、删除、撤销、再保存和重开。
 - **0 页防御**：PDFium 打开成功但 `page_count == 0` 时直接拒绝并提示；
   若原始字节含 `/BrotliDecode`，提示可能是当前 PDFium 未启用 Brotli，
   不再进入第 1 页触发“page#1/0”。
@@ -201,9 +201,8 @@
 - **旧格式移除**：不再读取/创建 `.annot.json`，也不会再产生 `.annot.json.bak-*`；遗留文件忽略。
 
 ## 3. 当前已知限制
-- **PDF 1.5 object stream**：P0-C1 已保留 readback 结果并标为只读；`annotation_loss.pdf`
-  能显示 2 条，但 `pdf_index` 仍拿不到对象 ref，PDF 注释写回被禁用。完整 xref/object
-  stream 兼容属于 P0-C2。
+- **交叉引用和对象流**支持经典表、未压缩或 Flate 编码的交叉引用流、混合引用及常见 PNG 预测器。其他编码、损坏或不完整的索引可能使注释只读。旧文件中已覆盖的对象不会自动恢复。
+- 下划线、删除线、墨迹的外观流仍含非标准 `CA`、`ca` 操作符。MuPDF 和 Poppler 能绘制，但会报告语法错误并可能忽略不透明度。
 
 - **既有坏 QuadPoints**：`annotation_error.pdf` 旧对象已经粘连；新写入已修复，
   旧对象本身无法可靠还原，需要重新添加或等修复扫描。

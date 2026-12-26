@@ -470,3 +470,41 @@ fn restored_ink_survives_trimming_and_discarding_redo_before_save() {
         assert!(!app.is_dirty());
     });
 }
+
+#[test]
+fn linearized_adobe_survives_repeated_in_place_edits() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let path = dir.0.join("adobe.pdf");
+    let original = include_bytes!("../../../../../backend-pdfium/tests/fixtures/s6b/adobe.pdf");
+    fs::write(&path, original).unwrap();
+    let mut app = reader();
+    app.open(&path, None);
+    assert_eq!(app.annotations.len(), 5);
+    let id = id_for(&app, "highlight");
+    for i in 1..=6 {
+        let y = 400. - 20. * i as f32;
+        assert!(app.annotate_ink(
+            PageIndex::FIRST,
+            &[Point::new(30., y), Point::new(70., y + 10.)],
+            2.
+        ));
+        app.save_in_place_now().unwrap();
+        assert_eq!(app.annotations.len(), 5 + i);
+        assert_eq!(id_for(&app, "highlight"), id);
+        assert!(app.annotation_page_writable(PageIndex::FIRST));
+    }
+    assert!(app.commit_body_edit(FloatOwner::Annotation(id), "外部高亮"));
+    app.save_in_place_now().unwrap();
+    assert!(app.delete_annotation(id));
+    app.save_in_place_now().unwrap();
+    app.undo_edit();
+    app.save_in_place_now().unwrap();
+    app.open(&path, None);
+    assert_eq!(app.annotations.len(), 11);
+    id_for(&app, "外部高亮");
+    assert!(fs::read(path).unwrap().starts_with(original));
+}

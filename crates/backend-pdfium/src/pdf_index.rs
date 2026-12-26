@@ -7,6 +7,7 @@
 //!
 //! 不依赖 PDFium；解析失败返回错误，调用方决定是否退回“无对象号”。
 
+use crate::pdf_compact::{Entry, Parsed};
 use crate::pdf_dict::{field_range, fields, name_is, unique_range};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -122,7 +123,6 @@ impl PageAnnot {
 struct RawObject<'a> {
     // 直接对象借用输入。对象流内的条目只复制自身，释放解压后的整段数据。
     bytes: Cow<'a, [u8]>,
-    offset: usize,
     // 仅 ObjStm 需要流内容。在解析该流时才解压，之后只保留字典。
     stream: Option<std::ops::Range<usize>>,
 }
@@ -152,14 +152,52 @@ pub fn annotation_index(pdf: &[u8]) -> Result<Vec<PageAnnotations>, String> {
 pub(crate) struct ObjectIndex<'a> {
     pdf: &'a [u8],
     objects: HashMap<PdfObjectRef, RawObject<'a>>,
+    directory: Result<Parsed, String>,
 }
 
 impl<'a> ObjectIndex<'a> {
     pub(crate) fn new(pdf: &'a [u8]) -> Self {
         let mut objects = HashMap::new();
-        scan_objects(pdf, &mut objects);
-        scan_object_streams(pdf, &mut objects);
-        Self { pdf, objects }
+        let directory = Parsed::parse(pdf).map_err(|e| e.to_string());
+        if let Ok(xref) = &directory {
+            scan_objects(pdf, &mut objects, xref);
+            scan_object_streams(pdf, &mut objects, xref);
+        }
+        Self {
+            pdf,
+            objects,
+            directory,
+        }
+    }
+
+    // 只在写入时核对未登记的高编号对象。
+    pub(crate) fn trailer(&self) -> Result<Trailer, String> {
+        let directory = self.directory.as_ref().map_err(Clone::clone)?;
+        if directory.encrypted {
+            return Err("不支持对加密 PDF 追加修订".into());
+        }
+        let (num, gen) = directory.root.ok_or("交叉引用链缺少 /Root")?;
+        let root = PdfObjectRef { num, gen };
+        if self.dict(root).is_none() {
+            return Err("交叉引用链中的根对象不可用".into());
+        }
+        let highest = directory
+            .entries
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .max(highest_object_number(self.pdf));
+        let size = directory
+            .size_hint
+            .max(highest.checked_add(1).ok_or("PDF 对象号溢出")?);
+        Ok(Trailer {
+            root,
+            info: directory.info,
+            id: directory.id.clone(),
+            size,
+            startxref: directory.startxref,
+        })
     }
 
     pub(crate) fn bytes(&self) -> &'a [u8] {
@@ -188,10 +226,13 @@ impl<'a> ObjectIndex<'a> {
     }
 
     pub(crate) fn page_objects(&self) -> Result<Vec<PageObject<'_>>, String> {
-        if self.objects.is_empty() {
-            return Err("没有解析到任何对象".to_string());
-        }
-        let root = last_ref_after(self.pdf, b"/Root").ok_or_else(|| "找不到 /Root".to_string())?;
+        let (num, gen) = self
+            .directory
+            .as_ref()
+            .map_err(Clone::clone)?
+            .root
+            .ok_or("找不到 /Root")?;
+        let root = PdfObjectRef { num, gen };
         let pages_ref =
             get_ref(self, root, b"/Pages").ok_or_else(|| "找不到 /Pages".to_string())?;
         let mut out = Vec::new();
@@ -229,9 +270,11 @@ fn walk_page_objects<'a>(
 }
 
 /// PDF trailer 的关键字段（用于追加增量更新）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) struct Trailer {
     pub root: PdfObjectRef,
+    pub info: Option<(u32, u16)>,
+    pub id: Option<Vec<u8>>,
     pub size: u32,
     pub startxref: usize,
 }
@@ -258,30 +301,6 @@ pub(crate) fn highest_object_number(pdf: &[u8]) -> u32 {
         cursor = found + 4;
     }
     highest
-}
-
-/// 解析最后一个 trailer 的 `/Root`、`/Size`、`startxref`。
-pub(crate) fn trailer(pdf: &[u8]) -> Result<Trailer, String> {
-    let text = String::from_utf8_lossy(pdf);
-    let root = last_ref_after(pdf, b"/Root").ok_or_else(|| "找不到 /Root".to_string())?;
-    let size = last_number_after(&text, "/Size").unwrap_or(0) as u32;
-    let startxref =
-        last_number_after(&text, "startxref").ok_or_else(|| "找不到 startxref".to_string())?;
-    Ok(Trailer {
-        root,
-        size,
-        startxref,
-    })
-}
-
-fn last_number_after(text: &str, key: &str) -> Option<usize> {
-    let index = text.rfind(key)? + key.len();
-    let digits: String = text[index..]
-        .trim_start()
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
 }
 
 fn annots_of(dict: &[u8], index: &ObjectIndex<'_>) -> PageAnnotations {
@@ -313,6 +332,15 @@ fn annots_of(dict: &[u8], index: &ObjectIndex<'_>) -> PageAnnotations {
             (Some(r), index.dict(r).ok_or("找不到注释对象")?)
         };
         out.push(annotation_entry(reference, entry)?);
+    }
+    // /Popup 不能把链接或另一条普通注释变成连带删除目标。
+    for item in &out {
+        if let Some(popup) = item.popup {
+            let child = index.dict(popup).ok_or("找不到 /Popup 子对象")?;
+            if annotation_entry(Some(popup), child)?.subtype != Some(16) {
+                return Err("/Popup 指向非弹窗对象".into());
+            }
+        }
     }
     Ok(out)
 }
@@ -428,26 +456,20 @@ fn refs_for(dict: &[u8], key: &[u8], index: &ObjectIndex<'_>) -> Option<Vec<PdfO
 
 fn get_ref(objects: &ObjectIndex<'_>, reference: PdfObjectRef, key: &[u8]) -> Option<PdfObjectRef> {
     let dict = objects.dict(reference)?;
-    let index = find_from(dict, 0, key)?;
-    let mut cursor = index + key.len();
-    parse_ref_at(dict, &mut cursor)
+    let range = field_range(dict, &key[1..]).ok()??;
+    parse_ref_at(&dict[range], &mut 0)
 }
 
 fn is_name(dict: &[u8], key: &[u8], name: &[u8]) -> bool {
-    let Some(index) = find_from(dict, 0, key) else {
-        return false;
-    };
-    let mut cursor = index + key.len();
-    while cursor < dict.len() && dict[cursor].is_ascii_whitespace() {
-        cursor += 1;
-    }
-    dict[cursor..].starts_with(name) && dict.get(cursor + name.len()) != Some(&b's')
+    field_range(dict, &key[1..])
+        .ok()
+        .flatten()
+        .and_then(|range| dict[range].strip_prefix(b"/"))
+        .is_some_and(|value| name_is(value, &name[1..]))
 }
 
 fn array_value<'a>(dict: &'a [u8], key: &[u8], objects: &'a ObjectIndex<'_>) -> Option<&'a [u8]> {
-    let index = find_from(dict, 0, key)?;
-    let mut cursor = index + key.len();
-    skip_space(dict, &mut cursor);
+    let mut cursor = field_range(dict, &key[1..]).ok()??.start;
     if dict.get(cursor) == Some(&b'[') {
         let end = balanced_end(dict, cursor)?;
         return Some(&dict[cursor + 1..end - 1]);
@@ -462,84 +484,66 @@ thread_local! {
     static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn scan_objects<'a>(pdf: &'a [u8], objects: &mut HashMap<PdfObjectRef, RawObject<'a>>) {
+fn scan_objects<'a>(
+    pdf: &'a [u8],
+    objects: &mut HashMap<PdfObjectRef, RawObject<'a>>,
+    xref: &Parsed,
+) {
     #[cfg(test)]
     SCANS.set(SCANS.get() + 1);
-    let mut cursor = 0;
-    while let Some(found) = find_from(pdf, cursor, b" obj") {
-        let mut line_start = found;
-        while line_start > 0 && pdf[line_start - 1] != b'\n' && pdf[line_start - 1] != b'\r' {
-            line_start -= 1;
-        }
-        let header = String::from_utf8_lossy(&pdf[line_start..found]);
-        let tokens: Vec<&str> = header.split_whitespace().collect();
-        cursor = found + 4;
-        if tokens.len() < 2 {
-            continue;
-        }
-        let (Ok(num), Ok(gen)) = (tokens[0].parse::<u32>(), tokens[1].parse::<u16>()) else {
+    for (&num, entry) in &xref.entries {
+        let Entry::InFile { gen, offset } = *entry else {
             continue;
         };
-        let mut body_start = cursor;
-        while body_start < pdf.len() && pdf[body_start].is_ascii_whitespace() {
-            body_start += 1;
-        }
-        let body = &pdf[body_start..];
-        if !body.starts_with(b"[") && !body.starts_with(b"<<") {
-            continue;
-        }
-        let Some(body_end) = balanced_end(pdf, body_start) else {
+        let Ok(body_start) = crate::pdf_compact::object_body_start(pdf, num, gen, offset) else {
             continue;
         };
-        let mut after = body_end;
-        while after < pdf.len() && pdf[after].is_ascii_whitespace() {
-            after += 1;
-        }
-        let mut stream = None;
-        if body.starts_with(b"<<")
-            && pdf[after..].starts_with(b"stream")
-            && is_name(&pdf[body_start..body_end], b"/Type", b"/ObjStm")
-        {
-            let data_start = after + b"stream".len();
-            let data_start = skip_eol(pdf, data_start);
-            let data_end = if let Some(length) = dict_length(&pdf[body_start..body_end]) {
-                data_start.saturating_add(length).min(pdf.len())
-            } else {
-                find_from(pdf, data_start, b"endstream").unwrap_or(pdf.len())
-            };
-            stream = Some(data_start..data_end);
-        }
-        objects.insert(
-            PdfObjectRef { num, gen },
-            RawObject {
-                offset: line_start,
-                bytes: Cow::Borrowed(&pdf[body_start..body_end]),
-                stream,
-            },
-        );
+        insert_object(pdf, objects, PdfObjectRef { num, gen }, body_start);
     }
+}
+
+fn insert_object<'a>(
+    pdf: &'a [u8],
+    objects: &mut HashMap<PdfObjectRef, RawObject<'a>>,
+    reference: PdfObjectRef,
+    body_start: usize,
+) {
+    let body = &pdf[body_start..];
+    if !body.starts_with(b"[") && !body.starts_with(b"<<") {
+        return;
+    }
+    let Some(body_end) = balanced_end(pdf, body_start) else {
+        return;
+    };
+    let mut after = body_end;
+    while after < pdf.len() && pdf[after].is_ascii_whitespace() {
+        after += 1;
+    }
+    let mut stream = None;
+    if body.starts_with(b"<<")
+        && pdf[after..].starts_with(b"stream")
+        && is_name(&pdf[body_start..body_end], b"/Type", b"/ObjStm")
+    {
+        let data_start = after + b"stream".len();
+        let data_start = skip_eol(pdf, data_start);
+        let data_end = if let Some(length) = dict_length(&pdf[body_start..body_end]) {
+            data_start.saturating_add(length).min(pdf.len())
+        } else {
+            find_from(pdf, data_start, b"endstream").unwrap_or(pdf.len())
+        };
+        stream = Some(data_start..data_end);
+    }
+    objects.insert(
+        reference,
+        RawObject {
+            bytes: Cow::Borrowed(&pdf[body_start..body_end]),
+            stream,
+        },
+    );
 }
 
 fn dict_length(dict: &[u8]) -> Option<usize> {
-    let index = find_from(dict, 0, b"/Length")?;
-    let mut cursor = index + b"/Length".len();
-    skip_space(dict, &mut cursor);
-    let start = cursor;
-    while cursor < dict.len() && dict[cursor].is_ascii_digit() {
-        cursor += 1;
-    }
-    // `/Length 154 0 R` 是间接长度，不是 154 字节；直接按 154 截断会把
-    // 整个 object stream 截坏（PDF 1.5 的对象流常见这种写法）。
-    let mut rest = cursor;
-    skip_space(dict, &mut rest);
-    if dict.get(rest).is_some_and(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    std::str::from_utf8(&dict[start..cursor]).ok()?.parse().ok()
-}
-
-fn is_flate(dict: &[u8]) -> bool {
-    find_from(dict, 0, b"/FlateDecode").is_some()
+    number_value(dict, b"/Length")
 }
 
 pub(crate) fn decompress(raw: &[u8]) -> Option<Vec<u8>> {
@@ -559,48 +563,53 @@ fn skip_eol(bytes: &[u8], mut index: usize) -> usize {
 }
 
 /// 解析 ObjStm：把其中的对象按对象号放进同一个表。
-fn scan_object_streams(pdf: &[u8], objects: &mut HashMap<PdfObjectRef, RawObject<'_>>) {
+fn scan_object_streams(
+    pdf: &[u8],
+    objects: &mut HashMap<PdfObjectRef, RawObject<'_>>,
+    xref: &Parsed,
+) {
     // 同一对象流可能有多个增量版本，只解析直接对象表中仍生效的流。
     let streams: Vec<_> = objects
-        .values()
-        .filter_map(|object| {
+        .iter()
+        .filter_map(|(reference, object)| {
             let range = object.stream.clone()?;
             let count = number_value(&object.bytes, b"/N")?;
             let first = number_value(&object.bytes, b"/First")?;
-            Some((object.offset, range, count, first, is_flate(&object.bytes)))
+            let filter = field_range(&object.bytes, b"Filter")
+                .ok()?
+                .map(|r| &object.bytes[r]);
+            let flate = match filter {
+                None => false,
+                Some(b"/FlateDecode") => true,
+                Some(array)
+                    if array.starts_with(b"[")
+                        && array.ends_with(b"]")
+                        && array[1..array.len() - 1].trim_ascii() == b"/FlateDecode" =>
+                {
+                    true
+                }
+                _ => return None,
+            };
+            Some((reference.num, range, count, first, flate))
         })
         .collect();
-    for (stream_offset, range, count, first, flate) in streams {
+    for (container, range, count, first, flate) in streams {
         let raw = &pdf[range];
-        let decoded = if flate { decompress(raw) } else { None };
-        let data = decoded.as_deref().unwrap_or(raw);
+        let data = if flate {
+            let Some(bytes) = decompress(raw) else {
+                continue;
+            };
+            Cow::Owned(bytes)
+        } else {
+            Cow::Borrowed(raw)
+        };
         // 每个对象至少要有一对编号和偏移，异常头部不能令循环越过流本身。
         if first > data.len() || count > first / 3 {
             continue;
         }
-        let mut header_cursor = 0;
-        let mut entries = Vec::new();
-        for _ in 0..count {
-            skip_space(data, &mut header_cursor);
-            let num_start = header_cursor;
-            while header_cursor < data.len() && data[header_cursor].is_ascii_digit() {
-                header_cursor += 1;
-            }
-            let num: u32 = std::str::from_utf8(&data[num_start..header_cursor])
-                .ok()
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(0);
-            skip_space(data, &mut header_cursor);
-            let offset_start = header_cursor;
-            while header_cursor < data.len() && data[header_cursor].is_ascii_digit() {
-                header_cursor += 1;
-            }
-            let offset: usize = std::str::from_utf8(&data[offset_start..header_cursor])
-                .ok()
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(0);
-            entries.push((num, first.saturating_add(offset)));
-        }
+        let Some(entries) = stream_offsets(&data[..first], count) else {
+            continue;
+        };
         for (index, (num, start)) in entries.iter().enumerate() {
             let end = entries
                 .get(index + 1)
@@ -609,27 +618,45 @@ fn scan_object_streams(pdf: &[u8], objects: &mut HashMap<PdfObjectRef, RawObject
             if *start >= end || end > data.len() {
                 continue;
             }
-            // 对同一 (num,gen) 按源文件位置取较新的版本。不能让哈希表遍历顺序
-            // 或旧对象流覆盖后面追加的字典或数组。
-            let reference = PdfObjectRef { num: *num, gen: 0 };
-            if objects
-                .get(&reference)
-                .is_some_and(|existing| existing.offset >= stream_offset)
+            // xref 指定容器和序号。即使对象流在文件末尾，也不能盖过当前有效的直接对象。
+            if xref.entries.get(num)
+                != Some(&Entry::InStream {
+                    container,
+                    index: index as u32,
+                })
             {
                 continue;
             }
-            // 无法解析的新版也要遮住旧版，避免查到过期的字典或数组。
-            let bytes = object_stream_container(&data[*start..end]).unwrap_or_default();
+            let reference = PdfObjectRef { num: *num, gen: 0 };
+            let Some(bytes) = object_stream_container(&data[*start..end]) else {
+                continue;
+            };
             objects.insert(
                 reference,
                 RawObject {
-                    offset: stream_offset,
                     bytes: Cow::Owned(bytes.to_vec()),
                     stream: None,
                 },
             );
         }
     }
+}
+
+/// 头部必须独立包含 N 对整数，不能从正文借数字或把失败的偏移当成零。
+fn stream_offsets(header: &[u8], count: usize) -> Option<Vec<(u32, usize)>> {
+    let mut cursor = 0;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let num = u32::try_from(crate::pdf_compact::parse_uint(header, &mut cursor)?).ok()?;
+        let offset = crate::pdf_compact::parse_uint(header, &mut cursor)?;
+        let start = header.len().checked_add(offset)?;
+        if num == 0 || entries.last().is_some_and(|&(_, last)| last >= start) {
+            return None;
+        }
+        entries.push((num, start));
+    }
+    skip_space(header, &mut cursor);
+    (cursor == header.len()).then_some(entries)
 }
 
 /// 对象流偏移之间可能有空白或注释。只接受一个完整的字典或数组。
@@ -646,22 +673,8 @@ fn object_stream_container(entry: &[u8]) -> Option<&[u8]> {
 }
 
 pub(crate) fn number_value(dict: &[u8], key: &[u8]) -> Option<usize> {
-    let index = find_from(dict, 0, key)?;
-    let mut cursor = index + key.len();
-    skip_space(dict, &mut cursor);
-    let start = cursor;
-    while cursor < dict.len() && dict[cursor].is_ascii_digit() {
-        cursor += 1;
-    }
-    std::str::from_utf8(&dict[start..cursor]).ok()?.parse().ok()
-}
-
-fn last_ref_after(bytes: &[u8], key: &[u8]) -> Option<PdfObjectRef> {
-    let text = String::from_utf8_lossy(bytes);
-    let index = text.rfind(std::str::from_utf8(key).ok()?)? + key.len();
-    let mut cursor = index;
-    let rest = text.as_bytes();
-    parse_ref_at(rest, &mut cursor)
+    let range = field_range(dict, &key[1..]).ok()??;
+    std::str::from_utf8(&dict[range]).ok()?.parse().ok()
 }
 
 pub(crate) fn is_delimiter(byte: u8) -> bool {
@@ -748,7 +761,7 @@ pub(crate) fn balanced_end(bytes: &[u8], start: usize) -> Option<usize> {
             _ => index += 1,
         }
         if dict_depth == 0 && array_depth == 0 && index > start {
-            return Some(index);
+            return (index <= bytes.len()).then_some(index);
         }
     }
     None
@@ -834,10 +847,36 @@ mod tests {
         );
     }
 
+    // 生成最小的 xref 流，明确 5、6 号对象是直接对象还是对象流成员。
+    fn with_stream_index(mut pdf: Vec<u8>, compressed: bool) -> Vec<u8> {
+        let offset = pdf.len();
+        let mut data = Vec::new();
+        for n in [1, 5, 6] {
+            if n > 1 && compressed {
+                data.extend_from_slice(&[2, 0, 1, n - 5]);
+            } else {
+                let key = format!("{n} 0 obj");
+                let at = find_from(&pdf, 0, key.as_bytes()).unwrap();
+                data.push(1);
+                data.extend_from_slice(&(at as u16).to_be_bytes());
+                data.push(0);
+            }
+        }
+        pdf.extend_from_slice(
+            b"7 0 obj\n<</Type/XRef/Size 8/Index[1 1 5 2]/W[1 2 1]/Length 12>>stream\n",
+        );
+        pdf.extend_from_slice(&data);
+        pdf.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{offset}\n%%EOF\n").as_bytes(),
+        );
+        pdf
+    }
+
     #[test]
     fn object_stream_entries_allow_comments_but_no_extra_values() {
         let pdf = b"1 0 obj\n<< /Type /ObjStm /N 2 /First 9 >>\nstream\n5 0 6 11 [6 0 R]% x\n<< /Contents (a %) >> % end\nendstream\nendobj\n";
-        let index = ObjectIndex::new(pdf);
+        let pdf = with_stream_index(pdf.to_vec(), true);
+        let index = ObjectIndex::new(&pdf);
         assert_eq!(
             index.array(PdfObjectRef { num: 5, gen: 0 }).unwrap(),
             b"6 0 R"
@@ -858,6 +897,12 @@ mod tests {
         let mut older =
             b"5 0 obj\n[3 0 R]\nendobj\n6 0 obj\n<< /Contents (earlier) >>\nendobj\n".to_vec();
         older.extend_from_slice(pdf);
+        // 同一组物理字节，改变 xref 的指向就应选中不同版本。
+        let direct = with_stream_index(older.clone(), false);
+        let index = ObjectIndex::new(&direct);
+        assert_eq!(index.array(array).unwrap(), b"3 0 R");
+        assert_eq!(index.dict(note).unwrap(), b"<< /Contents (earlier) >>");
+        let older = with_stream_index(older, true);
         let index = ObjectIndex::new(&older);
         assert_eq!(index.array(array).unwrap(), b"4 0 R");
         assert!(find_from(index.dict(note).unwrap(), 0, b"(old)").is_some());
@@ -865,6 +910,7 @@ mod tests {
         bytes.extend_from_slice(
             b"5 0 obj\n[6 0 R]\nendobj\n6 0 obj\n<< /Contents (new) >>\nendobj\n",
         );
+        let bytes = with_stream_index(bytes, false);
         let index = ObjectIndex::new(&bytes);
         assert_eq!(index.array(array).unwrap(), b"6 0 R");
         assert_eq!(index.dict(note).unwrap(), b"<< /Contents (new) >>");

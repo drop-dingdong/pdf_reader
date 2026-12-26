@@ -1,13 +1,13 @@
-//! P4a：同对象号、同 generation 的正文增量更新。
-//!
-//! 只做一件事：复制目标注释字典、替换 `/Contents`，把新版本以
-//! `<num> <gen> obj … endobj` 追加到文件末尾，再追加经典 xref + trailer `/Prev`。
-//! 页对象和 `/Annots` 引用不动；原对象/ObjStm 不动。
+//! 通过追加 PDF 修订保存注释。新增对象从完整交叉引用链的安全上界开始分配。
+//! 已有对象仅更新注释正文、时间或页面的 /Annots，保留原对象号和 generation。
 
 use crate::pdf_dict::{field_range, fields, name_is};
 use crate::pdf_index::{
-    balanced_end, parse_ref_at, skip_space, trailer, ObjectIndex, PdfObjectRef,
+    balanced_end, parse_ref_at, skip_space, ObjectIndex, PdfObjectRef, Trailer,
 };
+
+mod verify;
+pub use verify::verify_incremental;
 
 /// 追加若干条正文更新；返回新字节。
 pub fn append_content_updates(
@@ -18,7 +18,19 @@ pub fn append_content_updates(
     if updates.is_empty() {
         return Ok(pdf.to_vec());
     }
-    append_indexed_content_updates(&ObjectIndex::new(pdf), updates, modified)
+    let index = ObjectIndex::new(pdf);
+    let annotations: std::collections::HashSet<_> = index
+        .annotation_index()?
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.visible_supported())
+        .filter_map(|entry| entry.reference)
+        .collect();
+    if updates.iter().any(|(r, _)| !annotations.contains(r)) {
+        return Err("正文更新目标不是可编辑的注释对象".into());
+    }
+    append_indexed_content_updates(&index, updates, modified)
 }
 
 /// 写回子进程已经用同一版字节核对了对象号，正文更新直接复用这份索引。
@@ -31,7 +43,7 @@ pub(crate) fn append_indexed_content_updates(
     if updates.is_empty() {
         return Ok(pdf.to_vec());
     }
-    let trailer = trailer(pdf)?;
+    let trailer = index.trailer()?;
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
         out.push(b'\n');
@@ -50,38 +62,7 @@ pub(crate) fn append_indexed_content_updates(
         entries.push((*reference, offset));
     }
 
-    entries.sort_by_key(|(reference, _)| (reference.num, reference.gen));
-    let xref_offset = out.len();
-    out.extend_from_slice(b"xref\n");
-    for (reference, offset) in &entries {
-        out.extend_from_slice(
-            format!(
-                "{} 1\n{:010} {:05} n \n",
-                reference.num, offset, reference.gen
-            )
-            .as_bytes(),
-        );
-    }
-    let max_number = entries
-        .iter()
-        .map(|(reference, _)| reference.num)
-        .max()
-        .unwrap_or(0);
-    // 原文件可能含比上一个 trailer /Size 更大的对象（例如 xref stream 自身）；
-    // 增量 xref 的 /Size 必须覆盖所有现存对象，否则 Adobe 等严格阅读器会拒绝。
-    let highest_existing = crate::pdf_index::highest_object_number(&out);
-    let size = trailer
-        .size
-        .max(max_number + 1)
-        .max(highest_existing.saturating_add(1));
-    out.extend_from_slice(
-        format!(
-            "trailer\n<</Size {size} /Root {} {} R /Prev {}>>\nstartxref\n{xref_offset}\n%%EOF\n",
-            trailer.root.num, trailer.root.gen, trailer.startxref
-        )
-        .as_bytes(),
-    );
-    Ok(out)
+    append_xref(trailer, out, entries)
 }
 
 /// 移除所有顶层正文和修改时间（包括转义和重复键），再写入唯一的新值。
@@ -135,6 +116,9 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
         };
         for entry in annots {
             if let Some(reference) = entry.reference {
+                if !entry.visible_supported() {
+                    continue;
+                }
                 locations.insert(reference, page);
                 if deleted.contains(&reference) {
                     if let Some(popup) = entry.popup {
@@ -150,7 +134,7 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
         }
     }
 
-    let trailer = trailer(pdf)?;
+    let trailer = index.trailer()?;
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
         out.push(b'\n');
@@ -177,32 +161,7 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
         entries.push((object.reference, offset));
     }
 
-    entries.sort_by_key(|(reference, _)| (reference.num, reference.gen));
-    let xref_offset = out.len();
-    out.extend_from_slice(b"xref\n");
-    for (reference, offset) in &entries {
-        out.extend_from_slice(
-            format!(
-                "{} 1\n{:010} {:05} n \n",
-                reference.num, offset, reference.gen
-            )
-            .as_bytes(),
-        );
-    }
-    let max_number = entries
-        .iter()
-        .map(|(reference, _)| reference.num)
-        .max()
-        .unwrap_or(0);
-    let size = trailer.size.max(max_number + 1);
-    out.extend_from_slice(
-        format!(
-            "trailer\n<</Size {size} /Root {} {} R /Prev {}>>\nstartxref\n{xref_offset}\n%%EOF\n",
-            trailer.root.num, trailer.root.gen, trailer.startxref
-        )
-        .as_bytes(),
-    );
-    Ok(out)
+    append_xref(trailer, out, entries)
 }
 
 fn rewrite_annots(
@@ -265,87 +224,20 @@ pub struct NewHighlight {
 
 /// 追加新高亮：分配对象号，写注释对象，复制页对象把 ref 加到 `/Annots`。
 pub fn append_new_highlights(pdf: &[u8], highlights: &[NewHighlight]) -> Result<Vec<u8>, String> {
-    if highlights.is_empty() {
-        return Ok(pdf.to_vec());
-    }
-    let index = ObjectIndex::new(pdf);
-    let pages = index.page_objects()?;
-    let trailer = trailer(pdf)?;
-    let next_object = trailer.size.max(
-        pages
-            .iter()
-            .map(|page| page.reference.num)
-            .max()
-            .unwrap_or(0)
-            + 1,
-    );
-    let mut out = pdf.to_vec();
-    if !out.ends_with(b"\n") {
-        out.push(b'\n');
-    }
-    let mut entries: Vec<(PdfObjectRef, usize)> = Vec::new();
-    let mut by_page: std::collections::BTreeMap<usize, Vec<PdfObjectRef>> =
-        std::collections::BTreeMap::new();
-
-    for (index, highlight) in highlights.iter().enumerate() {
-        let page = pages
-            .get(highlight.page as usize)
-            .ok_or_else(|| format!("页号 {} 越界", highlight.page))?;
-        let number = next_object + index as u32;
-        let offset = out.len();
-        let mut dict = format!(
-            "<</Type/Annot/Subtype/Highlight/Rect[{:.2} {:.2} {:.2} {:.2}]/QuadPoints[",
-            number_f32(highlight.rect.x),
-            number_f32(highlight.rect.y),
-            number_f32(highlight.rect.x + highlight.rect.width),
-            number_f32(highlight.rect.y + highlight.rect.height),
-        );
-        push_quad_points(&mut dict, &highlight.quads);
-        dict.push_str(&format!(
-            "]/C[{:.3} {:.3} {:.3}]/CA {:.3}/F 4",
-            highlight.color[0] as f32 / 255.0,
-            highlight.color[1] as f32 / 255.0,
-            highlight.color[2] as f32 / 255.0,
-            highlight.opacity.clamp(0.0, 1.0),
-        ));
-        if let Some(id) = highlight.id {
-            dict.push_str(&format!("/NM(pd-fr:{id})"));
-        }
-        if let Some(body) = &highlight.body {
-            dict.push_str(&format!("/Contents <{}>", utf16_hex(body)));
-        }
-        dict.push_str(&format!(
-            "/P {} {} R>>",
-            page.reference.num, page.reference.gen
-        ));
-        out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
-        out.extend_from_slice(dict.as_bytes());
-        out.extend_from_slice(b"\nendobj\n");
-        let reference = PdfObjectRef {
-            num: number,
-            gen: 0,
-        };
-        entries.push((reference, offset));
-        by_page
-            .entry(highlight.page as usize)
-            .or_default()
-            .push(reference);
-    }
-
-    for (page_index, refs) in by_page {
-        let page = &pages[page_index];
-        page.annots.as_ref().map_err(Clone::clone)?;
-        let new_dict = append_annots(&index, page.dict, &refs)?;
-        let offset = out.len();
-        out.extend_from_slice(
-            format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
-        );
-        out.extend_from_slice(&new_dict);
-        out.extend_from_slice(b"\nendobj\n");
-        entries.push((page.reference, offset));
-    }
-
-    append_xref(pdf, trailer, &mut out, entries)
+    let markups: Vec<_> = highlights
+        .iter()
+        .map(|h| NewMarkup {
+            page: h.page,
+            id: h.id,
+            rect: h.rect,
+            quads: h.quads.clone(),
+            kind: MarkupKind::Highlight,
+            color: h.color,
+            opacity: h.opacity,
+            body: h.body.clone(),
+        })
+        .collect();
+    append_new_markups(pdf, &markups)
 }
 
 fn append_annots(
@@ -362,14 +254,34 @@ fn append_annots(
     replace_annots(dict, range, &entries)
 }
 
-fn append_xref(
-    _pdf: &[u8],
-    trailer: crate::pdf_index::Trailer,
-    out: &mut Vec<u8>,
+impl Trailer {
+    pub(crate) fn allocate(&mut self) -> Result<u32, String> {
+        let number = self.size;
+        self.size = number.checked_add(1).ok_or("新增对象号溢出，已停止保存")?;
+        Ok(number)
+    }
+}
+
+pub(crate) fn append_xref(
+    trailer: Trailer,
+    mut out: Vec<u8>,
     mut entries: Vec<(PdfObjectRef, usize)>,
 ) -> Result<Vec<u8>, String> {
-    entries.sort_by_key(|(reference, _)| (reference.num, reference.gen));
-    entries.dedup_by_key(|(reference, _)| *reference);
+    entries.sort_by_key(|(reference, _)| reference.num);
+    if entries.is_empty()
+        || entries
+            .windows(2)
+            .any(|pair| pair[0].0.num == pair[1].0.num)
+    {
+        return Err("增量交叉引用表为空或对象号重复".into());
+    }
+    let size = trailer.size;
+    if entries
+        .iter()
+        .any(|(r, offset)| r.num == 0 || r.num >= size || *offset > u32::MAX as usize)
+    {
+        return Err("增量对象号或偏移越界".into());
+    }
     let xref_offset = out.len();
     out.extend_from_slice(b"xref\n");
     for (reference, offset) in &entries {
@@ -381,20 +293,38 @@ fn append_xref(
             .as_bytes(),
         );
     }
-    let max_number = entries
-        .iter()
-        .map(|(reference, _)| reference.num)
-        .max()
-        .unwrap_or(0);
-    let size = trailer.size.max(max_number + 1);
     out.extend_from_slice(
         format!(
-            "trailer\n<</Size {size} /Root {} {} R /Prev {}>>\nstartxref\n{xref_offset}\n%%EOF\n",
+            "trailer\n<</Size {size} /Root {} {} R /Prev {}",
             trailer.root.num, trailer.root.gen, trailer.startxref
         )
         .as_bytes(),
     );
-    Ok(std::mem::take(out))
+    if let Some((num, gen)) = trailer.info {
+        out.extend_from_slice(format!(" /Info {num} {gen} R").as_bytes());
+    }
+    if let Some(id) = trailer.id {
+        use sha2::{Digest, Sha256};
+        // /ID 第一项标识文档，第二项随修订变化。只计算上一版标识和本次追加的数据。
+        let start = entries
+            .iter()
+            .map(|(_, offset)| *offset)
+            .min()
+            .ok_or("缺少增量对象")?;
+        let hash = Sha256::new()
+            .chain_update(&id)
+            .chain_update(&out[start..])
+            .finalize();
+        out.extend_from_slice(b" /ID [");
+        out.extend_from_slice(crate::pdf_compact::permanent_id(&id)?);
+        out.extend_from_slice(b" <");
+        for byte in &hash[..16] {
+            out.extend_from_slice(format!("{byte:02X}").as_bytes());
+        }
+        out.extend_from_slice(b">]");
+    }
+    out.extend_from_slice(format!(">>\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes());
+    Ok(out)
 }
 
 fn number_f32(value: f32) -> f32 {
@@ -485,15 +415,7 @@ pub fn append_new_annotations(
     }
     let index = ObjectIndex::new(pdf);
     let pages = index.page_objects()?;
-    let trailer = trailer(pdf)?;
-    let mut next_object = trailer.size.max(
-        pages
-            .iter()
-            .map(|page| page.reference.num)
-            .max()
-            .unwrap_or(0)
-            + 1,
-    );
+    let mut trailer = index.trailer()?;
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
         out.push(b'\n');
@@ -506,14 +428,11 @@ pub fn append_new_annotations(
         let page = pages
             .get(markup.page as usize)
             .ok_or_else(|| format!("页号 {} 越界", markup.page))?;
-        let annotation_number = next_object;
-        next_object += 1;
+        let annotation_number = trailer.allocate()?;
         let ap_number = if matches!(markup.kind, MarkupKind::Highlight) {
             None
         } else {
-            let number = next_object;
-            next_object += 1;
-            Some(number)
+            Some(trailer.allocate()?)
         };
 
         let display_rect = if markup.kind == MarkupKind::Underline {
@@ -624,10 +543,8 @@ pub fn append_new_annotations(
         let page = pages
             .get(ink.page as usize)
             .ok_or_else(|| format!("页号 {} 越界", ink.page))?;
-        let annotation_number = next_object;
-        next_object += 1;
-        let ap_number = next_object;
-        next_object += 1;
+        let annotation_number = trailer.allocate()?;
+        let ap_number = trailer.allocate()?;
         let half = ink.width.max(0.0) * 0.5;
         let bbox = pdfcore::prelude::Rect::new(
             ink.rect.x - half,
@@ -755,8 +672,7 @@ pub fn append_new_annotations(
         let page = pages
             .get(note.page as usize)
             .ok_or_else(|| format!("页号 {} 越界", note.page))?;
-        let annotation_number = next_object;
-        next_object += 1;
+        let annotation_number = trailer.allocate()?;
         let info = note
             .id
             .and_then(|id| meta.get(&id))
@@ -825,150 +741,12 @@ pub fn append_new_annotations(
         entries.push((page.reference, offset));
     }
 
-    append_xref(pdf, trailer, &mut out, entries)
+    append_xref(trailer, out, entries)
 }
 
 /// 追加新高亮/下划线/删除线：注释对象 + 可选 AP Form + 页 /Annots + xref。
 pub fn append_new_markups(pdf: &[u8], markups: &[NewMarkup]) -> Result<Vec<u8>, String> {
-    if markups.is_empty() {
-        return Ok(pdf.to_vec());
-    }
-    let index = ObjectIndex::new(pdf);
-    let pages = index.page_objects()?;
-    let trailer = trailer(pdf)?;
-    let mut next_object = trailer.size.max(
-        pages
-            .iter()
-            .map(|page| page.reference.num)
-            .max()
-            .unwrap_or(0)
-            + 1,
-    );
-    let mut out = pdf.to_vec();
-    if !out.ends_with(b"\n") {
-        out.push(b'\n');
-    }
-    let mut entries: Vec<(PdfObjectRef, usize)> = Vec::new();
-    let mut by_page: std::collections::BTreeMap<usize, Vec<PdfObjectRef>> =
-        std::collections::BTreeMap::new();
-
-    for markup in markups {
-        let page = pages
-            .get(markup.page as usize)
-            .ok_or_else(|| format!("页号 {} 越界", markup.page))?;
-        let annotation_number = next_object;
-        next_object += 1;
-        let ap_number = if matches!(markup.kind, MarkupKind::Highlight) {
-            None
-        } else {
-            let number = next_object;
-            next_object += 1;
-            Some(number)
-        };
-
-        let display_rect = if markup.kind == MarkupKind::Underline {
-            let gap = pdfcore::annotation::UNDERLINE_GAP
-                + pdfcore::annotation::TEXT_MARK_LINE_WIDTH * 0.5;
-            pdfcore::prelude::Rect::new(
-                markup.rect.x,
-                markup.rect.y - gap,
-                markup.rect.width,
-                markup.rect.height + gap,
-            )
-        } else {
-            markup.rect
-        };
-        if let Some(ap_number) = ap_number {
-            let content = if markup.kind == MarkupKind::Underline {
-                lines_content(&markup.quads, false, markup.color, markup.opacity)
-            } else {
-                lines_content(&markup.quads, true, markup.color, markup.opacity)
-            };
-            let ap = format!(
-                "<</Type/XObject/Subtype/Form/FormType 1/BBox[{:.2} {:.2} {:.2} {:.2}]/Matrix[1 0 0 1 0 0]/Resources<<>>/Length {}>>\nstream\n{}\nendstream\nendobj\n",
-                number_f32(display_rect.x),
-                number_f32(display_rect.y),
-                number_f32(display_rect.x + display_rect.width),
-                number_f32(display_rect.y + display_rect.height),
-                content.len(),
-                content
-            );
-            let offset = out.len();
-            out.extend_from_slice(format!("{ap_number} 0 obj\n").as_bytes());
-            out.extend_from_slice(ap.as_bytes());
-            entries.push((
-                PdfObjectRef {
-                    num: ap_number,
-                    gen: 0,
-                },
-                offset,
-            ));
-        }
-
-        let subtype = match markup.kind {
-            MarkupKind::Highlight => "Highlight",
-            MarkupKind::Underline => "Underline",
-            MarkupKind::StrikeOut => "StrikeOut",
-        };
-        let mut dict = format!(
-            "<</Type/Annot/Subtype/{subtype}/Rect[{:.2} {:.2} {:.2} {:.2}]/QuadPoints[",
-            number_f32(display_rect.x),
-            number_f32(display_rect.y),
-            number_f32(display_rect.x + display_rect.width),
-            number_f32(display_rect.y + display_rect.height),
-        );
-        push_quad_points(&mut dict, &markup.quads);
-        dict.push_str(&format!(
-            "]/C[{:.3} {:.3} {:.3}]/CA {:.3}/F 4",
-            markup.color[0] as f32 / 255.0,
-            markup.color[1] as f32 / 255.0,
-            markup.color[2] as f32 / 255.0,
-            markup.opacity.clamp(0.0, 1.0),
-        ));
-        if let Some(id) = markup.id {
-            dict.push_str(&format!("/NM(pd-fr:{id})"));
-        }
-        if let Some(body) = &markup.body {
-            dict.push_str(&format!("/Contents <{}>", utf16_hex(body)));
-        }
-        let date = pdf_date_now();
-        dict.push_str(&format!("/M ({date})/CreationDate ({date})"));
-        if let Some(ap_number) = ap_number {
-            dict.push_str(&format!("/AP<</N {ap_number} 0 R>>"));
-        }
-        dict.push_str(&format!(
-            "/P {} {} R>>",
-            page.reference.num, page.reference.gen
-        ));
-        let offset = out.len();
-        out.extend_from_slice(format!("{annotation_number} 0 obj\n").as_bytes());
-        out.extend_from_slice(dict.as_bytes());
-        out.extend_from_slice(b"\nendobj\n");
-        let reference = PdfObjectRef {
-            num: annotation_number,
-            gen: 0,
-        };
-        entries.push((reference, offset));
-        by_page
-            .entry(markup.page as usize)
-            .or_default()
-            .push(reference);
-    }
-
-    for (page_index, refs) in by_page {
-        let page = &pages[page_index];
-        page.annots.as_ref().map_err(Clone::clone)?;
-        let new_dict = append_annots(&index, page.dict, &refs)?;
-        let offset = out.len();
-        out.extend_from_slice(
-            format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
-        );
-        out.extend_from_slice(&new_dict);
-        out.extend_from_slice(b"\nendobj\n");
-        entries.push((page.reference, offset));
-    }
-
-    append_xref(pdf, trailer, &mut out, entries)
+    append_new_annotations(pdf, markups, &[], &[], &Default::default())
 }
 
 fn lines_content(
@@ -1026,157 +804,7 @@ pub struct NewInk {
 
 /// 追加新墨迹：注释对象 + Form AP（路径描边）+ 页 /Annots + xref。
 pub fn append_new_inks(pdf: &[u8], inks: &[NewInk]) -> Result<Vec<u8>, String> {
-    if inks.is_empty() {
-        return Ok(pdf.to_vec());
-    }
-    let index = ObjectIndex::new(pdf);
-    let pages = index.page_objects()?;
-    let trailer = trailer(pdf)?;
-    let mut next_object = trailer.size.max(
-        pages
-            .iter()
-            .map(|page| page.reference.num)
-            .max()
-            .unwrap_or(0)
-            + 1,
-    );
-    let mut out = pdf.to_vec();
-    if !out.ends_with(b"\n") {
-        out.push(b'\n');
-    }
-    let mut entries: Vec<(PdfObjectRef, usize)> = Vec::new();
-    let mut by_page: std::collections::BTreeMap<usize, Vec<PdfObjectRef>> =
-        std::collections::BTreeMap::new();
-
-    for ink in inks {
-        let page = pages
-            .get(ink.page as usize)
-            .ok_or_else(|| format!("页号 {} 越界", ink.page))?;
-        let annotation_number = next_object;
-        next_object += 1;
-        let ap_number = next_object;
-        next_object += 1;
-        let half = ink.width.max(0.0) * 0.5;
-        let bbox = pdfcore::prelude::Rect::new(
-            ink.rect.x - half,
-            ink.rect.y - half,
-            ink.rect.width + ink.width,
-            ink.rect.height + ink.width,
-        );
-        let alpha = ink.opacity.clamp(0.0, 1.0);
-        let mut content = format!(
-            "q {:.3} {:.3} {:.3} RG {:.2} w 1 J 1 j {:.3} CA {:.3} ca",
-            ink.color[0] as f32 / 255.0,
-            ink.color[1] as f32 / 255.0,
-            ink.color[2] as f32 / 255.0,
-            ink.width.max(0.1),
-            alpha,
-            alpha
-        );
-        if let Some(first) = ink.points.first() {
-            content.push_str(&format!(
-                " {:.2} {:.2} m",
-                number_f32(first.x),
-                number_f32(first.y)
-            ));
-            for point in &ink.points[1..] {
-                content.push_str(&format!(
-                    " {:.2} {:.2} l",
-                    number_f32(point.x),
-                    number_f32(point.y)
-                ));
-            }
-            content.push_str(" S Q");
-        } else {
-            content = "q Q".to_string();
-        }
-        let ap = format!(
-            "<</Type/XObject/Subtype/Form/FormType 1/BBox[{:.2} {:.2} {:.2} {:.2}]/Matrix[1 0 0 1 0 0]/Resources<</ExtGState<</GS<</Type/ExtGState/CA {:.3}/ca {:.3}>>>>>>/Length {}>>\nstream\n{}\nendstream\nendobj\n",
-            number_f32(bbox.x),
-            number_f32(bbox.y),
-            number_f32(bbox.x + bbox.width),
-            number_f32(bbox.y + bbox.height),
-            alpha,
-            alpha,
-            content.len(),
-            content
-        );
-        let offset = out.len();
-        out.extend_from_slice(format!("{ap_number} 0 obj\n").as_bytes());
-        out.extend_from_slice(ap.as_bytes());
-        entries.push((
-            PdfObjectRef {
-                num: ap_number,
-                gen: 0,
-            },
-            offset,
-        ));
-
-        let mut ink_list = String::from("[");
-        for (i, point) in ink.points.iter().enumerate() {
-            if i > 0 {
-                ink_list.push(' ');
-            }
-            ink_list.push_str(&format!(
-                "{:.2} {:.2}",
-                number_f32(point.x),
-                number_f32(point.y)
-            ));
-        }
-        ink_list.push(']');
-        let mut dict = format!(
-            "<</Type/Annot/Subtype/Ink/Rect[{:.2} {:.2} {:.2} {:.2}]/InkList[{}]/C[{:.3} {:.3} {:.3}]/CA {:.3}/Border[0 0 {:.2}]/F 4/AP<</N {ap_number} 0 R>>",
-            number_f32(ink.rect.x),
-            number_f32(ink.rect.y),
-            number_f32(ink.rect.x + ink.rect.width),
-            number_f32(ink.rect.y + ink.rect.height),
-            ink_list,
-            ink.color[0] as f32 / 255.0,
-            ink.color[1] as f32 / 255.0,
-            ink.color[2] as f32 / 255.0,
-            alpha,
-            ink.width.max(0.1)
-        );
-        if let Some(id) = ink.id {
-            dict.push_str(&format!("/NM(pd-fr:{id})"));
-        }
-        if let Some(body) = &ink.body {
-            dict.push_str(&format!("/Contents <{}>", utf16_hex(body)));
-        }
-        let date = pdf_date_now();
-        dict.push_str(&format!("/M ({date})/CreationDate ({date})"));
-        dict.push_str(&format!(
-            "/P {} {} R>>",
-            page.reference.num, page.reference.gen
-        ));
-        let offset = out.len();
-        out.extend_from_slice(format!("{annotation_number} 0 obj\n").as_bytes());
-        out.extend_from_slice(dict.as_bytes());
-        out.extend_from_slice(b"\nendobj\n");
-        let reference = PdfObjectRef {
-            num: annotation_number,
-            gen: 0,
-        };
-        entries.push((reference, offset));
-        by_page
-            .entry(ink.page as usize)
-            .or_default()
-            .push(reference);
-    }
-
-    for (page_index, refs) in by_page {
-        let page = &pages[page_index];
-        page.annots.as_ref().map_err(Clone::clone)?;
-        let new_dict = append_annots(&index, page.dict, &refs)?;
-        let offset = out.len();
-        out.extend_from_slice(
-            format!("{} {} obj\n", page.reference.num, page.reference.gen).as_bytes(),
-        );
-        out.extend_from_slice(&new_dict);
-        out.extend_from_slice(b"\nendobj\n");
-        entries.push((page.reference, offset));
-    }
-    append_xref(pdf, trailer, &mut out, entries)
+    append_new_annotations(pdf, &[], inks, &[], &Default::default())
 }
 
 /// 一条注释的元数据（作者与时间）。写回时按注释 id / 对象号查表。
@@ -1363,7 +991,7 @@ fn patch_page_annotations(
     }
     let index = ObjectIndex::new(pdf);
     let pages = index.page_objects()?;
-    let trailer = trailer(pdf)?;
+    let trailer = index.trailer()?;
     let mut out = pdf.to_vec();
     if !out.ends_with(b"\n") {
         out.push(b'\n');
@@ -1452,12 +1080,15 @@ fn patch_page_annotations(
         out.extend_from_slice(b"\nendobj\n");
         entries.push((page.reference, offset));
     }
-    append_xref(pdf, trailer, &mut out, entries)
+    append_xref(trailer, out, entries)
 }
 
 type AnnotsEntries = (Vec<Vec<u8>>, (usize, usize));
 
-fn annots_entries(index: &ObjectIndex<'_>, dict: &[u8]) -> Result<AnnotsEntries, String> {
+pub(crate) fn annots_entries(
+    index: &ObjectIndex<'_>,
+    dict: &[u8],
+) -> Result<AnnotsEntries, String> {
     let Some(range) = field_range(dict, b"Annots")? else {
         let insert = dict.len() - 2;
         return Ok((Vec::new(), (insert, insert)));
@@ -1477,7 +1108,7 @@ fn annots_entries(index: &ObjectIndex<'_>, dict: &[u8]) -> Result<AnnotsEntries,
     Ok((split_entries(array)?, (range.start, range.end)))
 }
 
-fn replace_annots(
+pub(crate) fn replace_annots(
     dict: &[u8],
     range: (usize, usize),
     entries: &[Vec<u8>],

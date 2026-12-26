@@ -245,7 +245,7 @@ fn is_object_stream(object: &[u8]) -> bool {
 
 /// 一个对象号在最新修订里的定义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Entry {
+pub(crate) enum Entry {
     /// 空闲（被删除）。
     Free,
     /// 直接对象：文件偏移 + generation。
@@ -256,45 +256,58 @@ enum Entry {
 
 /// 沿 xref 链解析出来的整份目录。
 #[derive(Debug, Default, Clone)]
-struct Parsed {
-    entries: BTreeMap<u32, Entry>,
-    root: Option<(u32, u16)>,
-    info: Option<(u32, u16)>,
-    id: Option<Vec<u8>>,
-    size_hint: u32,
-    encrypted: bool,
+pub(crate) struct Parsed {
+    pub(crate) startxref: usize,
+    pub(crate) entries: BTreeMap<u32, Entry>,
+    pub(crate) root: Option<(u32, u16)>,
+    pub(crate) info: Option<(u32, u16)>,
+    pub(crate) id: Option<Vec<u8>>,
+    pub(crate) size_hint: u32,
+    pub(crate) encrypted: bool,
     dropped: u32,
 }
 
 impl Parsed {
-    fn parse(pdf: &[u8]) -> Result<Self, CompactError> {
+    pub(crate) fn parse(pdf: &[u8]) -> Result<Self, CompactError> {
         let start = last_startxref(pdf)
             .ok_or_else(|| CompactError::Invalid("找不到 startxref".to_string()))?;
-        let mut parsed = Parsed::default();
+        let mut parsed = Parsed {
+            startxref: start,
+            ..Default::default()
+        };
         let mut visited = HashSet::new();
         // 当前修订 → 它的 /XRefStm（同一修订，hybrid 文件）→ /Prev（更旧）。
         let mut pending = vec![start];
         while let Some(offset) = pending.pop() {
             if !visited.insert(offset) {
-                continue;
+                return Err(CompactError::Invalid("xref 的 /Prev 形成循环".into()));
             }
             if visited.len() > MAX_SECTIONS {
                 return Err(CompactError::Invalid("xref 链过长".to_string()));
             }
             let mut section = parse_section(pdf, offset)?;
+            section.check_unique()?;
             // hybrid-reference：经典表只覆盖未压缩对象，压缩对象在同一修订的
             // xref 流里；两者合并时**非 free 优先**，再一起参与"新修订优先"。
             if let Some(xrefstm) = section.xrefstm {
-                if xrefstm != offset {
-                    let extra = parse_section(pdf, xrefstm)?;
-                    for (number, entry) in extra.entries {
-                        match section.entries.iter_mut().find(|(num, _)| *num == number) {
-                            Some(slot) if matches!(slot.1, Entry::Free) => slot.1 = entry,
-                            Some(_) => {}
-                            None => section.entries.push((number, entry)),
-                        }
+                if xrefstm == offset {
+                    return Err(CompactError::Invalid("/XRefStm 指向自身".into()));
+                }
+                if xrefstm >= pdf.len() {
+                    return Err(CompactError::Invalid("/XRefStm 偏移越界".into()));
+                }
+                let extra = parse_xref_stream(pdf, xrefstm)?;
+                extra.check_unique()?;
+                section.size = section.size.max(extra.size);
+                section.encrypt |= extra.encrypt;
+                let mut merged: BTreeMap<_, _> = section.entries.into_iter().collect();
+                for (number, entry) in extra.entries {
+                    let slot = merged.entry(number).or_insert(Entry::Free);
+                    if *slot == Entry::Free {
+                        *slot = entry;
                     }
                 }
+                section.entries = merged.into_iter().collect();
             }
             if parsed.root.is_none() {
                 parsed.root = section.root;
@@ -329,6 +342,89 @@ impl Parsed {
         }
         Ok(parsed)
     }
+}
+
+/// 本程序追加的每一段都是经典表，必须一路回到打开时的 startxref。
+/// 逐段核对，避免最后一段掩盖前一段的编号碰撞。返回所有被重新定义的旧对象。
+pub(crate) fn appended_objects(
+    pdf: &[u8],
+    original_len: usize,
+    base: crate::pdf_index::Trailer,
+) -> Result<Vec<(crate::pdf_index::PdfObjectRef, &[u8])>, String> {
+    use crate::pdf_index::PdfObjectRef;
+    let mut at = last_startxref(pdf).ok_or("暂存文件缺少 startxref")?;
+    let mut sections = Vec::new();
+    while at != base.startxref {
+        if at < original_len
+            || !pdf.get(at..).is_some_and(|tail| tail.starts_with(b"xref"))
+            || sections.len() >= MAX_SECTIONS
+        {
+            return Err("增量交叉引用链未接回源文件".into());
+        }
+        let section = parse_classic(pdf, at).map_err(|e| e.to_string())?;
+        let prev = section.prev.ok_or("增量修订缺少 /Prev")?;
+        if prev >= at
+            || section.xrefstm.is_some()
+            || section.encrypt
+            || section.root != Some((base.root.num, base.root.gen))
+        {
+            return Err("增量修订改变了文档根、加密状态或引用链".into());
+        }
+        if section.info != base.info
+            || section.id.as_deref().map(permanent_id).transpose()?
+                != base.id.as_deref().map(permanent_id).transpose()?
+        {
+            return Err("增量修订改变了文档信息引用或永久标识".into());
+        }
+        sections.push((at, section));
+        at = prev;
+    }
+    if sections.is_empty() && pdf.len() != original_len {
+        return Err("增量写回没有有效的新修订".into());
+    }
+    let mut previous_end = original_len;
+    let mut size = base.size;
+    let mut changed = Vec::new();
+    for (xref, section) in sections.into_iter().rev() {
+        let mut seen = HashSet::new();
+        if section.size < size || section.entries.is_empty() {
+            return Err("增量修订的 /Size 缩小或没有条目".into());
+        }
+        for (num, entry) in section.entries {
+            let Entry::InFile { gen, offset } = entry else {
+                return Err("增量修订释放了对象".into());
+            };
+            if !seen.insert(num)
+                || num >= section.size
+                || (offset as usize) < previous_end
+                || offset as usize >= xref
+            {
+                return Err(format!("增量对象 {num} 重复、超出 /Size 或偏移无效"));
+            }
+            let raw = &pdf[offset as usize..xref];
+            let header = format!("{num} {gen} obj\n");
+            let body = raw
+                .strip_prefix(header.as_bytes())
+                .ok_or("增量对象头与交叉引用表不一致")?;
+            if num >= size {
+                if gen != 0 {
+                    return Err("新增对象的 generation 非零".into());
+                }
+                continue;
+            }
+            if num >= base.size || !body.starts_with(b"<<") {
+                return Err(format!("增量修订意外覆盖对象 {num}"));
+            }
+            let end = balanced_end(body, 0).ok_or("改写对象字典不完整")?;
+            if !body[end..].starts_with(b"\nendobj\n") {
+                return Err("改写对象包含意外的流或其他数据".into());
+            }
+            changed.push((PdfObjectRef { num, gen }, &body[..end]));
+        }
+        previous_end = xref;
+        size = section.size;
+    }
+    Ok(changed)
 }
 
 /// 一个 xref 段（经典表或流）解析出来的一次性数据。
@@ -387,10 +483,13 @@ fn parse_classic(pdf: &[u8], offset: usize) -> Result<Section, CompactError> {
                 .get(cursor)
                 .ok_or_else(|| CompactError::Invalid("xref 条目被截断".to_string()))?;
             cursor += 1;
-            let number = start as u32 + index as u32;
+            let number = start
+                .checked_add(index)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(CompactError::TooLarge)?;
             let entry = match kind {
                 b'n' => Entry::InFile {
-                    gen: u16::try_from(gen).unwrap_or(0),
+                    gen: u16::try_from(gen).map_err(|_| CompactError::TooLarge)?,
                     offset: u32::try_from(field).map_err(|_| CompactError::TooLarge)?,
                 },
                 b'f' => Entry::Free,
@@ -410,20 +509,71 @@ fn parse_classic(pdf: &[u8], offset: usize) -> Result<Section, CompactError> {
         let dict_end = balanced_end(pdf, dict_start)
             .ok_or_else(|| CompactError::Invalid("trailer 字典不完整".to_string()))?;
         let dict = &pdf[dict_start..dict_end];
-        section.root = parse_ref(dict, b"/Root");
-        section.info = parse_ref(dict, b"/Info");
-        section.id = parse_id(dict);
-        section.size = dict_number(dict, b"/Size").unwrap_or(0) as u32;
-        section.encrypt = find_from(dict, 0, b"/Encrypt").is_some();
-        section.prev = dict_number(dict, b"/Prev").map(|value| value as usize);
-        section.xrefstm = dict_number(dict, b"/XRefStm").map(|value| value as usize);
+        section.read_trailer(dict)?;
+    } else {
+        return Err(CompactError::Invalid("缺少 trailer 字典".into()));
     }
     Ok(section)
 }
 
+impl Section {
+    fn check_unique(&self) -> Result<(), CompactError> {
+        let mut seen = HashSet::new();
+        if self.entries.iter().any(|(num, _)| !seen.insert(*num)) {
+            return Err(CompactError::Invalid("交叉引用段中有重复对象号".into()));
+        }
+        Ok(())
+    }
+
+    // 只接受当前段顶层的键。字符串、嵌套字典和其他修订中的同名字段不能参与寻址。
+    fn read_trailer(&mut self, dict: &[u8]) -> Result<(), CompactError> {
+        use crate::pdf_dict::{fields, unique_range};
+        let fields = fields(dict).map_err(CompactError::Invalid)?;
+        let value = |key| {
+            unique_range(&fields, key)
+                .map(|range| range.map(|r| &dict[r]))
+                .map_err(CompactError::Invalid)
+        };
+        let number = |key| {
+            value(key)?
+                .map(|bytes| {
+                    std::str::from_utf8(bytes)
+                        .ok()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .ok_or_else(|| {
+                            CompactError::Invalid(format!(
+                                "/{} 不是有效整数",
+                                String::from_utf8_lossy(key)
+                            ))
+                        })
+                })
+                .transpose()
+        };
+        self.size = u32::try_from(
+            number(b"Size")?.ok_or_else(|| CompactError::Invalid("缺少 /Size".into()))?,
+        )
+        .map_err(|_| CompactError::TooLarge)?;
+        self.prev = number(b"Prev")?;
+        self.xrefstm = number(b"XRefStm")?;
+        self.encrypt = value(b"Encrypt")?.is_some();
+        if let Some(raw) = value(b"Root")? {
+            let r = crate::pdf_index::parse_ref_at(raw, &mut 0)
+                .ok_or_else(|| CompactError::Invalid("/Root 引用无效".into()))?;
+            self.root = Some((r.num, r.gen));
+        }
+        if let Some(raw) = value(b"Info")?.filter(|v| *v != b"null") {
+            let r = crate::pdf_index::parse_ref_at(raw, &mut 0)
+                .ok_or_else(|| CompactError::Invalid("/Info 引用无效".into()))?;
+            self.info = Some((r.num, r.gen));
+        }
+        self.id = value(b"ID")?.filter(|v| *v != b"null").map(<[u8]>::to_vec);
+        Ok(())
+    }
+}
+
 fn parse_xref_stream(pdf: &[u8], offset: usize) -> Result<Section, CompactError> {
     let mut cursor = offset;
-    let _number = parse_uint(pdf, &mut cursor)
+    let stream_number = parse_uint(pdf, &mut cursor)
         .ok_or_else(|| CompactError::Invalid("xref 流缺对象号".to_string()))?;
     let _gen = parse_uint(pdf, &mut cursor)
         .ok_or_else(|| CompactError::Invalid("xref 流缺 generation".to_string()))?;
@@ -441,18 +591,35 @@ fn parse_xref_stream(pdf: &[u8], offset: usize) -> Result<Section, CompactError>
     let dict_end = balanced_end(pdf, cursor)
         .ok_or_else(|| CompactError::Invalid("xref 流字典不完整".to_string()))?;
     let dict = pdf[cursor..dict_end].to_vec();
+    let kind = crate::pdf_dict::field_range(&dict, b"Type").map_err(CompactError::Invalid)?;
+    if !kind.is_some_and(|r| &dict[r] == b"/XRef") {
+        return Err(CompactError::Invalid("交叉引用流缺少 /Type /XRef".into()));
+    }
 
     let widths = parse_int_array(&dict, b"/W")
         .ok_or_else(|| CompactError::Invalid("xref 流缺 /W".to_string()))?;
-    if widths.len() < 3 || widths[..3].iter().any(|w| *w > 8) {
+    if widths.len() != 3 || widths == [0, 0, 0] || widths.iter().any(|w| *w > 8) {
         return Err(CompactError::Invalid("/W 不合法".to_string()));
     }
-    let size = dict_number(&dict, b"/Size")
-        .ok_or_else(|| CompactError::Invalid("xref 流缺 /Size".to_string()))? as u32;
-    let indexes = match parse_int_array(&dict, b"/Index") {
-        Some(values) if values.len() >= 2 => values,
-        _ => vec![0, size as usize],
+    let mut section = Section::default();
+    section.read_trailer(&dict)?;
+    let indexes = if crate::pdf_dict::field_range(&dict, b"Index")
+        .map_err(CompactError::Invalid)?
+        .is_some()
+    {
+        parse_int_array(&dict, b"/Index")
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| CompactError::Invalid("/Index 无效".into()))?
+    } else {
+        vec![0, section.size as usize]
     };
+    // xref 流可能没有给自己登记条目。
+    section.size = section.size.max(
+        u32::try_from(stream_number)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or(CompactError::TooLarge)?,
+    );
     if indexes.len() % 2 != 0 {
         return Err(CompactError::Invalid("/Index 长度不是偶数".to_string()));
     }
@@ -466,9 +633,12 @@ fn parse_xref_stream(pdf: &[u8], offset: usize) -> Result<Section, CompactError>
     }
 
     // 流数据：优先用 /Length；间接 /Length 就退回 endstream。
-    let stream_start = find_from(pdf, dict_end, b"stream")
-        .ok_or_else(|| CompactError::Invalid("xref 流缺 stream 关键字".to_string()))?
-        + b"stream".len();
+    let mut cursor = dict_end;
+    skip_space(pdf, &mut cursor);
+    if !pdf[cursor..].starts_with(b"stream") {
+        return Err(CompactError::Invalid("xref 流缺 stream 关键字".into()));
+    }
+    let stream_start = cursor + b"stream".len();
     let data_start = skip_eol(pdf, stream_start);
     let length = match dict_number(&dict, b"/Length") {
         Some(length) => length as usize,
@@ -483,15 +653,6 @@ fn parse_xref_stream(pdf: &[u8], offset: usize) -> Result<Section, CompactError>
     let raw = &pdf[data_start..data_end];
     let row_width: usize = widths[..3].iter().sum();
     let data = decode_xref_data(&dict, raw, row_width)?;
-    let mut section = Section {
-        root: parse_ref(&dict, b"/Root"),
-        info: parse_ref(&dict, b"/Info"),
-        id: parse_id(&dict),
-        size,
-        encrypt: find_from(&dict, 0, b"/Encrypt").is_some(),
-        prev: dict_number(&dict, b"/Prev").map(|value| value as usize),
-        ..Default::default()
-    };
     let mut cursor = 0usize;
     for chunk in indexes.chunks(2) {
         let start = chunk[0];
@@ -503,17 +664,18 @@ fn parse_xref_stream(pdf: &[u8], offset: usize) -> Result<Section, CompactError>
             let kind = if widths[0] == 0 {
                 1u8
             } else {
-                read_field(&data[cursor..], widths[0]) as u8
+                u8::try_from(read_field(&data[cursor..], widths[0]))
+                    .map_err(|_| CompactError::TooLarge)?
             };
             let field2 = read_field(&data[cursor + widths[0]..], widths[1]);
             let field3 = read_field(&data[cursor + widths[0] + widths[1]..], widths[2]);
             cursor += row_width;
-            let number = start + index;
+            let number = start.checked_add(index).ok_or(CompactError::TooLarge)?;
             let number = u32::try_from(number).map_err(|_| CompactError::TooLarge)?;
             let entry = match kind {
                 0 => Entry::Free,
                 1 => Entry::InFile {
-                    gen: u16::try_from(field3).unwrap_or(0),
+                    gen: u16::try_from(field3).map_err(|_| CompactError::TooLarge)?,
                     offset: u32::try_from(field2).map_err(|_| CompactError::TooLarge)?,
                 },
                 2 => Entry::InStream {
@@ -656,18 +818,13 @@ fn skip_eol(bytes: &[u8], mut index: usize) -> usize {
 }
 
 fn last_startxref(pdf: &[u8]) -> Option<usize> {
-    let mut found = None;
-    let mut from = 0;
-    while let Some(index) = find_from(pdf, from, b"startxref") {
-        found = Some(index + b"startxref".len());
-        from = index + b"startxref".len();
-    }
-    let mut cursor = found?;
+    let key = b"startxref";
+    let mut cursor = pdf.windows(key.len()).rposition(|w| w == key)? + key.len();
     skip_space(pdf, &mut cursor);
     parse_uint(pdf, &mut cursor)
 }
 
-fn parse_uint(pdf: &[u8], cursor: &mut usize) -> Option<usize> {
+pub(crate) fn parse_uint(pdf: &[u8], cursor: &mut usize) -> Option<usize> {
     skip_space(pdf, cursor);
     let start = *cursor;
     while *cursor < pdf.len() && pdf[*cursor].is_ascii_digit() {
@@ -741,22 +898,24 @@ fn parse_ref(dict: &[u8], key: &[u8]) -> Option<(u32, u16)> {
     None
 }
 
-/// 字典里的 `/ID [<..><..>]`（原样保留字节）。
-fn parse_id(dict: &[u8]) -> Option<Vec<u8>> {
-    let index = find_from(dict, 0, b"/ID")? + b"/ID".len();
-    let mut cursor = index;
-    skip_space(dict, &mut cursor);
-    if dict.get(cursor) != Some(&b'[') {
-        return None;
+/// 保留第一项的原始编码，包括文字字符串中的转义。
+pub(crate) fn permanent_id(array: &[u8]) -> Result<&[u8], String> {
+    let raw = array
+        .strip_prefix(b"[")
+        .and_then(|v| v.strip_suffix(b"]"))
+        .ok_or("无效的文档 /ID")?;
+    let mut at = 0;
+    skip_space(raw, &mut at);
+    if !matches!(raw.get(at), Some(b'(' | b'<')) || raw[at..].starts_with(b"<<") {
+        return Err("无效的文档标识".into());
     }
-    let end = balanced_end(dict, cursor)?;
-    Some(dict[cursor..end].to_vec())
+    let end = balanced_end(raw, at).ok_or("文档标识不完整")?;
+    Ok(&raw[at..end])
 }
 
 /// 字典里的整数数组（`/W [1 4 2]`、`/Index [0 5 7 2]`）。
 fn parse_int_array(dict: &[u8], key: &[u8]) -> Option<Vec<usize>> {
-    let index = find_from(dict, 0, key)? + key.len();
-    let mut cursor = index;
+    let mut cursor = crate::pdf_dict::field_range(dict, &key[1..]).ok()??.start;
     skip_space(dict, &mut cursor);
     if dict.get(cursor) != Some(&b'[') {
         return None;
@@ -775,13 +934,13 @@ fn parse_int_array(dict: &[u8], key: &[u8]) -> Option<Vec<usize>> {
     Some(values)
 }
 
-/// 从对象起点到 `endobj` 结束的字节范围（含对象头与 `endobj`）。
-fn object_span(
+/// 按交叉引用条目的偏移定位，核对对象号和 generation。
+pub(crate) fn object_body_start(
     pdf: &[u8],
     number: u32,
     generation: u16,
     offset: u32,
-) -> Result<(usize, usize), CompactError> {
+) -> Result<usize, CompactError> {
     let start = offset as usize;
     if start >= pdf.len() {
         return Err(CompactError::Invalid(format!(
@@ -807,6 +966,18 @@ fn object_span(
     }
     cursor += 3;
     skip_space(pdf, &mut cursor);
+    Ok(cursor)
+}
+
+/// 从对象起点到 `endobj` 结束的字节范围（含对象头与 `endobj`）。
+fn object_span(
+    pdf: &[u8],
+    number: u32,
+    generation: u16,
+    offset: u32,
+) -> Result<(usize, usize), CompactError> {
+    let start = offset as usize;
+    let cursor = object_body_start(pdf, number, generation, offset)?;
     let body_end = if pdf[cursor..].starts_with(b"<<") || pdf.get(cursor) == Some(&b'[') {
         let dict_end = balanced_end(pdf, cursor)
             .ok_or_else(|| CompactError::Invalid(format!("对象 {number} 的字典不完整")))?;
