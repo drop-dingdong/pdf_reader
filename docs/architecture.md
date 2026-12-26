@@ -110,7 +110,8 @@ open / reopen_after_save → PreparedDocument::read
 ```
 
 [`prepare.rs`](../crates/app/src/app/document/prepare.rs) 负责所有可失败的加载和校验步骤。原生注释接口调用前，
-旧会话先断开搜索结果通道并等待搜索线程退出，再取消在途渲染并等待渲染线程空闲。校验失败时旧会话仍可使用，已完成的查询保留，已取消的查询可以重新提交。
+旧会话先断开搜索结果通道并等待搜索线程退出，再取消在途渲染并等待渲染线程空闲。前台记录已接收的页数，保留已有命中和当前序号。校验失败或取消打开后，旧搜索栏从首个未接收的页面继续。队列中尚未接收的页面会重新搜索。
+[`transition.rs`](../crates/app/src/app/document/transition.rs) 在安装新会话时集中处理交互、正式浮窗、搜索和历史。仅原地写 JSON 不重建会话。
 [`notes.rs`](../crates/app/src/app/document/notes.rs) 在普通打开时建立导航、链接和预览索引。
 保存重开保留内存中的预览、引用点和链接，防止目标目录中未参与保存的 JSON 替换笔记。
 [`annotations.rs`](../crates/app/src/app/document/annotations.rs) 负责读回配对和历史对象号更新。
@@ -325,6 +326,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-69 | 撤销与重做共用预算，移动游标不改变总额。新分支只释放未应用的记录，裁剪后仍可回到正确的 PDF 修订位置 | `cursor_moves_keep_bytes_and_branch_releases_only_future_entries`、`mixed_edits_return_to_saved_boundary_after_eviction`、`restored_ink_survives_trimming_and_discarding_redo_before_save` |
 | INV-70 | 历史记录计入前后两份数据和保底图片。连续调整尺寸不跨保存合并，历史窗口显示实际重做步数 | `weight_counts_both_versions_geometry_and_reserved_buffers`、`only_fallback_images_charge_pixel_bytes_to_history`、`data_save_breaks_resize_merge_even_within_one_second`、`history_window_shows_all_redo_steps` |
 | INV-71 | 完整检查必须实际加载 PDFium、读页、通过本次构建的程序写回并重开、跑完脚本并比较结构基线。漏测或缺少必备基线时失败 | [发布检查自测](../scripts/test_release_checks.py)、`binds_pdfium_and_reads_page_geometry`、`one_missing_body_rolls_back_the_batch_and_allows_retry`、`every_script_finishes_with_no_violations` |
+| INV-72 | 原生注释读回前停止搜索线程。保留旧会话时从前台已接收的页数续搜，命中不重复、当前序号不变。换词、主动取消或成功替换会话后不续搜 | `failed_readback_resumes_partial_search_without_repeating_pages`、`cancelling_sidecar_prompt_resumes_search_but_accepting_discards_it`、`closing_or_editing_search_before_resume_discards_the_paused_scan` |
 
 ## 9. 架构层面的已知限制
 

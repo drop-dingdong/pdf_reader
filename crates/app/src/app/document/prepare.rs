@@ -20,11 +20,6 @@ pub(super) enum LoadRequest<'a> {
     },
 }
 
-pub(super) enum Transition {
-    Open(Option<Box<persist::Loaded>>),
-    AfterSave(SavePlan),
-}
-
 pub(super) struct PreparedDocument {
     pub path: PathBuf,
     pub source: PdfSource,
@@ -141,7 +136,7 @@ impl PreparedDocument {
         }
 
         // 新会话尚未提交渲染。原生注释接口不受 pdfium-render 全局锁保护。
-        search.stop();
+        search.pause_for_readback();
         if let Some(old) = previous {
             old.cancel_and_wait_for_renders();
         }

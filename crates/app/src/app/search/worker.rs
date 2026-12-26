@@ -8,6 +8,7 @@ type Page = Result<Vec<SearchHit>>;
 const QUEUE_PAGES: usize = 32;
 
 struct Job {
+    first_page: u32,
     query: SearchQuery,
     pages: SyncSender<Page>,
     cancelled: Arc<AtomicBool>,
@@ -38,7 +39,7 @@ impl Worker {
             .name("pdf-search".into())
             .spawn(move || {
                 for job in jobs {
-                    for index in 0..total {
+                    for index in job.first_page..total {
                         if job.cancelled.load(Ordering::Relaxed) {
                             break;
                         }
@@ -57,11 +58,13 @@ impl Worker {
         })
     }
 
-    pub(super) fn start(&mut self, needle: String) -> Result<()> {
+    pub(super) fn start(&mut self, needle: String, first_page: u32) -> Result<()> {
+        debug_assert!(first_page < self.total);
         self.cancel();
         let (pages, receiver) = mpsc::sync_channel(QUEUE_PAGES);
         let cancelled = Arc::new(AtomicBool::new(false));
         let job = Job {
+            first_page,
             query: SearchQuery::new(needle),
             pages,
             cancelled: cancelled.clone(),
@@ -73,7 +76,7 @@ impl Worker {
         self.scan = Some(Scan {
             pages: receiver,
             cancelled,
-            scanned: 0,
+            scanned: first_page,
         });
         Ok(())
     }
@@ -157,9 +160,9 @@ mod tests {
                 );
             }
         };
-        worker.start("old".into()).unwrap();
+        worker.start("old".into(), 0).unwrap();
         wait_full();
-        worker.start("new".into()).unwrap();
+        worker.start("new".into(), 0).unwrap();
         let mut hits = Vec::new();
         let start = Instant::now();
         while worker.progress().is_some() {
@@ -173,7 +176,7 @@ mod tests {
             assert_eq!(hit.range, TextRange::new(4, 7));
         }
         assert_eq!(rx.try_iter().count(), count as usize);
-        worker.start("old".into()).unwrap();
+        worker.start("old".into(), 0).unwrap();
         wait_full();
         drop(worker);
         assert!(rx.try_recv().is_err());

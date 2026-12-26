@@ -458,3 +458,5 @@ fn empty_page_losing_its_index_cannot_replace_the_session() {
     assert!(app.annotation_page_writable(PageIndex::new(1)));
     assert!(!app.annotation_page_writable(PageIndex::new(3)));
 }
+
+mod transitions;

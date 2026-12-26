@@ -7,6 +7,8 @@ use worker::Worker;
 pub(super) struct SearchState {
     results: SearchResults,
     worker: Option<Worker>,
+    /// 原生读回期间只保留前台已接收的页数。未交付的队列随线程一起释放。
+    paused: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -23,11 +25,12 @@ enum SearchResults {
 
 impl SearchState {
     fn progress(&self) -> Option<(u32, u32)> {
-        self.worker.as_ref()?.progress()
+        self.paused.or_else(|| self.worker.as_ref()?.progress())
     }
 
     fn cancel_scan(&mut self) {
         if self.progress().is_some() {
+            self.paused = None;
             if let Some(worker) = &mut self.worker {
                 worker.cancel();
             }
@@ -35,13 +38,25 @@ impl SearchState {
         }
     }
 
-    pub(super) fn stop(&mut self) {
+    /// 候选文档尚未通过核验，不能把等待原生接口当作用户取消查询。
+    /// 若安装成功，整个 SearchState 会被替换。否则旧搜索栏下一帧继续。
+    pub(super) fn pause_for_readback(&mut self) {
+        self.paused = self.progress();
+        self.worker = None;
+    }
+
+    fn stop(&mut self) {
         self.cancel_scan();
         self.worker = None;
     }
 
     fn start(&mut self, session: &DocumentSession, needle: String) -> Result<()> {
+        self.paused = None;
         self.results = SearchResults::Idle;
+        self.launch(session, needle, 0)
+    }
+
+    fn launch(&mut self, session: &DocumentSession, needle: String, first_page: u32) -> Result<()> {
         if !session.capabilities().search {
             return Err(CoreError::unsupported("全文搜索"));
         }
@@ -52,7 +67,7 @@ impl SearchState {
                 .ok_or_else(|| CoreError::unsupported("全文搜索"))?;
             self.worker = Some(Worker::new(layer.clone(), session.page_count())?);
         }
-        self.worker.as_mut().unwrap().start(needle)
+        self.worker.as_mut().unwrap().start(needle, first_page)
     }
 }
 
@@ -221,6 +236,17 @@ impl PdfReaderApp {
                 });
             });
         });
+        // 先处理改词、关闭、取消和新查询。只有原查询仍有效时才续搜，
+        // 保留已接收的命中和活动序号，不重复跳至首个命中。
+        if let Some((scanned, _)) = self.search.paused.take() {
+            if let Err(error) = self
+                .search
+                .launch(session, self.search_input.clone(), scanned)
+            {
+                self.search.stop();
+                self.search.results = SearchResults::Failed(error.to_string());
+            }
+        }
         self.poll_search(ui.ctx());
     }
 }

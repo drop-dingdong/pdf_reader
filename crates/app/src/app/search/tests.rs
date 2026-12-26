@@ -239,7 +239,7 @@ fn failed_query_cannot_leave_previous_highlights_or_jump_targets() {
     app.commands.clear();
     let layer = pdfcore::testkit::MemoryTextLayer::new(Arc::new(vec![]));
     let mut worker = Worker::new(Arc::new(layer), 1).unwrap();
-    worker.start("A".into()).unwrap();
+    worker.start("A".into(), 0).unwrap();
     app.search.worker = Some(worker);
     let ctx = egui::Context::default();
     let start = std::time::Instant::now();
@@ -252,4 +252,144 @@ fn failed_query_cannot_leave_previous_highlights_or_jump_targets() {
     assert_eq!(app.visible_search_hits(), (&[][..], None));
     app.goto_hit(0);
     assert!(app.commands.is_empty());
+}
+
+impl PdfReaderApp {
+    /// 用真实文本层完成检索并停在第二个命中，便于文档切换测试区分保留和重置。
+    pub(in crate::app) fn search_pages_for_test(&mut self, ctx: &egui::Context) {
+        self.search_open = true;
+        self.search_input = "Page".into();
+        self.search
+            .start(self.session.as_ref().unwrap(), self.search_input.clone())
+            .unwrap();
+        finish(self, ctx);
+        self.goto_hit(1);
+        assert_eq!(self.visible_search_hits().1, Some(1));
+    }
+}
+
+// 每次 poll 最多取一批，120 页样本在首次得到两个命中时一定尚未完成。
+fn start_partial_search(app: &mut PdfReaderApp, ctx: &egui::Context) {
+    app.search_open = true;
+    app.search_input = "Page".into();
+    app.search
+        .start(app.session.as_ref().unwrap(), app.search_input.clone())
+        .unwrap();
+    let start = std::time::Instant::now();
+    while app.visible_search_hits().0.len() < 2 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        app.poll_search(ctx);
+        std::thread::yield_now();
+    }
+    app.goto_hit(1);
+    assert!(app.search.progress().is_some());
+}
+
+#[test]
+fn failed_readback_resumes_partial_search_without_repeating_pages() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = Sample::Many.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    let ctx = egui::Context::default();
+    start_partial_search(&mut app, &ctx);
+    let progress = app.search.progress().unwrap();
+    let token = app.document_load_token;
+    // 用未写入墨迹的旧文件模拟保存后核验失败。此时已为原生读回停止搜索线程。
+    app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
+    let err = app
+        .reopen_after_save(
+            &pdf,
+            SavePlan::InPlace(app.in_place_writes()),
+            "",
+            document::PdfSource::read(&pdf).unwrap(),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("注释数量"), "{err}");
+    assert_eq!(app.document_load_token, token);
+    assert!(app.search.worker.is_none());
+    assert_eq!(app.search.progress(), Some(progress));
+    assert_eq!(app.visible_search_hits().1, Some(1));
+    assert_eq!(app.visible_search_hits().0.len(), progress.0 as usize);
+    finish(&mut app, &ctx);
+    let (hits, active) = app.visible_search_hits();
+    assert_eq!(active, Some(1));
+    assert_eq!(hits.len(), 120);
+    assert!(hits
+        .iter()
+        .enumerate()
+        .all(|(i, hit)| hit.page.get() as usize == i));
+}
+
+#[test]
+fn cancelling_sidecar_prompt_resumes_search_but_accepting_discards_it() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let mut app = reader();
+    let ctx = egui::Context::default();
+    let candidate = Sample::A4.write(&dir.0).unwrap();
+    app.open(&candidate, None);
+    crate::app::test_support::add_text_preview(&mut app, "已有笔记");
+    app.save_in_place_now().unwrap();
+    // 内容变更但页数和几何不变，触发旧存档的选择框。
+    let mut bytes = std::fs::read(&candidate).unwrap();
+    bytes.extend_from_slice(b"\n% changed\n");
+    std::fs::write(&candidate, bytes).unwrap();
+
+    let original = Sample::Many.write(&dir.0).unwrap();
+    app.open(&original, None);
+    start_partial_search(&mut app, &ctx);
+    let partial = app.search.progress().unwrap();
+    app.open(&candidate, None);
+    assert!(app.sidecar_prompt.is_some() && app.search.worker.is_none());
+    frame(&mut app, &ctx, Default::default());
+    assert_eq!(app.search.progress(), Some(partial));
+    press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(app.sidecar_prompt.is_none());
+    assert_eq!(app.document_path.as_ref(), Some(&original));
+    finish(&mut app, &ctx);
+    assert_eq!(app.visible_search_hits().0.len(), 120);
+    assert_eq!(app.visible_search_hits().1, Some(1));
+
+    start_partial_search(&mut app, &ctx);
+    app.open(&candidate, None);
+    app.skip_sidecar();
+    assert_eq!(app.document_path.as_ref(), Some(&candidate));
+    assert!(app.search.progress().is_none() && app.search.worker.is_none());
+    assert!(app.search_input.is_empty() && !app.search_open);
+    assert!(app.commands.is_empty());
+}
+
+#[test]
+fn closing_or_editing_search_before_resume_discards_the_paused_scan() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let mut app = reader();
+    let ctx = egui::Context::default();
+    app.open(&Sample::Many.write(&dir.0).unwrap(), None);
+    start_partial_search(&mut app, &ctx);
+    app.search.pause_for_readback();
+    press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+    assert!(!app.search_open && app.search.progress().is_none());
+    assert!(app.search.worker.is_none());
+
+    press(&mut app, &ctx, Key::F, Modifiers::CTRL | Modifiers::COMMAND);
+    assert!(app.search_open && app.visible_search_hits().0.is_empty());
+    start_partial_search(&mut app, &ctx);
+    app.search.pause_for_readback();
+    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("document-search")));
+    type_text(&mut app, &ctx, "z");
+    assert_ne!(app.search_input, "Page");
+    assert!(app.search.progress().is_none() && app.search.worker.is_none());
+    assert!(app.visible_search_hits().0.is_empty());
 }

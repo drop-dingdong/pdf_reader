@@ -10,11 +10,12 @@ mod reading;
 mod relink;
 pub(super) use relink::{SidecarPrompt, SidecarState};
 mod source;
+mod transition;
 pub(super) use notes::parse_sidecar;
-use notes::DocumentNotes;
-use prepare::{LoadRequest, PreparedDocument, Transition};
+use prepare::{LoadRequest, PreparedDocument};
 pub(super) use reading::ReadingPosition;
 pub(super) use source::{matching_stamp, PdfSource};
+use transition::Transition;
 
 impl PdfReaderApp {
     pub(super) fn open(&mut self, path: &Path, password: Option<&str>) {
@@ -110,64 +111,7 @@ impl PdfReaderApp {
             transition,
         } = document;
         let reopening = matches!(transition, Transition::AfterSave(_));
-        // 原地写回通过身份、页码和正文核验后仍是同一份文档。替换渲染会话
-        // 不影响浮窗所持有的注释 ID、预览键、引用点和独立截图纹理。
-        let keep_floats = matches!(transition, Transition::AfterSave(SavePlan::InPlace(_)));
-        let pending_data = match transition {
-            Transition::Open(saved) => {
-                let notes = DocumentNotes::restore(&session, saved.map(|notes| *notes));
-                self.remember_document_view();
-                self.restore_reading_position(&path, session.page_count());
-                self.sidecar_base = base;
-                self.history.clear();
-                self.save_flow = SaveFlowState::default();
-                self.pending_open = None;
-                self.navigation = notes.navigation;
-                self.outline_rows = notes.outline_rows;
-                self.link_marks = notes.link_marks;
-                self.dest_marks = notes.dest_marks;
-                self.custom_previews = notes.custom_previews;
-                self.next_preview_id = notes.next_preview_id;
-                self.markdown.images.clear();
-                self.search_input.clear();
-                self.search_open = false;
-                self.annotation_search.clear();
-                self.collapsed_annotation_pages.clear();
-                self.interaction = InteractionState::default();
-                self.zoom_mode = ZoomMode::Custom;
-                notes.migrated || self.sidecar_base.relinking()
-            }
-            Transition::AfterSave(plan) => {
-                // 页数和注释身份已经核验。保留内存中的预览、引用点、链接和 ID，
-                // 不从未合并的目标 JSON 重建，也不复制整份截图和撤销历史。
-                if matches!(plan, SavePlan::Copy(_)) {
-                    self.remember_document_view();
-                }
-                self.interaction.after_save();
-                self.keep_reading_position(&mut session);
-                let pending = matches!(plan, SavePlan::Copy(_))
-                    && !plan.writes_target_data()
-                    && self.has_custom_data();
-                if plan.writes_target_data() {
-                    self.sidecar_base = base;
-                } else if matches!(plan, SavePlan::Copy(_)) {
-                    self.sidecar_base = match base {
-                        SidecarState::Missing => SidecarState::Missing,
-                        _ => SidecarState::Protected("目标已有未合并的数据文件，不能覆盖".into()),
-                    };
-                }
-                // 只写原 PDF 时保留旧 JSON 基线，不能接受外部修改为已合并版本。
-                pending
-            }
-        };
-        self.clear_session_interactions();
-        if !keep_floats {
-            self.snapshots = SnapshotCache::default();
-            self.floats.clear();
-            self.next_float_id = 1;
-            self.markdown.clear_float_caches();
-        }
-        self.pending_layout = None;
+        let pending_data = self.apply_transition(transition, &path, &mut session, base);
         if self.horizontal_layout {
             session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
         }
@@ -190,40 +134,6 @@ impl PdfReaderApp {
         self.document_path = Some(path);
         self.session = Some(session);
         self.reset_save_point(pending_data);
-    }
-
-    /// 清除绑定旧渲染会话的命令、手势和临时提示。正式浮窗由文档切换策略处理。
-    fn clear_session_interactions(&mut self) {
-        self.commands.clear();
-        self.events.clear();
-        self.render.reset();
-        self.note_dialog = None;
-        self.custom_dialog = None;
-        self.custom_hover = None;
-        self.last_preview_resize = None;
-        self.last_dest_resize = None;
-        self.hovered_annotation = None;
-        self.annotation_focus = None;
-        self.context_annotation = None;
-        self.context_menu_pos = None;
-        self.pending_external_link = None;
-        self.click_highlight = None;
-        self.highlight_float = None;
-        self.hover_tip = None;
-        self.scroll_quiet_until = None;
-        self.editing_title = None;
-        self.editing_body = None;
-        self.markdown.reset_hover();
-        self.password_for = None;
-        self.password_input.clear();
-        self.open_path_input.clear();
-        self.page_input.clear();
-        self.page_edit = None;
-        self.zoom_edit = None;
-        self.focus_edit = None;
-        self.focus_search = false;
-        self.search = Default::default();
-        self.error = None;
     }
 
     fn describe_open(&mut self, title: &str, restored: usize, sidecar_migrated: bool) {
