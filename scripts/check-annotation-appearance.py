@@ -1,5 +1,6 @@
 """独立引擎检查真实写回。需要 PyMuPDF 和 Poppler 的 pdftoppm。"""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import subprocess
@@ -119,6 +120,42 @@ def check_repair(tmp):
     print("旧外观修复、重复执行、外部注释和覆盖保护均通过")
 
 
+def check_highlight_styles(app, tmp):
+    """以 Okular 原有纯黄为对照，分别改变颜色和不透明度。"""
+    source = Path(__file__).resolve().parents[1] / "crates/backend-pdfium/tests/fixtures/s6b/okular.pdf"
+    styles = [([255, 255, 0], 1), ([255, 214, 0], 1),
+              ([255, 214, 0], 0.35), ([255, 255, 0], 0.35)]
+    items = [{"kind": "highlight", "id": i, "color": color, "opacity": alpha,
+              "quads": [[100 * i, 520, 72, 22]]}
+             for i, (color, alpha) in enumerate(styles, 1)]
+    job = {"pdf": str(source), "output": "styles.pdf", "incremental": True,
+           "pages": [{"page": 0, "annotations": items}]}
+    path = tmp / "styles.json"
+    path.write_text(json.dumps(job), encoding="utf-8")
+    subprocess.run([app, "--writeback", path], check=True)
+    out = tmp / "styles.pdf"
+    with mu.open(out) as doc:
+        page = doc[0]
+        pix = page.get_pixmap()
+        # 原件的高亮跨过正文，取矩形内部最常见的颜色，排除文字和边缘。
+        regions = [tuple(map(round, (*a.vertices[0], *a.vertices[3])))
+                   for a in page.annots() if a.type[1] == "Highlight"]
+    pop = subprocess.run(["pdftoppm", "-r", "72", "-singlefile", out],
+                         check=True, capture_output=True)
+    header = f"P6\n{pix.width} {pix.height}\n255\n".encode()
+    if not pop.stdout.startswith(header) or b"Syntax" in pop.stderr:
+        raise ValueError("Poppler 高亮渲染失败")
+    for engine, rgb in [("MuPDF", pix.samples), ("Poppler", pop.stdout[len(header):])]:
+        colors = []
+        for x0, y0, x1, y1 in regions:
+            offsets = (3 * (y * pix.width + x) for y in range(y0 + 3, y1 - 3)
+                       for x in range(x0 + 3, x1 - 3))
+            colors.append(Counter(tuple(rgb[i:i+3]) for i in offsets).most_common(1)[0][0])
+        if len(colors) != 5 or colors[0] != colors[1] or len(set(colors)) != 4:
+            raise ValueError(f"{engine} 同样式高亮不一致或无法区分不同样式 {colors}")
+        print(f"{engine} 高亮对照 {colors}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="本次构建的 app 可执行文件")
@@ -140,6 +177,7 @@ def main():
                                              f"期望 {width * opacity:.2f}，实测 {observed:.2f}")
                     print(f"{path.name} {engine} 三种外观均通过")
         check_repair(tmp)
+        check_highlight_styles(app, tmp)
 
 
 if __name__ == "__main__":

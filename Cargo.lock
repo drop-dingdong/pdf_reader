@@ -100,6 +100,7 @@ dependencies = [
  "egui",
  "egui_commonmark",
  "egui_extras",
+ "glutin",
  "image",
  "indexmap",
  "latex-rust",

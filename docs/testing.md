@@ -30,7 +30,9 @@ cargo test -p pdfcore --lib tiling   # 单模块
 
 可选跨引擎检查需要 PyMuPDF 和 Poppler 的 `pdftoppm`。运行 `cargo build -p app` 后执行
 `python3 scripts/check-annotation-appearance.py target/debug/app`。它分别渲染增量和全量写回的六档不透明度样本（含 0%、20%、50%、99.7%、99.9%、100%），
-检查语法、线宽、位置与覆盖量，并验证旧外观修复、重复执行、外部注释和覆盖保护。
+检查语法、线宽、位置与覆盖量，验证旧外观修复、重复执行、外部注释和覆盖保护，并对比 Okular 样本与本程序写回的同样式高亮。
+
+Linux 可选离屏基准见[高亮显示的一致性与绘制成本](highlight-blending.md)。独立运行 `cargo run --release -p app --example highlight_blending`，先检查像素，再输出各场景的计时结果。
 
 ## 2. 分层
 
