@@ -349,3 +349,31 @@ fn dictionary_color_fills_only_missing_colors_on_verified_pages() {
     assert!(index.unwrap()[0].is_err());
     assert_eq!(colors(&checked), [[255, 214, 0]; 2]);
 }
+
+#[test]
+fn absent_highlight_opacity_and_explicit_one_are_distinct() {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    for (name, expected) in [
+        ("evince.pdf", 0.35),
+        ("okular.pdf", 1.0),
+        ("foxit.pdf", 1.0),
+    ] {
+        let data = read(name);
+        let highlights: Vec<_> = data
+            .annotations
+            .iter()
+            .filter(|a| matches!(a.kind, AnnotationKind::Highlight { .. }))
+            .collect();
+        assert_eq!(highlights.len(), 2);
+        for a in highlights {
+            assert!(
+                (a.opacity - expected).abs() < 0.001,
+                "{name} /CA {}",
+                a.opacity
+            );
+        }
+    }
+}

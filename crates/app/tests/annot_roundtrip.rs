@@ -125,7 +125,7 @@ fn annotation_and_body_survive_a_save_and_reopen() {
 }
 
 #[test]
-fn external_highlight_with_ca_one_keeps_legacy_35_percent() {
+fn external_highlight_with_explicit_ca_one_keeps_full_opacity() {
     let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     if !backend() {
         return;
@@ -169,8 +169,8 @@ fn external_highlight_with_ca_one_keeps_legacy_35_percent() {
     let annotation = readback.annotations.first().expect("一条外部注释");
     assert!(annotation.id.is_none(), "外部注释不应有 /NM");
     assert!(
-        (annotation.opacity - 0.35).abs() < 0.01,
-        "外部 /CA 1.0 应保持旧的 35% 兼容显示，实际 {}",
+        (annotation.opacity - 1.0).abs() < 0.01,
+        "外部 /CA 1.0 应保留 100% 不透明度，实际 {}",
         annotation.opacity
     );
     std::fs::remove_dir_all(&dir).ok();

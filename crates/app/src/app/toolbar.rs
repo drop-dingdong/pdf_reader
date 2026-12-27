@@ -529,18 +529,15 @@ impl PdfReaderApp {
             });
             ui.menu_button("样式", |ui| {
                 ui.label("标记颜色");
-                ui.horizontal(|ui| {
-                    for (name, rgb) in [
-                        ("黄", [255u8, 214, 0]),
-                        ("红", [235u8, 70, 70]),
-                        ("绿", [70u8, 180, 90]),
-                        ("蓝", [70u8, 130, 220]),
-                    ] {
-                        if color_swatch(ui, name, rgb, self.markup_color == rgb).clicked() {
-                            self.markup_color = rgb;
+                for row in MARKUP_COLORS {
+                    ui.horizontal(|ui| {
+                        for (name, rgb) in row {
+                            if color_swatch(ui, name, rgb, self.markup_color == rgb).clicked() {
+                                self.markup_color = rgb;
+                            }
                         }
-                    }
-                });
+                    });
+                }
                 ui.add(
                     egui::Slider::new(&mut self.markup_opacity, 0.1..=1.0)
                         .text("高亮透明度")

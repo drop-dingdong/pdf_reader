@@ -355,6 +355,8 @@ impl PdfReaderApp {
         // 旧的悬停目标会残留（侧栏 hover + Delete 误删就是这条路径）。
         self.hovered_annotation = None;
         if self.show_annotations && !self.interaction.capturing() {
+            let mut highlights = highlight::Layer::new(&painter, self.highlight_renderer.as_ref());
+            let mut hovered_highlight = None;
             // 画布注释不是 egui widget：命中判断自己裁剪到 canvas，并避开弹层/拖拽/浮窗。
             let using_pointer = ui.ctx().egui_is_using_pointer();
             let pointer = ui.ctx().pointer_hover_pos().filter(|position| {
@@ -364,8 +366,25 @@ impl PdfReaderApp {
                 let Some(placement) = session.placement(page).copied() else {
                     continue;
                 };
+                let page_rect = view_rect_for(&placement, scroll);
+                let paper = egui::Rect::from_min_size(
+                    canvas.min + EVec2::new(page_rect.x, page_rect.y),
+                    EVec2::new(page_rect.width, page_rect.height),
+                )
+                .intersect(canvas);
                 for annotation in self.annotations.on_page(page) {
                     let alpha = (annotation.clamped_opacity() * 255.0).round() as u8;
+                    if let AnnotationKind::Highlight { quads } = &annotation.kind {
+                        for quad in quads {
+                            let rect = page_rect_to_screen(&placement, *quad, scroll, canvas.min)
+                                .intersect(paper);
+                            if pointer.is_some_and(|p| rect.contains(p)) {
+                                hovered_highlight = Some(annotation.id);
+                            }
+                            highlights.push(rect, annotation.color, alpha);
+                        }
+                        continue;
+                    }
                     let [r, g, b] = annotation.color;
                     let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
                     // 墨迹：折线的每个顶点都要换算（含旋转），所以不能走下面的"按矩形"循环。
@@ -424,11 +443,7 @@ impl PdfReaderApp {
                         continue;
                     }
                     for quad in annotation.kind.quads() {
-                        let content = placement.rect_to_content(*quad);
-                        let screen = egui::Rect::from_min_size(
-                            canvas.min + EVec2::new(content.x - scroll.x, content.y - scroll.y),
-                            EVec2::new(content.width, content.height),
-                        );
+                        let screen = page_rect_to_screen(&placement, *quad, scroll, canvas.min);
                         let to_screen = |point: Point| {
                             let content = placement.page_to_content(point);
                             egui::pos2(
@@ -444,9 +459,6 @@ impl PdfReaderApp {
                             }
                         }
                         match annotation.kind {
-                            AnnotationKind::Highlight { .. } => {
-                                painter.rect_filled(screen, CornerRadius::ZERO, color);
-                            }
                             AnnotationKind::Underline { .. } => {
                                 let width = (pdfcore::annotation::TEXT_MARK_LINE_WIDTH
                                     * placement.scale.0)
@@ -474,12 +486,15 @@ impl PdfReaderApp {
                                     Stroke::new(width, color),
                                 );
                             }
-                            // 墨迹/便签在上面画完了，且没有 quads，不会进入本循环。
-                            AnnotationKind::Ink { .. } | AnnotationKind::Note { .. } => {}
+                            // 其余类型已单独处理。
+                            _ => {}
                         }
                     }
                 }
             }
+
+            highlights.finish();
+            self.hovered_annotation = self.hovered_annotation.or(hovered_highlight);
 
             // 列表定位后的中性轮廓：不改注释颜色，只做短时定位反馈。
             if let Some((id, until)) = self.annotation_focus {
@@ -661,6 +676,11 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
+                    egui::Shape::Vec(shapes) => Some(shapes),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|s| match s {
                     egui::Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
                         Some(Color32::WHITE.blend(rect.fill).to_array())
                     }

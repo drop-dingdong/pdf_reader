@@ -407,12 +407,7 @@ impl PdfReaderApp {
             ui.label("此注释支持编辑正文和删除，暂不支持改样式");
         } else {
             ui.menu_button("颜色", |ui| {
-                for (name, rgb) in [
-                    ("黄", [255u8, 214, 0]),
-                    ("红", [235u8, 70, 70]),
-                    ("绿", [70u8, 180, 90]),
-                    ("蓝", [70u8, 130, 220]),
-                ] {
+                for (name, rgb) in MARKUP_COLORS.into_iter().flatten() {
                     if color_swatch(ui, name, rgb, current == rgb).clicked()
                         && self.recolor_annotation(id, rgb)
                     {
@@ -511,7 +506,9 @@ impl PdfReaderApp {
             if let Some(hit) = self
                 .annotations
                 .on_page(page)
-                .find(|annotation| annotation.contains(page_point, tolerance))
+                .filter(|annotation| annotation.contains(page_point, tolerance))
+                // 与绘制顺序一致，墨迹等在高亮之上，同层最后绘制的优先。
+                .max_by_key(|a| !matches!(a.kind, AnnotationKind::Highlight { .. }))
             {
                 return Some(hit.id);
             }

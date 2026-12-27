@@ -179,6 +179,22 @@ pub(super) fn settings_key(path: &std::path::Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// 新标记和右键改色共用同一组预设，原有默认色与存档不变。
+pub(super) const MARKUP_COLORS: [[(&str, [u8; 3]); 4]; 2] = [
+    [
+        ("黄", [255, 214, 0]),
+        ("红", [235, 70, 70]),
+        ("绿", [70, 180, 90]),
+        ("蓝", [70, 130, 220]),
+    ],
+    [
+        ("纯黄", [255, 255, 0]),
+        ("纯红", [255, 0, 0]),
+        ("纯绿", [0, 255, 0]),
+        ("纯蓝", [0, 0, 255]),
+    ],
+];
+
 /// 样式菜单里的颜色块。
 pub(super) fn color_swatch(
     ui: &mut egui::Ui,
@@ -186,8 +202,14 @@ pub(super) fn color_swatch(
     rgb: [u8; 3],
     selected: bool,
 ) -> egui::Response {
+    let [r, g, b] = rgb.map(f32::from);
+    let text = if 0.299 * r + 0.587 * g + 0.114 * b < 72.0 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
     ui.add(
-        egui::Button::new(RichText::new(name).color(Color32::BLACK))
+        egui::Button::new(RichText::new(name).color(text))
             .fill(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
             .selected(selected)
             .min_size(EVec2::new(26.0, 20.0)),

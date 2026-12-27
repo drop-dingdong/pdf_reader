@@ -333,6 +333,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-73 | 新对象从整条交叉引用链和已有对象号的安全上界开始分配。追加的每一段都要接回源修订，保留原正文、外观、资源和无关数组条目 | `linearized_adobe_survives_repeated_in_place_edits`、`allocation_respects_sparse_history_and_rejects_broken_chains`、`staged_revision_cannot_shadow_original_objects_or_change_page_content` |
 | INV-74 | 新墨迹、下划线和删除线的外观流只能通过已定义的图形状态设置不透明度。读回以注释字典的 `/CA` 为准，普通增量保存不修复历史外观 | `stroke_appearances_preserve_width_color_and_opacity_in_both_writers`、`legacy_ink_remains_readable_and_is_not_rewritten_by_other_edits`、[跨引擎验证](../scripts/check-annotation-appearance.py) |
 | INV-75 | 注释颜色优先用 PDFium 或外观流的结果。仅对仍缺色且整页配对通过的条目，按原始数组下标读取字典颜色。补色不改变显隐、保存状态或底图 | `dictionary_color_fills_only_missing_colors_on_verified_pages`、`adobe_nested_highlights_match_white_paper_color` |
+| INV-76 | 显式高亮不透明度与来源无关。正片叠底只作用于可见页面内的 PDF 高亮，普通混合降级只限制显示，不改变保存值。窗口持有 GL 资源并在退出时释放 | `highlight_gl_pixels`、`fallback_caps_opacity_only_for_display_and_clips`、`highlight_chart_preserves_both_sources_after_edits`、`absent_highlight_opacity_and_explicit_one_are_distinct` |
 
 ## 9. 架构层面的已知限制
 

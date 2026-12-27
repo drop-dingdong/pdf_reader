@@ -509,3 +509,74 @@ fn linearized_adobe_survives_repeated_in_place_edits() {
     assert_eq!(app.annotations.get(restored).unwrap().color, [255, 98, 0]);
     assert!(fs::read(path).unwrap().starts_with(original));
 }
+
+#[test]
+fn highlight_chart_preserves_both_sources_after_edits() {
+    use pdfcore::annotation::AnnotationKind;
+
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let path = dir.0.join("chart.pdf");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_samples/highlight-colors.pdf"),
+        &path,
+    )
+    .unwrap();
+    let mut app = reader();
+    app.open(&path, None);
+    let verify = |app: &PdfReaderApp| {
+        let mut counts = [0usize; 3];
+        for a in app.annotations.on_page(PageIndex::FIRST) {
+            assert!(matches!(a.kind, AnnotationKind::Highlight { .. }));
+            assert_eq!(a.color, [255, 255, 0]);
+            let external = app.annotation_pdf.external_ids.contains(&a.id);
+            match (external, a.opacity) {
+                (true, 1.) => counts[0] += 1,
+                (false, 1.) => counts[1] += 1,
+                (false, 0.5) => counts[2] += 1,
+                other => panic!("非预期样式 {other:?}"),
+            }
+        }
+        assert_eq!(counts, [8; 3]);
+        assert!(!app.changes().pdf);
+    };
+    verify(&app);
+    let page = PageIndex::new(1);
+    assert!(app.annotation_page_writable(page));
+    let point = Point::new(180., 140.);
+    assert!(app.annotate_ink(page, &[Point::new(150., 140.), Point::new(260., 140.)], 3.0));
+    let ink = app.annotations.on_page(page).next().unwrap().id;
+    let (_, pure_blue) = MARKUP_COLORS[1][3];
+    assert!(app.add_annotation_styled(
+        page,
+        AnnotationKind::Highlight {
+            quads: vec![Rect::new(140., 130., 150., 25.)]
+        },
+        pure_blue,
+        1.
+    ));
+    app.show_annotations = true;
+    app.render.visible = vec![page];
+    let session = app.session.as_ref().unwrap();
+    let hit = session.placement(page).unwrap().page_to_content(point);
+    assert_eq!(app.annotation_at(session, hit), Some(ink));
+    app.show_annotations = false;
+    assert_eq!(app.annotation_at(session, hit), None);
+    app.show_annotations = true;
+    if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    app.save_in_place_now().unwrap();
+    app.open(&path, None);
+    verify(&app);
+    let blue = app
+        .annotations
+        .on_page(page)
+        .find(|a| matches!(a.kind, AnnotationKind::Highlight { .. }))
+        .unwrap();
+    assert_eq!(blue.color, [0, 0, 255]);
+    assert_eq!(blue.opacity, 1.);
+}

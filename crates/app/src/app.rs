@@ -33,6 +33,7 @@ mod drafts;
 mod edit;
 mod floats;
 mod frame;
+mod highlight;
 mod hover;
 mod icons;
 mod interaction;
@@ -76,6 +77,8 @@ pub struct PdfReaderApp {
     show_links: bool,
     /// 是否绘制标注（D-118；默认开启）。
     show_annotations: bool,
+    /// 仅属于窗口的 GL 资源，不随页面、文档或瓦片缓存切换。
+    highlight_renderer: Option<Arc<highlight::Renderer>>,
     /// 页面标注（会话内；S2 才落盘）。
     annotations: AnnotationStore,
     /// 新文本标记的颜色（样式栏）。
@@ -283,6 +286,12 @@ impl PdfReaderApp {
             settings_path,
             warning,
         );
+        if let Some(gl) = &cc.gl {
+            match highlight::Renderer::new(gl) {
+                Ok(renderer) => app.highlight_renderer = Some(renderer),
+                Err(message) => eprintln!("[高亮] 使用普通混合：{message}"),
+            }
+        }
         // 显式主题：启动即定下来，避免 Windows/Linux 跟着不同系统主题走。
         cc.egui_ctx.set_theme(if app.dark_mode {
             egui::Theme::Dark
@@ -316,7 +325,7 @@ impl PdfReaderApp {
 
     /// **无窗口**构造：自己提供时钟与诊断去处（回放器 / 集成测试用）。
     ///
-    /// 与 [`PdfReaderApp::new`] 的唯一区别就是不碰 `CreationContext`；其余行为完全一致。
+    /// 没有 GL 上下文时，高亮走普通混合降级路径。
     pub fn new_headless(
         clock: crate::clock::Clock,
         diag: crate::diag::Diagnostics,
@@ -359,6 +368,7 @@ impl PdfReaderApp {
             interaction: InteractionState::default(),
             show_links: ui_settings.show_links,
             show_annotations: ui_settings.show_annotations,
+            highlight_renderer: None,
             annotations: AnnotationStore::new(),
             markup_color: style.markup_color,
             markup_opacity: style.highlight_opacity,
@@ -463,6 +473,12 @@ impl PdfReaderApp {
 }
 
 impl eframe::App for PdfReaderApp {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let (Some(renderer), Some(gl)) = (self.highlight_renderer.take(), gl) {
+            renderer.destroy(gl);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }

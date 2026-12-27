@@ -78,6 +78,13 @@ RenderRegion { page_rect: Rect /*PDF 页面空间*/, pixel_size: (u32, u32) }
 而且删掉注释后位图里还会留着。只有验证写回外观的测试用 `with_annotations(true)` 显式打开。
 副作用：页面位图里永远没有注释，所有注释（自有 + 外部）都由应用叠加层绘制。
 
+**PDF 高亮（INV-76）** 由 [highlight.rs](../crates/app/src/app/highlight.rs) 负责。使用桌面 OpenGL 3.3+ 或 OpenGL ES 3.0+。
+每帧沿用页面旋转和缩放换算，将矩形裁到纸面及画布。所有可见高亮合并为一个 egui_glow 回调，在其余 PDF 注释之前绘制。
+每矩形上传 20 字节，含 4 个屏幕逻辑坐标和预乘 RGBA8。顶点着色器使用真实视口和像素密度换算坐标，片元着色器按像素覆盖率处理边缘。
+颜色混合因子为 `DST_COLOR` 和 `ONE_MINUS_SRC_ALPHA`，目标 alpha 保持不变。egui_glow 在回调结束后恢复普通绘制状态。
+无整页中间纹理或像素读回。窗口创建时初始化，切换文档复用，退出时释放。无 GL、版本不足或着色器初始化失败时，
+统一用普通填充矩形，alpha 上限为 179/255。该限制只在显示时应用。选区和搜索使用独立绘制逻辑。
+
 **旋转契约（INV-12）**：`RenderRequest.rotation` 是"页面自带 `/Rotate` ⊕ 用户旋转"的**最终**旋转，
 `pdfcore` 的布局、网格、摆放都假设后端产出的位图方向**恰好**等于它。
 PDFium 的 `FPDF_RenderPageBitmap` 会自己应用页面的 intrinsic `/Rotate`，
