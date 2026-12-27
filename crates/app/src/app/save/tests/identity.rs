@@ -505,6 +505,7 @@ fn linearized_adobe_survives_repeated_in_place_edits() {
     app.save_in_place_now().unwrap();
     app.open(&path, None);
     assert_eq!(app.annotations.len(), 11);
-    id_for(&app, "外部高亮");
+    let restored = id_for(&app, "外部高亮");
+    assert_eq!(app.annotations.get(restored).unwrap().color, [255, 98, 0]);
     assert!(fs::read(path).unwrap().starts_with(original));
 }

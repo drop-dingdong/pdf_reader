@@ -19,6 +19,31 @@ impl ReadAnnotation {
 }
 
 impl Readback {
+    /// 外观流有时只调用嵌套 Form，PDFium 和顶层绘图指令都读不到颜色。
+    /// 只在整页配对通过后按原始数组下标补色，不能让隐藏项或缺失项造成串色。
+    pub fn with_checked_index(
+        mut self,
+        page_count: u32,
+        index: Result<Vec<PageAnnotations>, String>,
+    ) -> (Self, CheckedIndex) {
+        let pages = self.check_index(page_count, index);
+        if let Ok(pages) = &pages {
+            for item in &mut self.annotations {
+                if !item.color_is_default {
+                    continue;
+                }
+                let Ok(entries) = &pages[item.page.get() as usize] else {
+                    continue;
+                };
+                if let Some(color) = entries[item.array_index].color {
+                    item.color = color;
+                    item.color_is_default = false;
+                }
+            }
+        }
+        (self, pages)
+    }
+
     /// 既核对空页，也核对读到注释的页。一个对象号出现在多个位置时，按引用更新或删除会影响其他位置。
     pub fn check_index(
         &self,
@@ -101,6 +126,7 @@ mod tests {
             subtype: Some(ANNOT_TEXT),
             marker: None,
             popup: None,
+            color: None,
             hidden: false,
         }
     }
@@ -148,6 +174,7 @@ mod tests {
                 rect: Rect::new(1., 1., 18., 18.),
             },
             color: [0; 3],
+            color_is_default: false,
             opacity: 1.,
             body: None,
             author: None,

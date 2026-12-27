@@ -190,6 +190,7 @@ cargo run -p app -- --replay "$work/tiling_800.json" --timing
 | 15ai | 复制 [adobe.pdf](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)，在第一页下半部画六笔，每笔单独保存。修改原高亮正文并保存，删除该高亮并保存，撤销删除再保存。关闭后在本程序及另一款阅读器中打开 | 两页正文和原注释保留，六笔均可见，高亮正文是修改后的内容。无修复文件提示。 |
 | 15aj | 复制一份干净的 [adobe.pdf](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)，新建墨迹、下划线和删除线。保存后用 Acrobat 打开，再用 Okular 加一笔，另存后回到 Acrobat | 两次打开均无页面错误，原注释仍在，三种线条位置正确，新增的一笔可见 |
 | 15ak | 可选。用[旧版线条外观修复](writeback.md#旧版线条外观修复)处理已知报错的旧样本，分别打开原件和副本 | 原件未变，副本在 Acrobat 中无对应页面错误，注释、位置和正文保留。再次检查副本匹配零条 |
+| 15al | 打开 [adobe.pdf](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)，在第一页第一条高亮内部的白纸区域取色，避开文字和边缘。关闭再打开标注显示，检查第二页旋转页 | 白底高亮约为 RGB(255, 192, 153)，关掉标注后高亮消失，重新打开恢复原色，两页正文仍在，文档不因显隐而标脏 |
 | 15ag | 在 `2601.19991v3-1.pdf` 上连续添加 4 条注释并保存，用 Adobe 打开 | 四条注释都能显示；正文不被破坏；`qpdf --check` 无 `/Size` 小于最高对象号警告 |
 | 15ah | 顶栏「消息」；连续保存；`CHECK_PDF_FILE=1` 保存 | 侧栏最多 100 条、可滚动/清空；qpdf 检查结果显示在历史；qpdf 结构失败时不替换原文件；权限/占用错误只跳过 |
 | 15ac | 打开 `annotation_loss.pdf`（1.5 object stream） | 侧栏显示 2 条只读；信息栏提示索引不完整；保存注释写回被拒绝且不出现计数错误 |

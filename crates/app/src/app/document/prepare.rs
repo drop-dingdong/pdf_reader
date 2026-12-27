@@ -39,10 +39,7 @@ pub(super) fn check_annotations(
     after_save: bool,
 ) -> Result<(Readback, CheckedIndex)> {
     match result {
-        Ok(readback) => {
-            let pages = readback.check_index(page_count, index);
-            Ok((readback, pages))
-        }
+        Ok(readback) => Ok(readback.with_checked_index(page_count, index)),
         Err(error) if after_save => Err(CoreError::Backend(error)),
         Err(error) => Ok((Readback::default(), Err(format!("注释读取失败：{error}")))),
     }

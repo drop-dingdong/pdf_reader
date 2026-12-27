@@ -1,9 +1,9 @@
 //! 从 PDF 字节里解析页面顺序与每页注释的对象号 `(num, gen)`。
 //!
-//! 只做“定位”：
+//! 解析页和注释索引：
 //! * 扫直接对象 + ObjStm（FlateDecode）里的对象；
 //! * 从 trailer `/Root` 沿 `/Pages` → `/Kids` 走页面树，得到页序；
-//! * 读每页 `/Annots`，能拿到的引用返回 `Some((num, gen))`，内联字典返回 `None`。
+//! * 读每页 `/Annots` 及备用的注释颜色，能拿到的引用返回 `Some((num, gen))`，内联字典返回 `None`。
 //!
 //! 不依赖 PDFium；解析失败返回错误，调用方决定是否退回“无对象号”。
 
@@ -109,6 +109,8 @@ pub struct PageAnnot {
     pub marker: Option<u64>,
     /// `/Popup` 子对象引用。
     pub popup: Option<PdfObjectRef>,
+    /// 顶层 `/C` 的灰度或 RGB 颜色，仅用于核对成功后的颜色回退。
+    pub color: Option<[u8; 3]>,
     /// Hidden/NoView 等不显示标志。
     pub hidden: bool,
 }
@@ -331,13 +333,13 @@ fn annots_of(dict: &[u8], index: &ObjectIndex<'_>) -> PageAnnotations {
             let r = parse_ref_at(array, &mut cursor).ok_or("注释数组条目无法识别")?;
             (Some(r), index.dict(r).ok_or("找不到注释对象")?)
         };
-        out.push(annotation_entry(reference, entry)?);
+        out.push(annotation_entry(reference, entry, index)?);
     }
     // /Popup 不能把链接或另一条普通注释变成连带删除目标。
     for item in &out {
         if let Some(popup) = item.popup {
             let child = index.dict(popup).ok_or("找不到 /Popup 子对象")?;
-            if annotation_entry(Some(popup), child)?.subtype != Some(16) {
+            if annotation_entry(Some(popup), child, index)?.subtype != Some(16) {
                 return Err("/Popup 指向非弹窗对象".into());
             }
         }
@@ -345,7 +347,11 @@ fn annots_of(dict: &[u8], index: &ObjectIndex<'_>) -> PageAnnotations {
     Ok(out)
 }
 
-fn annotation_entry(reference: Option<PdfObjectRef>, dict: &[u8]) -> Result<PageAnnot, String> {
+fn annotation_entry(
+    reference: Option<PdfObjectRef>,
+    dict: &[u8],
+    index: &ObjectIndex<'_>,
+) -> Result<PageAnnot, String> {
     let entries = fields(dict)?;
     let value = |key: &[u8]| unique_range(&entries, key).map(|range| range.map(|r| &dict[r]));
     let subtype = match value(b"Subtype")? {
@@ -374,13 +380,54 @@ fn annotation_entry(reference: Option<PdfObjectRef>, dict: &[u8]) -> Result<Page
     };
     let popup = value(b"Popup")?.and_then(|v| parse_ref_at(v, &mut 0));
     let marker = value(b"NM")?.and_then(direct_marker);
+    // 颜色并不参与对象身份判定。缺失、重复或无法解析时仍允许配对。
+    let color = value(b"C")
+        .ok()
+        .flatten()
+        .and_then(|v| annotation_color(v, index));
     Ok(PageAnnot {
+        color,
         reference,
         subtype,
         popup,
         hidden: flags & (2 | 32) != 0,
         marker,
     })
+}
+
+/// 只接受 DeviceGray 和 DeviceRGB。空数组表示无颜色，CMYK 不能截取前三项当作 RGB。
+fn annotation_color(value: &[u8], index: &ObjectIndex<'_>) -> Option<[u8; 3]> {
+    let array = if let Some(array) = value.strip_prefix(b"[") {
+        array.strip_suffix(b"]")?
+    } else {
+        index.array(parse_ref_at(value, &mut 0)?)?
+    };
+    let mut cursor = 0;
+    let mut rgb = [0; 3];
+    for (i, channel) in rgb.iter_mut().enumerate() {
+        skip_space(array, &mut cursor);
+        if i == 1 && cursor == array.len() {
+            return Some([rgb[0]; 3]);
+        }
+        let start = cursor;
+        while cursor < array.len() && !is_delimiter(array[cursor]) {
+            cursor += 1;
+        }
+        let token = &array[start..cursor];
+        if !token
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'.' | b'-' | b'+'))
+        {
+            return None;
+        }
+        let value: f32 = std::str::from_utf8(token).ok()?.parse().ok()?;
+        if !(0.0..=1.0).contains(&value) {
+            return None;
+        }
+        *channel = (value * 255.0).round() as u8;
+    }
+    skip_space(array, &mut cursor);
+    (cursor == array.len()).then_some(rgb)
 }
 
 /// 只解析本程序的短 ASCII 标记。PDFium 也能把同一标记保存为 UTF-16BE 十六进制字符串。
@@ -946,6 +993,38 @@ mod tests {
     }
 
     #[test]
+    fn annotation_color_reads_only_valid_top_level_arrays() {
+        let pdf = with_stream_index(
+            b"1 0 obj\n<<>>\nendobj\n5 0 obj\n[.2 .4 .6]\nendobj\n6 0 obj\n<<>>\nendobj\n".to_vec(),
+            false,
+        );
+        let index = ObjectIndex::new(&pdf);
+        let color = |fields: &str| {
+            let dict = format!("<< /Subtype /Highlight /A << /C [0] >> {fields} >>");
+            annotation_entry(None, dict.as_bytes(), &index)
+                .unwrap()
+                .color
+        };
+        assert_eq!(color("/#43 [1 % green\n .384308 0]"), Some([255, 98, 0]));
+        assert_eq!(color("/C [0.5]"), Some([128; 3]));
+        assert_eq!(color("/C 5 0 R"), Some([51, 102, 153]));
+        for invalid in [
+            "",
+            "/C []",
+            "/C [1 0]",
+            "/C [0 0 1 0]",
+            "/C [1 2 0]",
+            "/C [-.1]",
+            "/C [1e-1]",
+            "/C [NaN]",
+            "/C [0] /#43 [1]",
+            "/C 8 0 R",
+        ] {
+            assert_eq!(color(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
     fn escaped_fields_and_direct_marker_encodings_match() {
         for marker in [
             "(pd-fr:42)",
@@ -953,13 +1032,13 @@ mod tests {
             "<FEFF00700064002D00660072003A00340032>",
         ] {
             let dict=format!("<< /Foo ( /F 2 /NM \\(pd-fr:7\\)) /A << /Subtype /Ink >> /Sub#74ype /Te#78t /#46 4 /N#4d {marker} /Pop#75p 12 0 R >>");
-            let item = annotation_entry(None, dict.as_bytes()).unwrap();
+            let item = annotation_entry(None, dict.as_bytes(), &ObjectIndex::new(&[])).unwrap();
             assert!(item.visible_supported());
             assert_eq!(item.subtype, Some(1));
             assert_eq!(item.marker, Some(42));
             assert_eq!(item.popup.unwrap().num, 12);
         }
-        assert!(annotation_entry(None, b"<< /F 4 /#46 2 >>").is_err());
+        assert!(annotation_entry(None, b"<< /F 4 /#46 2 >>", &ObjectIndex::new(&[])).is_err());
     }
 
     #[test]

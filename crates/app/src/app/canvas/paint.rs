@@ -628,3 +628,52 @@ impl PdfReaderApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adobe_nested_highlights_match_white_paper_color() {
+        let _guard = crate::pdfium_test_lock();
+        if backend_pdfium::pdfium().is_err() {
+            return;
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../backend-pdfium/tests/fixtures/s6b/adobe.pdf");
+        let mut app = crate::app::test_support::reader();
+        app.open(&path, None);
+        let session = app.session.take().unwrap();
+        app.render.visible = vec![PageIndex::FIRST, PageIndex::new(1)];
+        let ctx = egui::Context::default();
+        for show in [true, false, true] {
+            app.show_annotations = show;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let paint = CanvasPaint {
+                    painter: ui.painter().clone(),
+                    canvas: ui.max_rect(),
+                    scroll: Vec2::ZERO,
+                };
+                app.paint_annotations(ui, &session, &paint);
+            });
+            // 取实际提交给 egui 的高亮填充色，在白色纸面上按同一套预乘规则混合。
+            let colors: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
+                        Some(Color32::WHITE.blend(rect.fill).to_array())
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            if show {
+                assert_eq!(colors, [[255, 192, 153, 255]; 2]);
+            } else {
+                assert!(colors.is_empty());
+            }
+        }
+        assert!(!app.changes().pdf);
+    }
+}

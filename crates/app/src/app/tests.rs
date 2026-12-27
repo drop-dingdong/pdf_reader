@@ -369,6 +369,7 @@ mod annotation_body_tests {
         use pdfcore::annotation::AnnotationKind;
         let mut readback = Readback {
             annotations: vec![ReadAnnotation {
+                color_is_default: false,
                 array_index: 0,
                 page: PageIndex::FIRST,
                 id: Some(1),
@@ -684,6 +685,7 @@ mod annotation_body_tests {
         let mut app = app();
         let readback = backend_pdfium::readback::Readback {
             annotations: vec![backend_pdfium::readback::ReadAnnotation {
+                color_is_default: false,
                 array_index: 0,
                 page: PageIndex::FIRST,
                 id: Some(7),
@@ -741,6 +743,7 @@ mod annotation_body_tests {
         let mut app = app();
         let note = |array_index, page: PageIndex, id: Option<u64>, body: &str| {
             backend_pdfium::readback::ReadAnnotation {
+                color_is_default: false,
                 array_index,
                 page,
                 id,
@@ -757,6 +760,7 @@ mod annotation_body_tests {
             }
         };
         let entry = |num: u32| backend_pdfium::pdf_index::PageAnnot {
+            color: None,
             reference: Some(backend_pdfium::pdf_index::PdfObjectRef { num, gen: 0 }),
             subtype: Some(1),
             marker: (num != 70).then_some(5),
@@ -3199,6 +3203,7 @@ mod external_annotation_tests {
         let annotation = |id: Option<u64>, body: &str, reference: PdfObjectRef| {
             (
                 ReadAnnotation {
+                    color_is_default: false,
                     array_index: (reference.num - 11) as usize,
                     page: PageIndex::FIRST,
                     id,
@@ -3214,6 +3219,7 @@ mod external_annotation_tests {
                     ink_strokes: Vec::new(),
                 },
                 PageAnnot {
+                    color: None,
                     marker: id,
                     reference: Some(reference),
                     subtype: Some(9),

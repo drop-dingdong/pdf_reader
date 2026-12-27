@@ -32,6 +32,8 @@ pub struct ReadAnnotation {
     pub kind: AnnotationKind,
     /// 颜色。
     pub color: [u8; 3],
+    /// PDFium 和普通外观流均未给出颜色，目前使用种类默认色。
+    pub color_is_default: bool,
     /// 透明度（`/CA`；缺省用种类默认值）。
     pub opacity: f32,
     /// `/Contents`（空串视为无正文）。
@@ -241,7 +243,8 @@ unsafe fn read_annotation(
         page,
         id,
         kind,
-        color,
+        color: color.unwrap_or(model.color),
+        color_is_default: color.is_none(),
         opacity,
         body: read_string(ffi, annot, "Contents").filter(|text| !text.is_empty()),
         ink_strokes,
@@ -261,17 +264,15 @@ unsafe fn read_color_and_opacity(
     annot: *mut c_void,
     model: &Annotation,
     internal: bool,
-) -> ([u8; 3], f32) {
+) -> (Option<[u8; 3]>, f32) {
     let mut red = 0u32;
     let mut green = 0u32;
     let mut blue = 0u32;
     let mut alpha = 0u32;
     let color = if (ffi.get_color)(annot, 0, &mut red, &mut green, &mut blue, &mut alpha) != 0 {
-        [clamp_byte(red), clamp_byte(green), clamp_byte(blue)]
-    } else if let Some(content) = read_ap(ffi, annot) {
-        appearance_color(&content).unwrap_or(model.color)
+        Some([clamp_byte(red), clamp_byte(green), clamp_byte(blue)])
     } else {
-        model.color
+        read_ap(ffi, annot).as_deref().and_then(appearance_color)
     };
 
     let explicit = read_number(ffi, annot, "CA");

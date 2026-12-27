@@ -309,3 +309,43 @@ fn raw_annotation_positions_match_pdfium_in_reader_samples() {
         }
     }
 }
+
+#[test]
+fn dictionary_color_fills_only_missing_colors_on_verified_pages() {
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let bytes = std::fs::read(fixture("adobe.pdf")).unwrap();
+    let mut pages = backend_pdfium::pdf_index::annotation_index(&bytes).unwrap();
+    let mut data = readback::read_bytes(&bytes, None).unwrap();
+    let first = data
+        .annotations
+        .iter_mut()
+        .find(|a| a.page.get() == 0 && matches!(a.kind, AnnotationKind::Highlight { .. }))
+        .unwrap();
+    first.color_is_default = true;
+    first.color = [255, 214, 0];
+    let position = first.array_index;
+    let second = data
+        .annotations
+        .iter_mut()
+        .find(|a| a.page.get() == 1 && matches!(a.kind, AnnotationKind::Highlight { .. }))
+        .unwrap();
+    // 即使实测颜色等于种类默认色，也不能仅凭颜色相等覆盖已经解析出的外观。
+    second.color_is_default = false;
+    second.color = [255, 214, 0];
+    let colors = |data: &readback::Readback| {
+        data.annotations
+            .iter()
+            .filter(|a| matches!(a.kind, AnnotationKind::Highlight { .. }))
+            .map(|a| a.color)
+            .collect::<Vec<_>>()
+    };
+    let (checked, _) = data.clone().with_checked_index(2, Ok(pages.clone()));
+    assert_eq!(colors(&checked), [[255, 98, 0], [255, 214, 0]]);
+    pages[0].as_mut().unwrap()[position].marker = Some(42);
+    let (checked, index) = data.with_checked_index(2, Ok(pages));
+    assert!(index.unwrap()[0].is_err());
+    assert_eq!(colors(&checked), [[255, 214, 0]; 2]);
+}

@@ -332,6 +332,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-72 | 原生注释读回前停止搜索线程。保留旧会话时从前台已接收的页数续搜，命中不重复、当前序号不变。换词、主动取消或成功替换会话后不续搜 | `failed_readback_resumes_partial_search_without_repeating_pages`、`cancelling_sidecar_prompt_resumes_search_but_accepting_discards_it`、`closing_or_editing_search_before_resume_discards_the_paused_scan` |
 | INV-73 | 新对象从整条交叉引用链和已有对象号的安全上界开始分配。追加的每一段都要接回源修订，保留原正文、外观、资源和无关数组条目 | `linearized_adobe_survives_repeated_in_place_edits`、`allocation_respects_sparse_history_and_rejects_broken_chains`、`staged_revision_cannot_shadow_original_objects_or_change_page_content` |
 | INV-74 | 新墨迹、下划线和删除线的外观流只能通过已定义的图形状态设置不透明度。读回以注释字典的 `/CA` 为准，普通增量保存不修复历史外观 | `stroke_appearances_preserve_width_color_and_opacity_in_both_writers`、`legacy_ink_remains_readable_and_is_not_rewritten_by_other_edits`、[跨引擎验证](../scripts/check-annotation-appearance.py) |
+| INV-75 | 注释颜色优先用 PDFium 或外观流的结果。仅对仍缺色且整页配对通过的条目，按原始数组下标读取字典颜色。补色不改变显隐、保存状态或底图 | `dictionary_color_fills_only_missing_colors_on_verified_pages`、`adobe_nested_highlights_match_white_paper_color` |
 
 ## 9. 架构层面的已知限制
 
