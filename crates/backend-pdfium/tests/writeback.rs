@@ -1604,3 +1604,118 @@ fn new_markup_and_ink_share_one_incremental_revision() {
         "合并后仍应只增长少量字节"
     );
 }
+
+#[test]
+fn stroke_appearances_preserve_width_color_and_opacity_in_both_writers() {
+    if !backend_available() {
+        return;
+    }
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let dir = temp_dir("stroke");
+    let mut spec = spec_for_all_kinds(&dir);
+    spec.pages.truncate(1);
+    spec.pages[0].annotations.remove(1); // 排除高亮
+    let original = std::fs::read(&spec.source).unwrap();
+    for incremental in [true, false] {
+        for opacity in [0.2, 1.0] {
+            for item in &mut spec.pages[0].annotations {
+                item.opacity = opacity;
+                item.color = [37, 125, 0];
+            }
+            spec.output = dir.join(format!("stroke-{incremental}-{opacity}.pdf"));
+            if incremental {
+                writeback::write_incremental(&spec).unwrap();
+            } else {
+                writeback::write(&spec).unwrap();
+            }
+            let bytes = std::fs::read(&spec.output).unwrap();
+            if incremental {
+                let tail =
+                    std::str::from_utf8(bytes.strip_prefix(original.as_slice()).unwrap()).unwrap();
+                let state =
+                    format!("/ExtGState<</GS<</Type/ExtGState/CA {opacity:.3}/ca {opacity:.3}");
+                assert_eq!(tail.matches(&state).count(), 3);
+                assert_eq!(tail.matches("\nstream\n").count(), 3);
+                for part in tail.split("\nstream\n").skip(1) {
+                    let stream = part.split_once("\nendstream").unwrap().0;
+                    assert!(stream.contains("/GS gs"));
+                    assert!(!stream
+                        .split_whitespace()
+                        .any(|op| matches!(op, "CA" | "ca")));
+                }
+            }
+            let read = readback::read_bytes(&bytes, None).unwrap();
+            assert_eq!(read.annotations.len(), 3);
+            for item in &spec.pages[0].annotations {
+                let loaded = read.annotations.iter().find(|a| a.id == item.id).unwrap();
+                assert_eq!(loaded.color, item.color);
+                assert_eq!(loaded.body, item.body);
+                assert!((loaded.opacity - opacity).abs() < 0.001);
+            }
+            let opened = PdfiumBackend::new()
+                .with_annotations(true)
+                .open(Source::Bytes(&bytes), None)
+                .unwrap();
+            let image = opened
+                .raster
+                .render(&RenderRequest::new(
+                    PageIndex::FIRST,
+                    Scale(2.0),
+                    Rotation::None,
+                ))
+                .unwrap();
+            // 对白底上横线的蓝色通道积分，同时检出透明度丢失和 BBox 二次扩张导致的缩放。
+            for (y, width) in [(720, 2.0), (618, 1.5), (587, 1.5)] {
+                let center = (792 - y) * 2;
+                let coverage: f32 = (center - 12..center + 12)
+                    .map(|row| {
+                        let index = ((row * image.width + 420) * 4) as usize;
+                        f32::from(255 - image.data()[index]) / 510.0
+                    })
+                    .sum();
+                assert!(
+                    (coverage - width * opacity).abs() < 0.15,
+                    "{incremental} {opacity} y={y} coverage={coverage}"
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn legacy_ink_remains_readable_and_is_not_rewritten_by_other_edits() {
+    if !backend_available() {
+        return;
+    }
+    let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let dir = temp_dir("legacy-ink");
+    let mut spec = spec_for_all_kinds(&dir);
+    spec.pages.truncate(1);
+    let mut others = spec.pages[0].annotations.split_off(1);
+    spec.pages[0].annotations[0].opacity = 0.2;
+    writeback::write_incremental(&spec).unwrap();
+    // 等长替换，保留 xref 和 /Length，以免掩盖读取旧版非法操作符时的问题。
+    let mut old = std::fs::read(&spec.output).unwrap();
+    let prefix = b"q /GS gs 1.000 0.000 0.000 RG 2.00 w 1 J 1 j";
+    let offset = old.windows(prefix.len()).position(|s| s == prefix).unwrap();
+    let legacy = b"q 1 0 0 RG 2 w 1 J 1 j 0.200 CA 0.200 ca";
+    old[offset..offset + prefix.len()].fill(b' ');
+    old[offset..offset + legacy.len()].copy_from_slice(legacy);
+    std::fs::write(&spec.output, &old).unwrap();
+    spec.source = spec.output;
+    spec.output = dir.join("next.pdf");
+    spec.pages[0].annotations = vec![others.pop().unwrap()];
+    writeback::write_incremental(&spec).unwrap();
+    let saved = std::fs::read(&spec.output).unwrap();
+    assert!(saved.starts_with(&old));
+    for bytes in [&old, &saved] {
+        let read = readback::read_bytes(bytes, None).unwrap();
+        let ink = read.annotations.iter().find(|a| a.id == Some(1)).unwrap();
+        assert_eq!(ink.body.as_deref(), Some("墨迹"));
+        assert_eq!(ink.color, [255, 0, 0]);
+        assert!((ink.opacity - 0.2).abs() < 0.001);
+        assert_eq!(ink.ink_strokes.len(), 1);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

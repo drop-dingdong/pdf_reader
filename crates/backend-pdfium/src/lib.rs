@@ -29,6 +29,7 @@
 // clippy 建议的 `partial_cmp` 写法更长也更难读；这条 lint 对本项目是噪音。
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod appearance;
 pub mod backend;
 pub mod document;
 pub mod error;

@@ -17,7 +17,7 @@
 //! ## 四种标注怎么写
 //! | 种类 | 语义字段 | 外观（`/AP`） |
 //! | --- | --- | --- |
-//! | 墨迹 | `FPDFAnnot_AddInkStroke` → `/InkList` | `SetAP`：每条笔画一个子路径（页面坐标） |
+//! | 墨迹 | `FPDFAnnot_AddInkStroke` → `/InkList` | `AppendObject` 生成带资源字典的 Form |
 //! | 高亮 | `FPDFAnnot_AppendAttachmentPoints` → `/QuadPoints` | **不写**：写了就是不透明填充，会盖住文字 |
 //! | 下划线 | 同上 | `SetAP`：每个 quad 底部一条线 |
 //! | 删除线 | 同上 | `SetAP`：每个 quad 中线一条线 |
@@ -84,7 +84,7 @@ pub struct WritebackAnnotation {
     pub kind: AnnotationKind,
     /// RGB。
     pub color: [u8; 3],
-    /// 不透明度（PDF 侧**无法**通过公开 API 表达，目前仅记录，见模块文档）。
+    /// 不透明度，写入注释 /CA 及对应的外观图形状态。
     pub opacity: f32,
     /// 正文（写到 `/Contents`，UTF-16LE）。
     pub body: Option<String>,
@@ -953,10 +953,10 @@ unsafe fn add_annotation(
     // * 高亮不写（见模块文档）。
     match &kind {
         AnnotationKind::Ink { points, width } => {
-            append_ink_object(ffi, handle, points, *width, annotation.color)?;
+            append_ink_object(ffi, handle, points, *width, annotation.color, alpha)?;
         }
         _ => {
-            if let Some(content) = appearance_content(&kind, annotation.color, annotation.opacity) {
+            if let Some(content) = appearance_content(&kind, annotation.color, alpha) {
                 let wide = wide_string(&content);
                 if (ffi.set_ap)(handle, 0, wide.as_ptr()) == 0 {
                     (ffi.close_annot)(handle);
@@ -973,25 +973,15 @@ unsafe fn add_annotation(
     Ok(())
 }
 
-/// 生成 `/AP` 的内容流（**页面坐标**的 PDF 操作符）。
-///
-/// `FPDFAnnot_SetAP` 会让 PDFium 建出 `/BBox` = `/Rect` 的 Form XObject，所以这里
-/// 直接写页面坐标即可；数字一律保留 2 位小数，避免科学计数法。
-fn appearance_content(kind: &AnnotationKind, color: [u8; 3], opacity: f32) -> Option<String> {
-    let stroke = format!(
-        "{} {} {} RG",
-        channel(color[0]),
-        channel(color[1]),
-        channel(color[2])
-    );
-    match kind {
-        // 高亮不写 AP：写了就是不透明填充，会盖住文字；让阅读器按 /QuadPoints 合成
-        AnnotationKind::Highlight { .. } => None,
-        AnnotationKind::Ink { .. } => None,
-        AnnotationKind::Note { .. } => None,
-        AnnotationKind::Underline { quads } => Some(lines_at(quads, false, &stroke, opacity)),
-        AnnotationKind::StrikeOut { quads } => Some(lines_at(quads, true, &stroke, opacity)),
-    }
+/// PDFium 的 SetAP 仅在 SetColor 的字节 alpha 小于 255 时提供 /GS。
+/// 以实际传给 PDFium 的值为准，避免接近 1 的浮点数舍入后引用不存在的资源。
+fn appearance_content(kind: &AnnotationKind, color: [u8; 3], alpha: c_uint) -> Option<String> {
+    let (quads, middle) = match kind {
+        AnnotationKind::Underline { quads } => (quads, false),
+        AnnotationKind::StrikeOut { quads } => (quads, true),
+        _ => return None,
+    };
+    Some(crate::appearance::lines(quads, middle, color, alpha < 255))
 }
 
 /// 用 PDFium 的路径对象生成墨迹外观，并 `AppendObject` 到注释上。
@@ -1005,6 +995,7 @@ unsafe fn append_ink_object(
     points: &[Point],
     width: f32,
     color: [u8; 3],
+    alpha: c_uint,
 ) -> WritebackResult<()> {
     let Some(first) = points.first() else {
         return Err(WritebackError::Invalid("墨迹没有顶点".to_string()));
@@ -1025,7 +1016,7 @@ unsafe fn append_ink_object(
     }
     let [r, g, b] = color;
     if ok {
-        ok = (ffi.page_obj_set_stroke_color)(object, r as c_uint, g as c_uint, b as c_uint, 255)
+        ok = (ffi.page_obj_set_stroke_color)(object, r as c_uint, g as c_uint, b as c_uint, alpha)
             != 0;
     }
     if ok {
@@ -1053,33 +1044,6 @@ unsafe fn append_ink_object(
     Ok(())
 }
 
-/// 每个 quad 一条线：`middle == false` 画底部（下划线），`true` 画中线（删除线）。
-fn lines_at(quads: &[Rect], middle: bool, stroke: &str, opacity: f32) -> String {
-    // 把透明度也写进内容流（`CA` 描边 / `ca` 非描边）：`FPDFAnnot_GetColor` 对带 AP 的注释
-    // 会失败，读回时只能从这里解析（D-134）
-    let alpha = number(opacity.clamp(0.0, 1.0));
-    let mut content = format!(
-        "q {stroke} {} w {alpha} CA {alpha} ca",
-        number(TEXT_MARK_LINE_WIDTH)
-    );
-    for quad in quads {
-        let y = if middle {
-            quad.y + quad.height * pdfcore::annotation::STRIKE_FRACTION
-        } else {
-            quad.y - UNDERLINE_GAP
-        };
-        content.push_str(&format!(
-            " {} {} m {} {} l",
-            number(quad.x),
-            number(y),
-            number(quad.x + quad.width),
-            number(y)
-        ));
-    }
-    content.push_str(" S Q");
-    content
-}
-
 fn quad_points(quad: Rect) -> FsQuadPointsF {
     // PDF /QuadPoints 顺序：左上、右上、左下、右下（默认坐标系，y 向上）
     FsQuadPointsF {
@@ -1092,20 +1056,6 @@ fn quad_points(quad: Rect) -> FsQuadPointsF {
         x4: quad.x + quad.width,
         y4: quad.y,
     }
-}
-
-fn channel(value: u8) -> String {
-    number(value as f32 / 255.0)
-}
-
-fn number(value: f32) -> String {
-    if !value.is_finite() {
-        return "0.00".to_string();
-    }
-    let rounded = (value * 100.0).round() / 100.0;
-    // 避免把 -0.0 写成 "-0.00"（内容流里没必要出现负零）
-    let rounded = if rounded == 0.0 { 0.0 } else { rounded };
-    format!("{rounded:.2}")
 }
 
 fn wide_string(text: &str) -> Vec<u16> {
@@ -1537,7 +1487,7 @@ mod tests {
             ],
             width: 2.0,
         };
-        assert!(appearance_content(&kind, [255, 0, 0], 1.0).is_none());
+        assert!(appearance_content(&kind, [255, 0, 0], 255).is_none());
     }
 
     #[test]
@@ -1547,7 +1497,7 @@ mod tests {
             appearance_content(
                 &AnnotationKind::Highlight { quads: vec![quad] },
                 [255, 255, 0],
-                0.35
+                89
             )
             .is_none(),
             "高亮不写 AP（否则不透明填充会盖住文字）"
@@ -1555,7 +1505,7 @@ mod tests {
         let underline = appearance_content(
             &AnnotationKind::Underline { quads: vec![quad] },
             [255, 0, 0],
-            0.8,
+            204,
         )
         .expect("下划线必须写 AP");
         assert!(
@@ -1563,15 +1513,22 @@ mod tests {
             "底线应下移 UNDERLINE_GAP：{underline}"
         );
         assert!(
-            underline.contains("0.80 CA 0.80 ca"),
-            "透明度要写进 AP（读回靠它）：{underline}"
+            underline.contains("/GS gs")
+                && !underline
+                    .split_whitespace()
+                    .any(|op| matches!(op, "CA" | "ca")),
+            "透明度只能通过已定义的图形状态设置：{underline}"
         );
         let strike = appearance_content(
             &AnnotationKind::StrikeOut { quads: vec![quad] },
             [255, 0, 0],
-            0.6,
+            255,
         )
         .expect("删除线必须写 AP");
+        assert!(
+            !strike.contains("/GS") && !strike.contains(" CA "),
+            "完全不透明时没有图形状态资源"
+        );
         assert!(
             strike.contains("10.00 24.80 m 110.00 24.80 l"),
             "中线按 STRIKE_FRACTION 在 y=24.8：{strike}"
@@ -1590,14 +1547,6 @@ mod tests {
             (points.x3, points.y3, points.x4, points.y4),
             (10.0, 20.0, 110.0, 20.0)
         );
-    }
-
-    #[test]
-    fn numbers_are_finite_and_fixed_precision() {
-        assert_eq!(number(12.345), "12.35");
-        assert_eq!(number(-0.001), "0.00");
-        assert_eq!(number(f32::NAN), "0.00", "NaN 绝不能进内容流");
-        assert_eq!(number(f32::INFINITY), "0.00");
     }
 
     #[test]

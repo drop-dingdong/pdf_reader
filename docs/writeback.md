@@ -22,7 +22,7 @@ app（编排） --job.json--> app --writeback（子进程，裸 FFI） --输出-
 | 高亮 | `/Subtype /Highlight` | `/QuadPoints`、`/C`、`/CA`、**不写 `/AP`** |
 | 下划线 | `/Subtype /Underline` | `/QuadPoints`、`/C`、`/AP`（线段 Form） |
 | 删除线 | `/Subtype /StrikeOut` | `/QuadPoints`、`/C`、`/AP`（线段 Form） |
-| 墨迹 | `/Subtype /Ink` | `/InkList`、`/BS /W`、`/AP`（PDFium 路径对象生成的 Form） |
+| 墨迹 | `/Subtype /Ink` | `/InkList`、`/Border`、`/AP`（线条 Form） |
 | 便签 | `/Subtype /Text` | `/Rect`、`/Contents`、`/Name /Comment`、`/C`、`/CA`、**不写 `/AP`** |
 
 所有新旧注释统一写：
@@ -41,7 +41,9 @@ app（编排） --job.json--> app --writeback（子进程，裸 FFI） --输出-
   相邻 quad 的数字粘成坏 token（高亮/下划线位置错乱）。新注释统一用
   `pdf_patch::push_quad_points`。
 - 高亮不写 AP，让阅读器按 `/QuadPoints` 半透明合成（写 AP 会盖住文字）；
-- 下划线/删除线写线段 Form；墨迹用 PDFium 路径对象生成带 `/Resources`/`/Matrix` 的 Form；
+- 下划线和删除线使用 1.5 pt 线宽。增量写回墨迹时 `/BBox` 使用已包含半笔宽边距的 `/Rect`，避免二次缩放。
+- 增量写回的三类线条都用 `/GS gs` 调用 Form 资源中的 `/ExtGState`，其中 `/CA` 和 `/ca` 分别控制描边和填充。两者都不能作为绘图指令。
+- 全量导出由 PDFium 生成墨迹路径和图形状态。下划线和删除线仅在 8 位 alpha 小于 255 时调用 PDFium 提供的 `/GS`。
 - 便签靠阅读器自己画图标，不写 AP；
 - 透明度写 `/CA`（读回据此还原，见 [readback.md](readback.md)）。
 
@@ -128,7 +130,7 @@ Unix 下另比对设备号、inode 与链接数。替换后复查所有 JSON，�
   原页仅允许修改 `/Annots`，原有条目按保留顺序核对，包括链接和不支持的注释。
   指定的正文改动仅可改写 `/Contents`、`/M`。其他旧对象不允许在新交叉引用表中重新定义。
 - 页面对象以追加新版本的方式修改 `/Annots`，旧版本仍在历史链里。
-- `/Length` 等流长度必须精确；写 AP 时由 PDFium 生成流对象。
+- 增量写回按外观内容的字节数填写 `/Length`，全量导出由 PDFium 生成流对象。
 - 注释的 `/Rect` 必须覆盖外观（下划线会向下扩 `UNDERLINE_GAP`，否则 AP 被裁剪）。
 - 加密或已有数字签名的文档拒绝修改注释。
 - “能打开”不等于“可写回”：PDF 可以用空用户密码加密，阅读器无需输入密码即可打开，
@@ -166,3 +168,17 @@ cargo run -p app -- --compact in.pdf out.pdf
 - 读回与配对：[readback.md](readback.md)
 - 保存/另存为/提示状态机：[app-ui.md](app-ui.md) §2
 - 整体流程：[architecture.md](architecture.md) §4.5
+
+## 旧版线条外观修复
+
+安装 PyMuPDF（已验证 1.26.6），在仓库根目录运行[独立脚本](../scripts/repair-annotation-appearance.py)。第一条命令仅检查，第二条在匹配时生成副本。
+
+```bash
+python3 scripts/repair-annotation-appearance.py old.pdf
+python3 scripts/repair-annotation-appearance.py old.pdf fixed.pdf
+```
+
+只处理带 `pd-fr:<数字>` 标记、单一普通外观、与旧版绘图模板及注释不透明度相符的墨迹、下划线和删除线。
+工具保留原修订，复制外观流后替换非法指令并更新目标注释的引用，保留原线宽和边界框。其他注释共享的旧外观不变。
+无法增量保存、检测到加密或签名的文件会被拒绝。输出目录需支持硬链接。输出 PDF 或同名数据文件已有时拒绝写入。
+副本不包含原文件的 `.pdf.json`。如需自定义笔记，请保留原件和原数据文件，将原数据文件复制为 `fixed.pdf.json`。打开副本时 v6 存档的指纹会不匹配，可手动加载，核对内容后再保存。

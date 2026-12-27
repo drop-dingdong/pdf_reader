@@ -448,30 +448,20 @@ pub fn append_new_annotations(
             markup.rect
         };
         if let Some(ap_number) = ap_number {
-            let content = if markup.kind == MarkupKind::Underline {
-                lines_content(&markup.quads, false, markup.color, markup.opacity)
-            } else {
-                lines_content(&markup.quads, true, markup.color, markup.opacity)
-            };
-            let ap = format!(
-                "<</Type/XObject/Subtype/Form/FormType 1/BBox[{:.2} {:.2} {:.2} {:.2}]/Matrix[1 0 0 1 0 0]/Resources<<>>/Length {}>>\nstream\n{}\nendstream\nendobj\n",
-                number_f32(display_rect.x),
-                number_f32(display_rect.y),
-                number_f32(display_rect.x + display_rect.width),
-                number_f32(display_rect.y + display_rect.height),
-                content.len(),
-                content
+            let content = crate::appearance::lines(
+                &markup.quads,
+                markup.kind == MarkupKind::StrikeOut,
+                markup.color,
+                true,
             );
-            let offset = out.len();
-            out.extend_from_slice(format!("{ap_number} 0 obj\n").as_bytes());
-            out.extend_from_slice(ap.as_bytes());
-            entries.push((
-                PdfObjectRef {
-                    num: ap_number,
-                    gen: 0,
-                },
-                offset,
-            ));
+            append_form(
+                &mut out,
+                &mut entries,
+                ap_number,
+                display_rect,
+                markup.opacity,
+                &content,
+            );
         }
 
         let subtype = match markup.kind {
@@ -545,61 +535,10 @@ pub fn append_new_annotations(
             .ok_or_else(|| format!("页号 {} 越界", ink.page))?;
         let annotation_number = trailer.allocate()?;
         let ap_number = trailer.allocate()?;
-        let half = ink.width.max(0.0) * 0.5;
-        let bbox = pdfcore::prelude::Rect::new(
-            ink.rect.x - half,
-            ink.rect.y - half,
-            ink.rect.width + ink.width,
-            ink.rect.height + ink.width,
-        );
         let alpha = ink.opacity.clamp(0.0, 1.0);
-        let mut content = format!(
-            "q {:.3} {:.3} {:.3} RG {:.2} w 1 J 1 j {:.3} CA {:.3} ca",
-            ink.color[0] as f32 / 255.0,
-            ink.color[1] as f32 / 255.0,
-            ink.color[2] as f32 / 255.0,
-            ink.width.max(0.1),
-            alpha,
-            alpha
-        );
-        if let Some(first) = ink.points.first() {
-            content.push_str(&format!(
-                " {:.2} {:.2} m",
-                number_f32(first.x),
-                number_f32(first.y)
-            ));
-            for point in &ink.points[1..] {
-                content.push_str(&format!(
-                    " {:.2} {:.2} l",
-                    number_f32(point.x),
-                    number_f32(point.y)
-                ));
-            }
-            content.push_str(" S Q");
-        } else {
-            content = "q Q".to_string();
-        }
-        let ap = format!(
-            "<</Type/XObject/Subtype/Form/FormType 1/BBox[{:.2} {:.2} {:.2} {:.2}]/Matrix[1 0 0 1 0 0]/Resources<</ExtGState<</GS<</Type/ExtGState/CA {:.3}/ca {:.3}>>>>>>/Length {}>>\nstream\n{}\nendstream\nendobj\n",
-            number_f32(bbox.x),
-            number_f32(bbox.y),
-            number_f32(bbox.x + bbox.width),
-            number_f32(bbox.y + bbox.height),
-            alpha,
-            alpha,
-            content.len(),
-            content
-        );
-        let offset = out.len();
-        out.extend_from_slice(format!("{ap_number} 0 obj\n").as_bytes());
-        out.extend_from_slice(ap.as_bytes());
-        entries.push((
-            PdfObjectRef {
-                num: ap_number,
-                gen: 0,
-            },
-            offset,
-        ));
+        let content = crate::appearance::ink(&ink.points, ink.width, ink.color);
+        // ink.rect 已含半个笔宽。再次扩张 /BBox 会让阅读器把整条笔迹压缩到 /Rect。
+        append_form(&mut out, &mut entries, ap_number, ink.rect, alpha, &content);
 
         let mut ink_list = String::from("[");
         for (i, point) in ink.points.iter().enumerate() {
@@ -749,37 +688,26 @@ pub fn append_new_markups(pdf: &[u8], markups: &[NewMarkup]) -> Result<Vec<u8>, 
     append_new_annotations(pdf, markups, &[], &[], &Default::default())
 }
 
-fn lines_content(
-    quads: &[pdfcore::prelude::Rect],
-    middle: bool,
-    color: [u8; 3],
+/// /CA 和 /ca 是扩展图形状态的键，内容流通过 /GS gs 选用该资源。
+fn append_form(
+    out: &mut Vec<u8>,
+    entries: &mut Vec<(PdfObjectRef, usize)>,
+    num: u32,
+    bbox: pdfcore::prelude::Rect,
     opacity: f32,
-) -> String {
+    content: &str,
+) {
     let alpha = opacity.clamp(0.0, 1.0);
-    let mut content = format!(
-        "q {:.3} {:.3} {:.3} RG 1 w {:.3} CA {:.3} ca",
-        color[0] as f32 / 255.0,
-        color[1] as f32 / 255.0,
-        color[2] as f32 / 255.0,
-        alpha,
-        alpha
+    entries.push((PdfObjectRef { num, gen: 0 }, out.len()));
+    let form = format!(
+        "{num} 0 obj\n<</Type/XObject/Subtype/Form/FormType 1/BBox[{:.2} {:.2} {:.2} {:.2}]/Matrix[1 0 0 1 0 0]/Resources<</ExtGState<</GS<</Type/ExtGState/CA {alpha:.3}/ca {alpha:.3}>>>>>>/Length {}>>\nstream\n{content}\nendstream\nendobj\n",
+        number_f32(bbox.x),
+        number_f32(bbox.y),
+        number_f32(bbox.x + bbox.width),
+        number_f32(bbox.y + bbox.height),
+        content.len(),
     );
-    for quad in quads {
-        let y = if middle {
-            quad.y + quad.height * pdfcore::annotation::STRIKE_FRACTION
-        } else {
-            quad.y - pdfcore::annotation::UNDERLINE_GAP
-        };
-        content.push_str(&format!(
-            " {:.2} {:.2} m {:.2} {:.2} l",
-            number_f32(quad.x),
-            number_f32(y),
-            number_f32(quad.x + quad.width),
-            number_f32(y)
-        ));
-    }
-    content.push_str(" S Q");
-    content
+    out.extend_from_slice(form.as_bytes());
 }
 
 /// 一条待写入的新墨迹。

@@ -28,6 +28,10 @@ cargo test -p pdfcore --lib tiling   # 单模块
 新增脚本时同步更新 [CASES](../crates/app/tests/replay_scripts.rs)，新增必备基线时将名称加入 `release_checks.py` 的 `REQUIRED`。
 脚本故障测试可单独运行 `python3 -B scripts/test_release_checks.py`。
 
+可选跨引擎检查需要 PyMuPDF 和 Poppler 的 `pdftoppm`。运行 `cargo build -p app` 后执行
+`python3 scripts/check-annotation-appearance.py target/debug/app`。它分别渲染增量和全量写回的六档不透明度样本（含 0%、20%、50%、99.7%、99.9%、100%），
+检查语法、线宽、位置与覆盖量，并验证旧外观修复、重复执行、外部注释和覆盖保护。
+
 ## 2. 分层
 
 | 层 | 位置 | 守什么 |
@@ -184,6 +188,8 @@ cargo run -p app -- --replay "$work/tiling_800.json" --timing
 | 15ae | 1.5 文件中某页索引不完整，另一页正常 | 坏页旧注释只读、不能新建；完整页仍可新建/保存，不再整份 PDF 全局只读 |
 | 15af | 打开 `2.0_Brotli-Prototype-FileA.pdf` 或任意 0 页 PDF | 提示页数为 0 / 可能 Brotli 未启用；不进入第 1 页、不报 page#1/0 |
 | 15ai | 复制 [adobe.pdf](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)，在第一页下半部画六笔，每笔单独保存。修改原高亮正文并保存，删除该高亮并保存，撤销删除再保存。关闭后在本程序及另一款阅读器中打开 | 两页正文和原注释保留，六笔均可见，高亮正文是修改后的内容。无修复文件提示。 |
+| 15aj | 复制一份干净的 [adobe.pdf](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)，新建墨迹、下划线和删除线。保存后用 Acrobat 打开，再用 Okular 加一笔，另存后回到 Acrobat | 两次打开均无页面错误，原注释仍在，三种线条位置正确，新增的一笔可见 |
+| 15ak | 可选。用[旧版线条外观修复](writeback.md#旧版线条外观修复)处理已知报错的旧样本，分别打开原件和副本 | 原件未变，副本在 Acrobat 中无对应页面错误，注释、位置和正文保留。再次检查副本匹配零条 |
 | 15ag | 在 `2601.19991v3-1.pdf` 上连续添加 4 条注释并保存，用 Adobe 打开 | 四条注释都能显示；正文不被破坏；`qpdf --check` 无 `/Size` 小于最高对象号警告 |
 | 15ah | 顶栏「消息」；连续保存；`CHECK_PDF_FILE=1` 保存 | 侧栏最多 100 条、可滚动/清空；qpdf 检查结果显示在历史；qpdf 结构失败时不替换原文件；权限/占用错误只跳过 |
 | 15ac | 打开 `annotation_loss.pdf`（1.5 object stream） | 侧栏显示 2 条只读；信息栏提示索引不完整；保存注释写回被拒绝且不出现计数错误 |

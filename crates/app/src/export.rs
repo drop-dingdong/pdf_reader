@@ -32,7 +32,7 @@ pub struct ExportItem {
     pub origin: Point,
     /// RGB。
     pub color: [u8; 3],
-    /// 不透明度（PDF 侧不表达，仅随 job 传递）。
+    /// 不透明度，由写回子进程写入 PDF。
     pub opacity: f32,
     /// 正文（已按 `#annot:<id>` 从 `custom_texts` 取好）。
     pub body: Option<String>,

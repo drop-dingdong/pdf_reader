@@ -269,9 +269,7 @@ unsafe fn read_color_and_opacity(
     let color = if (ffi.get_color)(annot, 0, &mut red, &mut green, &mut blue, &mut alpha) != 0 {
         [clamp_byte(red), clamp_byte(green), clamp_byte(blue)]
     } else if let Some(content) = read_ap(ffi, annot) {
-        parse_appearance(&content)
-            .map(|(color, _)| color)
-            .unwrap_or(model.color)
+        appearance_color(&content).unwrap_or(model.color)
     } else {
         model.color
     };
@@ -333,11 +331,10 @@ unsafe fn read_ap(ffi: &Ffi, annot: *mut c_void) -> Option<String> {
     }
 }
 
-/// 取**最后一个**颜色算子（描边优先）；alpha 由 `read_number("CA")` 负责。
-fn parse_appearance(content: &str) -> Option<([u8; 3], Option<f32>)> {
+/// 取**最后一个**颜色算子；alpha 由 `read_number("CA")` 负责。
+fn appearance_color(content: &str) -> Option<[u8; 3]> {
     let tokens: Vec<&str> = content.split_whitespace().collect();
     let mut color: Option<[u8; 3]> = None;
-    let mut opacity: Option<f32> = None;
     for (index, token) in tokens.iter().enumerate() {
         match *token {
             "RG" | "rg" if index >= 3 => {
@@ -354,15 +351,10 @@ fn parse_appearance(content: &str) -> Option<([u8; 3], Option<f32>)> {
                     color = Some([gray, gray, gray]);
                 }
             }
-            "CA" | "ca" if index >= 1 => {
-                if let Some(value) = number(tokens[index - 1]) {
-                    opacity = Some(value.clamp(0.0, 1.0));
-                }
-            }
             _ => {}
         }
     }
-    color.map(|color| (color, opacity))
+    color
 }
 
 fn number(token: &str) -> Option<f32> {
