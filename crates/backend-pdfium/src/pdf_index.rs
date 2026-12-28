@@ -111,6 +111,12 @@ pub struct PageAnnot {
     pub popup: Option<PdfObjectRef>,
     /// 顶层 `/C` 的灰度或 RGB 颜色，仅用于核对成功后的颜色回退。
     pub color: Option<[u8; 3]>,
+    /// 墨迹的 /BS /W，存在时优先于 /Border。
+    pub ink_width: Option<f32>,
+    /// 顶层富文本正文。纯文本编辑须明确提示格式变化。
+    pub rich_text: bool,
+    /// 回复或分组指向的原注释。
+    pub reply_to: Option<PdfObjectRef>,
     /// Hidden/NoView 等不显示标志。
     pub hidden: bool,
 }
@@ -385,7 +391,18 @@ fn annotation_entry(
         .ok()
         .flatten()
         .and_then(|v| annotation_color(v, index));
+    let ink_width = if subtype == Some(15) {
+        value(b"BS")
+            .ok()
+            .flatten()
+            .and_then(|bs| border_width(bs, index))
+    } else {
+        None
+    };
     Ok(PageAnnot {
+        ink_width,
+        rich_text: entries.iter().any(|f| name_is(f.key, b"RC")),
+        reply_to: value(b"IRT")?.and_then(|v| parse_ref_at(v, &mut 0)),
         color,
         reference,
         subtype,
@@ -393,6 +410,21 @@ fn annotation_entry(
         hidden: flags & (2 | 32) != 0,
         marker,
     })
+}
+
+/// 缺失或不支持的样式保留 PDFium 的回退值。只读直接数值，不扫描嵌套键。
+fn border_width(bs: &[u8], index: &ObjectIndex<'_>) -> Option<f32> {
+    let dict = if bs.starts_with(b"<<") {
+        bs
+    } else {
+        index.dict(parse_ref_at(bs, &mut 0)?)?
+    };
+    let token = &dict[field_range(dict, b"W").ok()??];
+    if !token.iter().all(|c| matches!(c, b'0'..=b'9' | b'.' | b'+')) {
+        return None;
+    }
+    let width: f32 = std::str::from_utf8(token).ok()?.parse().ok()?;
+    (width.is_finite() && width > 0.0).then_some(width)
 }
 
 /// 只接受 DeviceGray 和 DeviceRGB。空数组表示无颜色，CMYK 不能截取前三项当作 RGB。
@@ -989,6 +1021,34 @@ mod tests {
                 pages.len()
             );
             assert_eq!(pages.len(), 2, "{name}: 应有 2 页");
+        }
+    }
+
+    #[test]
+    fn ink_border_style_supports_direct_and_indirect_dictionaries() {
+        let pdf = with_stream_index(
+            b"1 0 obj\n<<>>\nendobj\n5 0 obj\n<< /#57 4.25 >>\nendobj\n6 0 obj\n<<>>\nendobj\n"
+                .to_vec(),
+            false,
+        );
+        let index = ObjectIndex::new(&pdf);
+        let width = |bs: &str| {
+            let dict = format!("<< /Subtype /Ink /Border [0 0 2] /B#53 {bs} >>");
+            annotation_entry(None, dict.as_bytes(), &index)
+                .unwrap()
+                .ink_width
+        };
+        assert_eq!(width("5 0 R"), Some(4.25));
+        assert_eq!(width("<< /W .75 >>"), Some(0.75));
+        for bs in [
+            "<< /W -1 >>",
+            "<< /W 0 >>",
+            "<< /W 1e5 >>",
+            "<< /Style << /W 4 >> >>",
+            "<< /W 3 /#57 1 >>",
+            "8 0 R",
+        ] {
+            assert_eq!(width(bs), None, "{bs}");
         }
     }
 

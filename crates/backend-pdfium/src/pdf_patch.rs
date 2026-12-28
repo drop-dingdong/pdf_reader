@@ -74,7 +74,9 @@ fn replace_contents(
     let mut out = Vec::with_capacity(dict.len() + 64);
     let mut keep_from = 0;
     for field in fields(dict)? {
-        if name_is(field.key, b"Contents") || name_is(field.key, b"M") {
+        // 使用纯文本替换正文时，不能让优先显示 /RC 的阅读器继续显示旧内容。
+        if name_is(field.key, b"Contents") || name_is(field.key, b"RC") || name_is(field.key, b"M")
+        {
             out.extend_from_slice(&dict[keep_from..field.start]);
             out.push(b' ');
             keep_from = field.value.end;
@@ -126,6 +128,18 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
                     }
                 }
             }
+        }
+    }
+    // 仅移出父对象会让幸存回复指向不可见的旧版本。允许同批删除整组。
+    for entry in pages
+        .iter()
+        .filter_map(|p| p.annots.as_ref().ok())
+        .flatten()
+    {
+        if entry.reply_to.is_some_and(|r| deleted.contains(&r))
+            && !entry.reference.is_some_and(|r| deleted.contains(&r))
+        {
+            return Err("该注释仍有回复或分组关联，请撤销删除，或同时删除关联条目".into());
         }
     }
     for reference in deletes {
@@ -398,6 +412,8 @@ pub struct NewNote {
     pub rect: pdfcore::prelude::Rect,
     /// RGB。
     pub color: [u8; 3],
+    /// 不透明度。
+    pub opacity: f32,
     /// 正文。
     pub body: Option<String>,
 }
@@ -647,7 +663,10 @@ pub fn append_new_annotations(
         }
         // 阅读器用 /Name 决定图标（Comment 是最常见的便签图标）。
         // /CA 与 /Border 跟主流阅读器写出来的一致，减少 Poppler 的兼容性警告。
-        dict.push_str("/Name/Comment/CA 1/Border[0 0 1]");
+        dict.push_str(&format!(
+            "/Name/Comment/CA {:.3}/Border[0 0 1]",
+            note.opacity.clamp(0.0, 1.0)
+        ));
         dict.push_str(&format!(
             "/P {} {} R>>",
             page.reference.num, page.reference.gen

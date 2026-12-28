@@ -451,9 +451,9 @@ fn empty_page_losing_its_index_cannot_replace_the_session() {
         LoadRequest::Open { password: None },
     )
     .unwrap();
-    assert!(app.verify_external_annotations(&candidate).is_ok());
+    assert!(app.verify_saved_annotations(&candidate).is_ok());
     candidate.ref_pages.as_mut().unwrap()[1] = Err("计数失败".into());
-    let error = app.verify_external_annotations(&candidate).unwrap_err();
+    let error = app.verify_saved_annotations(&candidate).unwrap_err();
     assert!(error.to_string().contains("第 2 页"));
     assert!(app.annotation_page_writable(PageIndex::new(1)));
     assert!(!app.annotation_page_writable(PageIndex::new(3)));

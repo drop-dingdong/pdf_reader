@@ -29,15 +29,28 @@ impl Readback {
         let pages = self.check_index(page_count, index);
         if let Ok(pages) = &pages {
             for item in &mut self.annotations {
-                if !item.color_is_default {
-                    continue;
-                }
                 let Ok(entries) = &pages[item.page.get() as usize] else {
                     continue;
                 };
-                if let Some(color) = entries[item.array_index].color {
-                    item.color = color;
-                    item.color_is_default = false;
+                let entry = &entries[item.array_index];
+                if let (AnnotationKind::Ink { width, .. }, Some(w)) =
+                    (&mut item.kind, entry.ink_width)
+                {
+                    *width = w;
+                }
+                if let Some(color) = entry.color {
+                    // GetColor 可能把 0.145 * 255 截成 36。只校正量化误差，
+                    // 外观流与字典确实不同时仍优先使用外观色。
+                    if item.color_is_default
+                        || item
+                            .color
+                            .iter()
+                            .zip(color)
+                            .all(|(&x, y)| x.abs_diff(y) <= 1)
+                    {
+                        item.color = color;
+                        item.color_is_default = false;
+                    }
                 }
             }
         }
@@ -126,6 +139,9 @@ mod tests {
             subtype: Some(ANNOT_TEXT),
             marker: None,
             popup: None,
+            rich_text: false,
+            reply_to: None,
+            ink_width: None,
             color: None,
             hidden: false,
         }

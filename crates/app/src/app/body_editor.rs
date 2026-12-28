@@ -90,7 +90,12 @@ impl PdfReaderApp {
                 if let Some(message) = &error {
                     ui.colored_label(ui.visuals().error_fg_color, message);
                 }
-                ui.label("原始 Markdown；保存后按现有路径写回注释或 preview。");
+                if matches!(owner, FloatOwner::Annotation(id) if self.annotation_pdf.rich_text.contains(&id)
+                    || self.annotation_pdf.removed.get(&id).is_some_and(|r| r.rich_text)) {
+                    ui.colored_label(ui.visuals().warn_fg_color, "此注释含富文本。修改正文并写回 PDF 后，仅保留下方文字，原富文本格式将丢失。");
+                } else {
+                    ui.label("原始 Markdown，保存后写回注释或预览。");
+                }
                 ui.collapsing("插入内部图片", |ui| {
                     if image_choices.is_empty() {
                         ui.label("还没有可引用的图片 preview 或引用点。");

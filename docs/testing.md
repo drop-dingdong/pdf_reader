@@ -434,6 +434,20 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 
 这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
 
+## 16. 五类注释的保存与重开
+
+`./scripts/check.sh` 会运行 [roundtrip](../crates/app/src/app/save/tests/roundtrip.rs)。单独复测时在仓库根目录执行以下命令。
+
+```bash
+cargo build --offline -p app
+PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test --offline -p app --lib save::tests::roundtrip -- --nocapture
+```
+
+- 在旋转 90° 的非标准尺寸页和非零原点页上，创建多行高亮、下划线、删除线、单笔墨迹和便签。核对原地保存、独立打开、改正文、改色另存后的标识、几何、样式、作者和日期。另测多段墨迹的边框线宽。
+- 用仓库内 Adobe、Foxit、Okular 的样本副本核对正文、对象号、作者和日期。后两份源样本是 PDF 1.4，应用按版本策略只读。测试只在临时副本将头部等长改为 1.5，原件保持不变。
+- 模拟漏写样式，检查 PDF 和关联存档回滚、编辑保留、可重试。构造带富文本、弹窗和回复的文档，核对编辑、拒绝孤立回复、整组删除和撤销恢复。
+- 人工验收使用 [Adobe 样本](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)的副本。修改第一页高亮正文，确认编辑器先提示富文本格式变化。保存后用 Acrobat 查看新正文，确认未修改的另一条注释仍保留原文。再用独立副本清空正文，确认旧正文不会重新出现。原厂阅读器的实际显示需人工确认。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

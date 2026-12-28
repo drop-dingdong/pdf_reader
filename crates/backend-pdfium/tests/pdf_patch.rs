@@ -97,6 +97,32 @@ fn appends_same_generation_update_for_adobe_object_stream_ref() {
         output.windows(7).any(|window| window == b"/ObjStm"),
         "ObjStm 应保留"
     );
+    let before = page_annotations(&source).unwrap();
+    let after = page_annotations(&output).unwrap();
+    assert!(before
+        .iter()
+        .flatten()
+        .any(|a| a.reference == Some(reference) && a.rich_text));
+    assert_eq!(
+        before.iter().map(Vec::len).collect::<Vec<_>>(),
+        after.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+    for (old, new) in before.iter().flatten().zip(after.iter().flatten()) {
+        assert_eq!(old.reference, new.reference);
+        assert_eq!(old.popup, new.popup);
+        assert_eq!(
+            new.rich_text,
+            old.rich_text && old.reference != Some(reference)
+        );
+    }
+    backend_pdfium::pdf_patch::verify_incremental(
+        &source,
+        &output,
+        &[reference],
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
     let read = read_bytes(&output);
     assert!(
         read.annotations
@@ -388,6 +414,7 @@ fn add_one_note(pdf: &[u8]) -> Result<Vec<u8>, String> {
         id: Some(1),
         rect: pdfcore::prelude::Rect::new(50., 50., 18., 18.),
         color: [255, 255, 0],
+        opacity: 1.0,
         body: Some("测试".into()),
     };
     append_new_annotations(pdf, &[], &[], &[note], &Default::default())

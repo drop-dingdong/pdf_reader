@@ -278,7 +278,7 @@ fn annotation_json(item: &ExportItem) -> String {
         "\"color\": [{}, {}, {}]",
         item.color[0], item.color[1], item.color[2]
     ));
-    fields.push(format!("\"opacity\": {:.2}", item.opacity));
+    fields.push(format!("\"opacity\": {}", item.opacity));
     if let Some(body) = &item.body {
         fields.push(format!("\"body\": {}", quote(body)));
     }

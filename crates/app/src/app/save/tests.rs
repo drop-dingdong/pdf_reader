@@ -875,3 +875,4 @@ fn bound_sidecar_migrates_v5_only_when_saved_and_preserves_record_ids() {
 }
 
 mod conflicts;
+mod roundtrip;

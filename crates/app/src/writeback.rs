@@ -291,7 +291,7 @@ fn parse_annotation(value: &Json, context: &str) -> Result<WritebackAnnotation, 
     let opacity = object
         .field("opacity")
         .and_then(|value| value.as_number())
-        .unwrap_or(0.35);
+        .unwrap_or(if kind_name == "note" { 1.0 } else { 0.35 });
     let body = object
         .field("body")
         .and_then(|value| value.as_str())
@@ -447,6 +447,12 @@ mod tests {
         assert_eq!(spec.deletes.len(), 1);
         assert_eq!((spec.deletes[0].num, spec.deletes[0].gen), (18, 1));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn omitted_note_opacity_stays_opaque() {
+        let json = Json::parse(r#"{"kind":"note","rect":[10,20,18,18]}"#).unwrap();
+        assert_eq!(parse_annotation(&json, "note").unwrap().opacity, 1.0);
     }
 
     #[test]

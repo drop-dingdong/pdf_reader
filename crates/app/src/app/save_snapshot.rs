@@ -1,7 +1,7 @@
 //! 从当前会话提取注释和自定义数据，供保存提示和实际写回使用。
 use super::*;
 use crate::persist;
-use pdfcore::annotation::AnnotationId;
+use pdfcore::annotation::{Annotation, AnnotationId};
 
 impl PdfReaderApp {
     pub(super) fn annotation_change_summary(&self) -> String {
@@ -20,15 +20,19 @@ impl PdfReaderApp {
         )
     }
 
-    fn new_pdf_annotations(&self) -> impl Iterator<Item = &pdfcore::annotation::Annotation> {
-        self.annotations.iter().filter(|annotation| {
-            // 未配对的只读原件也没有 pdf_ref，不能按新增注释导出。
-            self.annotation_page_writable(annotation.page)
-                && !self.annotation_pdf.external_ids.contains(&annotation.id)
-                && !self.annotation_pdf.removed.contains_key(&annotation.id)
-                && !self.annotation_pdf.inline_refs.contains_key(&annotation.id)
-                && annotation.pdf_ref.is_none()
-        })
+    pub(super) fn needs_new_pdf_object(&self, annotation: &Annotation) -> bool {
+        // 未配对的只读原件也没有 pdf_ref，不能按新增注释导出。
+        self.annotation_page_writable(annotation.page)
+            && !self.annotation_pdf.external_ids.contains(&annotation.id)
+            && !self.annotation_pdf.removed.contains_key(&annotation.id)
+            && !self.annotation_pdf.inline_refs.contains_key(&annotation.id)
+            && annotation.pdf_ref.is_none()
+    }
+
+    fn new_pdf_annotations(&self) -> impl Iterator<Item = &Annotation> {
+        self.annotations
+            .iter()
+            .filter(|a| self.needs_new_pdf_object(a))
     }
 
     pub(super) fn export_items(
@@ -40,6 +44,12 @@ impl PdfReaderApp {
             .any(|a| !a.extra_ink_strokes.is_empty())
         {
             return Err("无法无损重建多段墨迹，已停止保存".into());
+        }
+        if self.new_pdf_annotations().any(|a| {
+            self.annotation_pdf.linked_ids.contains(&a.id)
+                || self.annotation_pdf.rich_text.contains(&a.id)
+        }) {
+            return Err("无法无损重建带关联或富文本的注释，已停止保存".into());
         }
         Ok(self
             .new_pdf_annotations()

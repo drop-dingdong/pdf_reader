@@ -436,3 +436,15 @@ pub fn batch_notes_pdf() -> Vec<u8> {
     }
     assemble_pdf(objects)
 }
+
+/// 其他编辑器为带本程序标记的注释添加弹窗、回复和富文本后的结构。
+pub fn linked_annotations_pdf() -> Vec<u8> {
+    assemble_pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R << /Subtype /Text /Rect [20 50 38 68] /Contents (inline) /R#43 (<p>inline</p>) >>] >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [80 720 100 740] /Contents (parent) /NM (pd-fr:42) /Popup 5 0 R /RC (<p>parent</p>) /T (Writer) >>".into(),
+        "<< /Type /Annot /Subtype /Popup /Rect [100 720 180 770] /Parent 4 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [120 720 140 740] /Contents (reply) /NM (pd-fr:43) /I#52T 4 0 R >>".into(),
+    ])
+}

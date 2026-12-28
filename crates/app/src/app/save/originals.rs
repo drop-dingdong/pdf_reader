@@ -57,13 +57,14 @@ impl PdfReaderApp {
                     entry,
                     body,
                     external: state.external_ids.contains(&id),
+                    rich_text: state.rich_text.contains(&id),
                 },
             );
         }
         Ok(removed)
     }
 
-    /// 恢复条目的顺序与 verify_external_annotations 一致。删除前后对正文的修改仍须写回。
+    /// 恢复条目的顺序与 verify_saved_annotations 一致。删除前后对正文的修改仍须写回。
     pub(super) fn restored_entries(
         &self,
         updates: &mut Vec<crate::export::RefUpdate>,

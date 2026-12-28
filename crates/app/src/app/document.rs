@@ -80,22 +80,10 @@ impl PdfReaderApp {
             expected,
             plan,
             data,
-            annotation_count: self.annotations.len(),
-            owned_bodies: self
-                .annotations
-                .iter()
-                .filter(|item| !self.annotation_pdf.external_ids.contains(&item.id))
-                .map(|item| {
-                    (
-                        item.id.get(),
-                        (item.page, item.body.as_deref().filter(|s| !s.is_empty())),
-                    )
-                })
-                .collect(),
         };
         let document =
             PreparedDocument::read(path, self.session.as_mut(), &mut self.search, request)?;
-        let ids = self.verify_external_annotations(&document)?;
+        let ids = self.verify_saved_annotations(&document)?;
         self.install_document(document, ids);
         Ok(())
     }
@@ -119,7 +107,14 @@ impl PdfReaderApp {
         if self.horizontal_layout {
             session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
         }
+        // 删掉最后一条回复后，历史仍可恢复它，期间不能重建父对象。
+        let linked_ids = if reopening {
+            std::mem::take(&mut self.annotation_pdf.linked_ids)
+        } else {
+            Default::default()
+        };
         self.annotation_pdf = AnnotationPdfState {
+            linked_ids,
             version,
             annotations_disabled: version.is_some_and(|version| version.below_annotation_support()),
             ..Default::default()

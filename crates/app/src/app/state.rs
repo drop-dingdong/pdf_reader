@@ -51,6 +51,7 @@ pub(super) struct RemovedOriginal {
     pub(super) entry: backend_pdfium::pdf_patch::RemovedAnnotation,
     pub(super) body: Option<String>,
     pub(super) external: bool,
+    pub(super) rich_text: bool,
 }
 
 impl RuntimeState {
@@ -157,6 +158,10 @@ impl Default for MarkdownState {
 pub(super) struct AnnotationPdfState {
     /// 本会话里“来自 PDF、但不属于 overlay”的注释 id。
     pub(super) external_ids: std::collections::HashSet<AnnotationId>,
+    /// 带弹窗或回复关系的自有对象。当前会话内保留身份，供撤销恢复关联。
+    pub(super) linked_ids: std::collections::HashSet<AnnotationId>,
+    /// 修改正文会替换富文本副本，编辑时提前提示。
+    pub(super) rich_text: std::collections::HashSet<AnnotationId>,
     /// 打开时 PDF 里所有支持注释的对象号（用于计算待删除集合）。
     pub(super) opened_pdf_refs: std::collections::BTreeSet<pdfcore::annotation::PdfObjectRef>,
     /// 打开时每个对象号的正文（用于外部注释正文差分）。

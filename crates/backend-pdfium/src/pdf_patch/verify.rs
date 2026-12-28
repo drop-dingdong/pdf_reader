@@ -34,7 +34,7 @@ pub fn verify_incremental(
             unchanged_except(original, dict, &[b"Annots"])?;
             final_pages.insert(r, dict);
         } else if updates.contains(&r) {
-            unchanged_except(original, dict, &[b"Contents", b"M"])?;
+            verify_body_update(original, dict)?;
         } else {
             return Err(format!("增量写回覆盖了未授权修改的对象 {r:?}"));
         }
@@ -69,13 +69,20 @@ pub fn verify_incremental(
             }
             let next = kept.next().ok_or("增量写回丢失了原有注释或链接")?;
             if edited.contains(&i) {
-                unchanged_except(item, next, &[b"Contents", b"M"])?;
+                verify_body_update(item, next)?;
             } else if item != next {
                 return Err(format!("第 {} 页原有注释或链接意外改变", page + 1));
             }
         }
     }
     Ok(())
+}
+
+fn verify_body_update(before: &[u8], after: &[u8]) -> Result<(), String> {
+    if field_range(after, b"RC")?.is_some() {
+        return Err("更新正文后仍包含富文本副本".into());
+    }
+    unchanged_except(before, after, &[b"Contents", b"RC", b"M"])
 }
 
 fn unchanged_except(before: &[u8], after: &[u8], allowed: &[&[u8]]) -> Result<(), String> {

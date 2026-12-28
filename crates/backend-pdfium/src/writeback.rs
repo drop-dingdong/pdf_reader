@@ -430,6 +430,7 @@ fn write_with_mode(
                             id: annotation.id,
                             rect: *rect,
                             color: annotation.color,
+                            opacity: annotation.opacity,
                             body: annotation.body.clone(),
                         });
                         new_per_page[page.page.get() as usize] += 1;

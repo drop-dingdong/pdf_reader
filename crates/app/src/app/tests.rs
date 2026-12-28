@@ -765,6 +765,9 @@ mod annotation_body_tests {
             subtype: Some(1),
             marker: (num != 70).then_some(5),
             popup: None,
+            rich_text: false,
+            reply_to: None,
+            ink_width: None,
             hidden: false,
         };
         let readback = backend_pdfium::readback::Readback {
@@ -3224,6 +3227,9 @@ mod external_annotation_tests {
                     reference: Some(reference),
                     subtype: Some(9),
                     popup: None,
+                    rich_text: false,
+                    reply_to: None,
+                    ink_width: None,
                     hidden: false,
                 },
             )

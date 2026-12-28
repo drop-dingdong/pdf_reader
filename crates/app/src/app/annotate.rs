@@ -30,6 +30,9 @@ impl PdfReaderApp {
         let restyle = !readonly
             && !inline
             && !state.external_ids.contains(&annotation.id)
+            && !state.linked_ids.contains(&annotation.id)
+            && !state.rich_text.contains(&annotation.id)
+            && !state.removed.contains_key(&annotation.id)
             && annotation.extra_ink_strokes.is_empty();
         AnnotationAccess {
             inline,
