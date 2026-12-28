@@ -391,3 +391,89 @@ fn edit_after_external_roundtrip() {
         }
     }
 }
+
+/// 由 scripts/check-annotation-restyle.py 提供后端实验输出。另取副本走正式保存流程作对照。
+#[test]
+#[ignore = "需要先生成样式实验样本，见 scripts/check-annotation-restyle.py"]
+fn reopen_restyle_probe() {
+    let _guard = crate::pdfium_test_lock();
+    backend_pdfium::pdfium().unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("PDF_READER_RESTYLE_DIR").unwrap());
+    let open = |name: &str| {
+        let mut app = reader();
+        app.open(&dir.join(format!("{name}.pdf")), None);
+        assert!(app.error.is_none(), "{name} {:?}", app.error);
+        assert!(
+            app.annotation_page_writable(PageIndex::FIRST),
+            "{name} {}",
+            app.message
+        );
+        assert_eq!(app.annotations.len(), 6);
+        app
+    };
+    let source = open("source");
+    let id = |n| AnnotationId(1_700_000_000_000_000u64 + n);
+    assert!(source.annotation_pdf.rich_text.contains(&id(1)));
+    assert!(source.annotation_pdf.linked_ids.contains(&id(1)));
+    assert!(source.annotation_pdf.linked_ids.contains(&id(5)));
+    assert!(!source.annotation_deletable(id(6)));
+    for name in ["color", "opacity", "thin", "thick", "combined"] {
+        let app = open(name);
+        assert_eq!(
+            app.annotation_pdf.rich_text,
+            source.annotation_pdf.rich_text
+        );
+        assert_eq!(
+            app.annotation_pdf.linked_ids,
+            source.annotation_pdf.linked_ids
+        );
+        for n in 1..=6 {
+            let old = source.annotations.get(id(n)).unwrap();
+            let a = app.annotations.get(id(n)).unwrap();
+            assert_eq!(a.pdf_ref, old.pdf_ref);
+            assert_eq!(a.body, old.body);
+            assert_eq!(a.author, old.author);
+            assert_eq!(a.created, old.created);
+            assert_eq!(
+                app.annotation_protection(id(n)),
+                source.annotation_protection(id(n))
+            );
+            let color = if matches!(name, "color" | "combined") && n <= 5 {
+                [255, 0, 255]
+            } else {
+                old.color
+            };
+            let opacity = if matches!(name, "opacity" | "combined") && n <= 5 {
+                0.25
+            } else {
+                old.opacity
+            };
+            assert_eq!(a.color, color, "{name} #{n}");
+            assert!(
+                (a.opacity - opacity).abs() < 0.00051,
+                "{name} #{n} {}",
+                a.opacity
+            );
+            let mut kind = old.kind.clone();
+            if let AnnotationKind::Ink { width, .. } = &mut kind {
+                match name {
+                    "thin" => *width = 1.,
+                    "thick" | "combined" => *width = 6.,
+                    _ => {}
+                }
+            }
+            assert_eq!(a.kind, kind);
+        }
+    }
+    let control = dir.join("current.pdf");
+    assert!(!control.exists());
+    fs::copy(dir.join("source.pdf"), &control).unwrap();
+    let mut current = open("current");
+    assert!(current.recolor_annotation(id(2), [255, 0, 255]));
+    current.save_in_place_now().unwrap();
+    drop(current);
+    assert_eq!(
+        open("current").annotations.get(id(2)).unwrap().color,
+        [255, 0, 255]
+    );
+}

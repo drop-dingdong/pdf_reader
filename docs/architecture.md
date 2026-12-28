@@ -340,6 +340,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-80 | 仅有富文本时，从 `/RC` 提取的文字只供展示、侧栏检索和导出。不得填入 `Annotation.body`、参与保存差分或触发 Markdown 渲染。跨保存撤销同时恢复预览和原件 | `rich_preview_is_searchable_but_never_written_as_contents`、`annotation_columns_align_in_both_views_and_keep_the_menu_clear` |
 | INV-81 | 注释浮窗标题按类型和页码显示，完整 ID 仅在悬停标题时显示。短标题不参与身份匹配或链接生成。状态图标与侧栏共用权限判断，不能覆盖操作按钮或截获拖动 | `annotation_header_reserves_space_for_actions_at_minimum_width`、`annotation_header_tooltips_keep_full_id_and_explain_permissions` |
 | INV-82 | 图片预览按来源区分等待和失败。缓存未命中、排队和取消均不算失败。区域无效、对应瓦片重试耗尽或合成失败才在预览内提示。重新等待或就绪时清除旧提示 | `snapshot_waiting_is_quiet_and_failures_clear_on_retry`、`persistent_preview_failure_stops_retrying_and_can_recover` |
+| INV-83 | [样式实验](annotation-restyle.md)只在测试构建中追加原对象修订。正式版继续拒绝未经授权的样式覆盖。样本核对对象身份、页内顺序、共享外观、锁定条目和非样式字段 | `original_objects_and_shared_forms`、`reopen_restyle_probe` |
 
 ## 9. 架构层面的已知限制
 

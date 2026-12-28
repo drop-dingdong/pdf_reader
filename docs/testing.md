@@ -518,6 +518,18 @@ python3 -B scripts/check-annotation-roundtrip.py --poppler-python /usr/bin/pytho
 
 自动测试覆盖等待、渲染重试、失败提示清除和状态栏消息保留。无需手动制造图片加载失败。
 
+## 21. 注释样式无损修改实验
+
+`./scripts/check.sh` 包含[固定样本结构测试](../crates/backend-pdfium/src/pdf_patch/restyle_probe.rs)。完整对照需要 PDFium、可离线构建应用的 Rust 环境、PyMuPDF 和 Poppler 的 `pdftoppm`。在仓库根目录运行以下命令，省略 `--export` 可只检查临时副本。导出目录必须尚不存在。
+
+```bash
+python3 -B scripts/check-annotation-restyle.py --export restyle-results
+```
+
+[脚本](../scripts/check-annotation-restyle.py)单独触发需要实验文件的 `reopen_restyle_probe`，调用应用读回与正式保存对照，检查外部引擎渲染和原对象字段。导出目录含原样本、改色、不透明度、细笔、粗笔及连续改动共六份 PDF。[实验结论和限制](annotation-restyle.md)适用于这些样本。
+
+可选真机核对。用 Acrobat 或 Okular 打开[改动前](../test_samples/annotation-restyle-before.pdf)和[改动后](../test_samples/annotation-restyle-after.pdf)。忽略原页面印刷的编辑指引，无需修改文件。两份文件都应正常打开。改动后 01–05 为品红、25% 不透明度，04 墨迹明显加粗。05 作为 01 的回复，部分阅读器会将它收在回复列表。页脚右侧额外的蓝色下划线与 02 原来共用外观，必须保持蓝色。核对 01 的正文、作者和回复仍在。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

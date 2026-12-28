@@ -6,6 +6,8 @@ use crate::pdf_index::{
     balanced_end, parse_ref_at, skip_space, ObjectIndex, PdfObjectRef, Trailer,
 };
 
+#[cfg(test)]
+mod restyle_probe;
 mod verify;
 pub use verify::verify_incremental;
 
