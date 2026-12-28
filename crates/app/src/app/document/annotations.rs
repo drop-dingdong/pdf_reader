@@ -35,6 +35,19 @@ fn restore_properties(annotation: &mut Annotation, item: &ReadAnnotation) {
 mod verify;
 
 impl PdfReaderApp {
+    fn remember_rich_preview(&mut self, id: AnnotationId, item: &ReadAnnotation) {
+        let preview = if let Some(text) = &item.rich_preview {
+            RichPreview::Plain(text.clone())
+        } else if self.annotation_pdf.rich_text.contains(&id)
+            && item.body.as_deref().is_none_or(|s| s.trim().is_empty())
+        {
+            RichPreview::Unavailable
+        } else {
+            return;
+        };
+        self.annotation_pdf.rich_previews.insert(id, preview);
+    }
+
     /// 读回注释的坐标也按 `MediaBox` 给出；PDF 渲染用的是 `MediaBox ∩ CropBox`。
     /// 文本/链接已在后端归一化，注释必须在进入模型前做同样处理，否则会整体偏移。
     pub(in crate::app) fn normalize_readback_geometry(readback: &mut Readback, origins: &[Point]) {
@@ -83,6 +96,7 @@ impl PdfReaderApp {
         let mut external_ids = external_ids.into_iter();
         self.annotation_pdf.originals.clear();
         self.annotation_pdf.rich_text.clear();
+        self.annotation_pdf.rich_previews.clear();
         self.annotation_pdf.protections.clear();
         let reply_parents: std::collections::HashSet<_> = ref_pages
             .iter()
@@ -181,6 +195,7 @@ impl PdfReaderApp {
                 if rich {
                     self.annotation_pdf.rich_text.insert(new_id);
                 }
+                self.remember_rich_preview(new_id, item);
                 if let Some(annotation) = self.annotations.get_mut(new_id) {
                     restore_properties(annotation, item);
                     // 旧对象仍带重复的 /NM；保存时要走“重建对象”路径。
@@ -205,6 +220,7 @@ impl PdfReaderApp {
             if !protection.can_rebuild() {
                 self.annotation_pdf.protections.insert(id, protection);
             }
+            self.remember_rich_preview(id, item);
             if inline.is_some()
                 || !protection.can_rebuild()
                 || item.ink_strokes.len() > 1
@@ -278,6 +294,7 @@ impl PdfReaderApp {
                     self.annotation_pdf.protections.insert(id, protection);
                 }
             }
+            self.remember_rich_preview(id, item);
             self.annotation_pdf.external_ids.insert(id);
         }
         restored

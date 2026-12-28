@@ -331,6 +331,9 @@ impl PdfReaderApp {
         let Some(index) = self.topmost_float_at(position) else {
             return;
         };
+        if matches!(self.floats[index].content, FloatContent::Rich(_)) {
+            return;
+        }
         let rect = self.floats[index].rect;
         if !crate::app::floats::float_body_rect(rect).contains(position) {
             return;

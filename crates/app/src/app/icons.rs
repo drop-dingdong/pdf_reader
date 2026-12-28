@@ -18,6 +18,9 @@ pub(super) enum Icon {
     More,
     TextPreview,
     ImagePreview,
+    Locked,
+    NoDelete,
+    NoEdit,
     ImageRef,
 }
 
@@ -31,6 +34,9 @@ impl Icon {
             Self::More => include_str!("../../assets/icons/more.svg"),
             Self::TextPreview => include_str!("../../assets/icons/text-preview.svg"),
             Self::ImagePreview => include_str!("../../assets/icons/image-preview.svg"),
+            Self::Locked => include_str!("../../assets/icons/locked.svg"),
+            Self::NoDelete => include_str!("../../assets/icons/no-delete.svg"),
+            Self::NoEdit => include_str!("../../assets/icons/no-edit.svg"),
             Self::ImageRef => include_str!("../../assets/icons/image-ref.svg"),
         }
     }
@@ -171,6 +177,9 @@ mod tests {
             Icon::More,
             Icon::TextPreview,
             Icon::ImagePreview,
+            Icon::Locked,
+            Icon::NoDelete,
+            Icon::NoEdit,
             Icon::ImageRef,
         ] {
             let image = render_svg(icon, 18, [235, 235, 235]).expect("SVG 应能渲染");

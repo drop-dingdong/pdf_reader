@@ -418,6 +418,7 @@ fn failed_readback_is_readonly_on_open_and_fatal_after_save() {
     let read = |after_save| {
         prepare::check_annotations(
             1,
+            &[],
             Ok(vec![Ok(vec![])]),
             Err("无法加载注释".into()),
             after_save,

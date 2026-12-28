@@ -337,6 +337,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-77 | 保存重开在原点归一化后核对五种注释的几何、样式与元数据。读回不一致时中止提交，保留编辑 | `five_kinds_keep_properties_across_save_edit_and_reopen`、`unchanged_body_and_id_cannot_hide_missing_style_or_geometry_updates` |
 | INV-78 | 仅实际更新正文时移除该条旧富文本。带弹窗或回复关系的原件不能按新对象重建，删除父对象不能留下指向它的回复 | `body_edits_preserve_linked_objects_and_retire_only_edited_rich_text`、`appends_same_generation_update_for_adobe_object_stream_ref` |
 | INV-79 | 单条注释的正文与删除权限按原件分别判断。无可用普通正文时禁止覆盖富文本。界面、编辑命令、写回和跨保存撤销保留相同限制 | `permissions_survive_body_change_and_undo_across_saves`、`permissions_reject_forbidden_jobs_before_creating_output`、`inline_permissions_apply_to_patches_and_removed_entries` |
+| INV-80 | 仅有富文本时，从 `/RC` 提取的文字只供展示、侧栏检索和导出。不得填入 `Annotation.body`、参与保存差分或触发 Markdown 渲染。跨保存撤销同时恢复预览和原件 | `rich_preview_is_searchable_but_never_written_as_contents`、`annotation_columns_align_in_both_views_and_keep_the_menu_clear` |
 
 ## 9. 架构层面的已知限制
 

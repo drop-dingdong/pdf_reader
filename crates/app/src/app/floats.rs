@@ -548,7 +548,8 @@ impl PdfReaderApp {
             // 空正文也要保留“可编辑”语义：标题栏 ✎ / 双击进入编辑器，不能因为
             // 文本为空就把命中区域或入口一起省掉。
             let has_text = matches!(&self.floats[index].content, FloatContent::Text(_));
-            let markdown_active = self.markdown_floats && has_text;
+            let scrollable = (self.markdown_floats && has_text)
+                || matches!(self.floats[index].content, FloatContent::Rich(_));
             let wheel_owner = topmost_under_pointer == Some(id);
             // 指针在编辑窗口/弹层上时，浮窗不应收到任何点击/拖动动作（否则窗口背景下的
             // 浮窗按钮或 body 仍可能被 egui 命中，导致置顶/编辑）。
@@ -565,7 +566,7 @@ impl PdfReaderApp {
             // 主体：占住点击（避免"点在浮窗上却给文档落了光标"）。
             // 纯文本模式沿用"整个主体可拖动"；Markdown 模式只允许标题栏拖动，
             // 正文留给内部滚动条/链接/双击编辑。
-            let body_sense = if markdown_active {
+            let body_sense = if scrollable {
                 Sense::click()
             } else {
                 Sense::click_and_drag()
@@ -785,8 +786,7 @@ impl PdfReaderApp {
             // 注释正文：每帧从 Annotation.body 刷新（编辑/撤销后立即同步）
             if let FloatOwner::Annotation(id) = self.floats[index].owner {
                 if let Some(annotation) = self.annotations.get(id) {
-                    self.floats[index].content =
-                        FloatContent::Text(annotation.body.clone().unwrap_or_default());
+                    self.floats[index].content = self.annotation_float_content(annotation);
                     self.floats[index].title = format!("标注 #{}", id.get());
                 }
             }
@@ -1232,15 +1232,40 @@ impl PdfReaderApp {
                     self.markdown.rendered = true;
                 }
             }
+            FloatContent::Rich(preview) => {
+                // 使用独立的可选中、可滚动的文字区。即使全局开启 Markdown，也只展示原文。
+                let area = egui::Rect::from_min_max(
+                    rect.min + EVec2::new(8.0, FLOAT_TITLE_HEIGHT + 6.0),
+                    rect.max - EVec2::new(10.0, 12.0),
+                );
+                if area.is_positive() {
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(area)
+                            .id_salt(("rich-preview", id)),
+                        |ui| {
+                            ui.set_clip_rect(area.intersect(canvas));
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .scroll_source(egui::scroll_area::ScrollSource {
+                                    mouse_wheel: wheel_owner,
+                                    ..Default::default()
+                                })
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(preview.display())
+                                                .color(palette.text),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                });
+                        },
+                    );
+                }
+            }
             FloatContent::Text(text) => {
-                let text = match self.floats[index].owner {
-                    FloatOwner::Annotation(id)
-                        if text.trim().is_empty() && self.annotation_protection(id).rich_only() =>
-                    {
-                        "仅有富文本，正文已保护。请用支持富文本的阅读器查看或编辑。"
-                    }
-                    _ => text.as_str(),
-                };
                 // 正文：**自动换行 + 行数上限（放不下就截断并显示 …）**
                 let body_origin = rect.min + EVec2::new(10.0, FLOAT_TITLE_HEIGHT + 8.0);
                 let body_area =

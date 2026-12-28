@@ -118,6 +118,8 @@ pub struct PageAnnot {
     pub ink_width: Option<f32>,
     /// 顶层富文本正文。纯文本编辑须明确提示格式变化。
     pub rich_text: bool,
+    /// 未加密的间接 /RC 数据流字典在当前快照中的起点。配对后才读取 XML。
+    pub rich_stream_start: Option<usize>,
     /// PDF 标志及富文本对操作的限制。
     pub protection: AnnotationProtection,
     /// 回复或分组指向的原注释。
@@ -412,7 +414,26 @@ fn annotation_entry(
     } else {
         None
     };
+    let rich_stream_start = if rich_text {
+        value(b"RC")
+            .ok()
+            .flatten()
+            .and_then(|v| parse_ref_at(v, &mut 0))
+            .and_then(|r| {
+                let xref = index.directory.as_ref().ok()?;
+                let Entry::InFile { gen, offset } = *xref.entries.get(&r.num)? else {
+                    return None;
+                };
+                if xref.encrypted || gen != r.gen || index.dict(r).is_none() {
+                    return None;
+                }
+                crate::pdf_compact::object_body_start(index.pdf, r.num, r.gen, offset).ok()
+            })
+    } else {
+        None
+    };
     Ok(PageAnnot {
+        rich_stream_start,
         ink_width,
         rich_text,
         protection: AnnotationProtection::new(flags, rich_text, contents),

@@ -58,6 +58,7 @@ impl PdfReaderApp {
                     body,
                     external: state.external_ids.contains(&id),
                     rich_text: state.rich_text.contains(&id),
+                    rich_preview: state.rich_previews.get(&id).cloned(),
                 },
             );
         }

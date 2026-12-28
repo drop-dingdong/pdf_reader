@@ -31,12 +31,13 @@ pub(super) struct PreparedDocument {
 /// 普通打开允许只读降级。写回重开时读取失败必须由事务回滚，不能安装空模型。
 pub(super) fn check_annotations(
     page_count: u32,
+    source: &[u8],
     index: std::result::Result<Vec<backend_pdfium::pdf_index::PageAnnotations>, String>,
     result: std::result::Result<Readback, String>,
     after_save: bool,
 ) -> Result<(Readback, CheckedIndex)> {
     match result {
-        Ok(readback) => Ok(readback.with_checked_index(page_count, index)),
+        Ok(readback) => Ok(readback.with_source_index(page_count, index, source)),
         Err(error) if after_save => Err(CoreError::Backend(error)),
         Err(error) => Ok((Readback::default(), Err(format!("注释读取失败：{error}")))),
     }
@@ -152,6 +153,7 @@ impl PreparedDocument {
         crate::app::load_benchmark::mark("render_wait");
         let (mut readback, ref_pages) = check_annotations(
             session.page_count(),
+            &source.bytes,
             index,
             backend_pdfium::readback::read_bytes(&source.bytes, password),
             matches!(request, LoadRequest::AfterSave { .. }),

@@ -5,7 +5,9 @@ use super::*;
 use crate::view::{annotation_time_line, overflow_layout};
 use eframe::egui;
 use egui::{Align2, CornerRadius, Id, RichText, Sense, Vec2 as EVec2};
-use pdfcore::annotation::AnnotationKind;
+use pdfcore::annotation::{Annotation, AnnotationKind};
+
+mod annotation_columns;
 
 impl PdfReaderApp {
     pub(super) fn draw_sidebar(&mut self, ui: &mut egui::Ui, session: &mut DocumentSession) {
@@ -176,52 +178,16 @@ impl PdfReaderApp {
             if self.annotation_only_external && !external {
                 continue;
             }
-            let access = self.annotation_access(annotation);
-            let readonly = access.readonly;
-            if self.annotation_only_readonly && !readonly {
+            if self.annotation_only_readonly && !self.annotation_access(annotation).readonly {
                 continue;
             }
-            if !query.is_empty() && !annotation_matches_query(annotation, &query) {
+            if !query.is_empty() && !self.annotation_matches_query(annotation, &query) {
                 continue;
-            }
-            let rich_only = self.annotation_protection(annotation.id).rich_only()
-                && annotation
-                    .body
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty());
-            let mut summary = if rich_only {
-                "仅有富文本".to_string()
-            } else {
-                body_summary(annotation.body.as_deref())
-            };
-            let mut preview = if rich_only {
-                "仅有富文本".to_string()
-            } else {
-                body_tooltip(annotation.body.as_deref())
-            };
-            if let Some(reason) = access.body_error.or(access.delete_error) {
-                if !readonly && !rich_only {
-                    let tag = if access.body_error.is_some() {
-                        "正文锁定"
-                    } else {
-                        "禁止删除"
-                    };
-                    summary = format!("[{tag}] {summary}");
-                }
-                preview.push('\n');
-                preview.push_str(reason);
             }
             rows.push(AnnotationRow {
                 page: annotation.page,
                 id: annotation.id,
                 label,
-                readonly,
-                inline: access.inline,
-                external,
-                summary,
-                preview,
-                author: annotation.author.clone(),
-                created: annotation.created,
                 modified: annotation.modified,
                 bounds: annotation.bounds(),
             });
@@ -255,21 +221,9 @@ impl PdfReaderApp {
             .show(ui, |ui| {
                 // 行宽在整个列表里固定；否则行内容/光标变化会让右侧 ⋯ 逐行漂移。
                 let row_width = ui.available_width();
+                let columns = annotation_columns::Columns::new(ui, row_width, recent, &rows);
                 for row in rows {
-                    let AnnotationRow {
-                        page,
-                        id,
-                        label,
-                        readonly,
-                        inline,
-                        external,
-                        summary,
-                        preview,
-                        author,
-                        created,
-                        modified,
-                        ..
-                    } = row;
+                    let AnnotationRow { page, id, .. } = row;
                     if !recent && last_page != Some(page) {
                         if last_page.is_some() {
                             ui.add_space(6.0);
@@ -295,17 +249,6 @@ impl PdfReaderApp {
                     if !recent && self.collapsed_annotation_pages.contains(&page.get()) {
                         continue;
                     }
-                    let mut text = if recent {
-                        format!("第 {} 页 · [{label}] {summary}", page.display_number())
-                    } else {
-                        format!("[{label}] {summary}")
-                    };
-                    if inline {
-                        text.push_str("  [内联]");
-                    }
-                    if readonly {
-                        text.push_str("  [只读]");
-                    }
                     // 与 preview 行一致：先按整行宽度占位，再在行内做交互；
                     // 不再嵌套 `ui.horizontal`，否则 available_width 会随文字宽度变化，
                     // 右侧 ⋯ 每行越挪越靠右。
@@ -313,8 +256,11 @@ impl PdfReaderApp {
                         EVec2::new(row_width, OUTLINE_ROW_HEIGHT),
                         Sense::hover(),
                     );
+                    if !ui.is_rect_visible(row_rect) {
+                        continue;
+                    }
                     let rect =
-                        egui::Rect::from_min_max(row_rect.min + EVec2::new(8.0, 0.0), row_rect.max);
+                        egui::Rect::from_min_max(row_rect.min + EVec2::new(4.0, 0.0), row_rect.max);
                     let response = ui.interact(
                         rect,
                         Id::unique(("annotation-row", id.get())),
@@ -327,25 +273,11 @@ impl PdfReaderApp {
                             ui.visuals().widgets.hovered.weak_bg_fill,
                         );
                     }
-                    let menu_width = 24.0;
-                    let text_width = (rect.width() - menu_width - 8.0).max(24.0);
-                    let job = overflow_layout(
-                        &text,
-                        egui::FontId::proportional(13.0),
-                        ui.visuals().strong_text_color(),
-                        text_width,
-                        1,
+                    let menu_rect = egui::Rect::from_min_max(
+                        egui::pos2(rect.right() - 24.0, rect.top()),
+                        rect.max,
                     );
-                    let galley = ui.painter().layout_job(job);
-                    ui.painter().galley(
-                        egui::pos2(rect.min.x, rect.center().y - galley.size().y * 0.5),
-                        galley,
-                        ui.visuals().strong_text_color(),
-                    );
-                    let menu_rect = egui::Rect::from_center_size(
-                        egui::pos2(rect.max.x - 10.0, rect.center().y),
-                        EVec2::new(menu_width, OUTLINE_ROW_HEIGHT),
-                    );
+                    self.paint_annotation_columns(ui, &row, rect, &columns);
                     let menu_response = ui.interact(
                         menu_rect,
                         Id::unique(("annotation-more", id.get())),
@@ -362,21 +294,7 @@ impl PdfReaderApp {
                         self.annotation_row_menu(ui, id);
                     });
 
-                    let response = response.on_hover_text({
-                        // 列表已按页分组，"第 N 页"冗余：这里换成作者；时间单独一行。
-                        let mut text = format!(
-                            "{preview}\n\n{label} · {}{}{}{}",
-                            author.as_deref().unwrap_or("未署名"),
-                            if external { " · 外部" } else { " · 自有" },
-                            if inline { " · 内联" } else { "" },
-                            if readonly { " · 只读" } else { "" }
-                        );
-                        if let Some(line) = annotation_time_line(created, modified) {
-                            text.push('\n');
-                            text.push_str(&line);
-                        }
-                        text
-                    });
+                    let response = response.on_hover_ui(|ui| self.annotation_tooltip(ui, &row));
                     response.context_menu(|ui| {
                         self.annotation_row_menu(ui, id);
                     });

@@ -43,28 +43,8 @@ pub(super) struct AnnotationRow {
     pub(super) page: PageIndex,
     pub(super) id: AnnotationId,
     pub(super) label: &'static str,
-    pub(super) readonly: bool,
-    pub(super) inline: bool,
-    pub(super) external: bool,
-    pub(super) summary: String,
-    pub(super) preview: String,
-    pub(super) author: Option<String>,
-    pub(super) created: Option<i64>,
     pub(super) modified: Option<i64>,
     pub(super) bounds: Option<Rect>,
-}
-
-/// 注释列表搜索：正文或作者包含查询词（忽略大小写）。
-pub(super) fn annotation_matches_query(annotation: &Annotation, query: &str) -> bool {
-    let needle = query.to_lowercase();
-    annotation
-        .body
-        .as_deref()
-        .is_some_and(|body| body.to_lowercase().contains(&needle))
-        || annotation
-            .author
-            .as_deref()
-            .is_some_and(|author| author.to_lowercase().contains(&needle))
 }
 
 /// 按页视图：页号 → 页内自上而下 → 左 → id。
@@ -105,22 +85,6 @@ pub(super) fn annotation_kind_label(kind: &AnnotationKind) -> (&'static str, boo
         AnnotationKind::Ink { .. } => ("墨迹", true),
         AnnotationKind::Note { .. } => ("便签", true),
     }
-}
-
-/// 悬停预览：压平全部空白，最多 280 字。
-pub(super) fn body_tooltip(body: Option<&str>) -> String {
-    let Some(body) = body else {
-        return "无正文".to_string();
-    };
-    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        return "无正文".to_string();
-    }
-    let mut out: String = text.chars().take(280).collect();
-    if text.chars().count() > 280 {
-        out.push('…');
-    }
-    out
 }
 
 /// 正文摘要：压平空白、只取首行；没有正文时给明确占位。
@@ -997,10 +961,28 @@ fn preview_bytes(preview: &CustomPreview) -> usize {
     metadata.saturating_add(usize::try_from(pixels).unwrap_or(usize::MAX))
 }
 
-/// 浮窗内容：纯文字，或一张**自包含的截图**。
+/// 仅用于展示，独立于参与保存差分和撤销的 Annotation.body。
+#[derive(Clone)]
+pub(super) enum RichPreview {
+    Plain(std::sync::Arc<str>),
+    Unavailable,
+}
+
+impl RichPreview {
+    pub(super) fn display(&self) -> &str {
+        match self {
+            Self::Plain(text) => text,
+            Self::Unavailable => "无法读取富文本，请使用支持富文本的阅读器查看。",
+        }
+    }
+}
+
+/// 浮窗内容。
 pub(super) enum FloatContent {
     /// 纯文字。
     Text(String),
+    /// 仅显示提取的原文，不交给 Markdown 或图片引用解析。
+    Rich(RichPreview),
     /// 截图（独立纹理，与主视图状态解耦；改窗口大小只改变显示尺寸，不改变内容）。
     Image(egui::TextureHandle),
 }

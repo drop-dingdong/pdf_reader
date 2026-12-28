@@ -21,10 +21,16 @@ impl ReadAnnotation {
 impl Readback {
     /// 外观流有时只调用嵌套 Form，PDFium 和顶层绘图指令都读不到颜色。
     /// 只在整页配对通过后按原始数组下标补色，不能让隐藏项或缺失项造成串色。
-    pub fn with_checked_index(
+    pub fn with_checked_index(self, page_count: u32, index: CheckedIndex) -> (Self, CheckedIndex) {
+        self.with_source_index(page_count, index, &[])
+    }
+
+    /// 字节必须来自构建索引的同一快照，供 UTF-8 的 XHTML 流使用。
+    pub fn with_source_index(
         mut self,
         page_count: u32,
-        index: Result<Vec<PageAnnotations>, String>,
+        index: CheckedIndex,
+        source: &[u8],
     ) -> (Self, CheckedIndex) {
         let pages = self.check_index(page_count, index);
         if let Ok(pages) = &pages {
@@ -33,6 +39,16 @@ impl Readback {
                     continue;
                 };
                 let entry = &entries[item.array_index];
+                // PDFium 按 PDFDocEncoding 解读没有 BOM 的 UTF-8 流，会把中文变成乱码。
+                if let Some(start) = entry.rich_stream_start {
+                    if !source.is_empty()
+                        && item.body.as_deref().is_none_or(|s| s.trim().is_empty())
+                    {
+                        if let Some(text) = rich_text::from_stream(source, start) {
+                            item.rich_preview = text.map(Into::into);
+                        }
+                    }
+                }
                 if let (AnnotationKind::Ink { width, .. }, Some(w)) =
                     (&mut item.kind, entry.ink_width)
                 {
@@ -141,6 +157,7 @@ mod tests {
             marker: None,
             popup: None,
             rich_text: false,
+            rich_stream_start: None,
             protection: Default::default(),
             reply_to: None,
             ink_width: None,
@@ -192,6 +209,7 @@ mod tests {
             },
             color: [0; 3],
             color_is_default: false,
+            rich_preview: None,
             opacity: 1.,
             body: None,
             author: None,

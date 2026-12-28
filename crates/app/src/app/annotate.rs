@@ -17,6 +17,24 @@ pub(super) struct AnnotationAccess {
 }
 
 impl PdfReaderApp {
+    pub(super) fn rich_preview(&self, id: AnnotationId) -> Option<&RichPreview> {
+        let state = &self.annotation_pdf;
+        state
+            .rich_previews
+            .get(&id)
+            .or_else(|| state.removed.get(&id)?.rich_preview.as_ref())
+    }
+
+    pub(super) fn annotation_float_content(
+        &self,
+        annotation: &pdfcore::annotation::Annotation,
+    ) -> FloatContent {
+        match self.rich_preview(annotation.id) {
+            Some(preview) => FloatContent::Rich(preview.clone()),
+            None => FloatContent::Text(annotation.body.clone().unwrap_or_default()),
+        }
+    }
+
     pub(super) fn annotation_protection(
         &self,
         id: AnnotationId,
@@ -607,7 +625,7 @@ impl PdfReaderApp {
         let Some(annotation) = self.annotations.get(id) else {
             return;
         };
-        let body = annotation.body.clone().unwrap_or_default();
+        let content = self.annotation_float_content(annotation);
         let title = format!("标注 #{}", id.get());
         if let Some(position) = self
             .floats
@@ -627,7 +645,7 @@ impl PdfReaderApp {
         self.floats.push(Float {
             id: float_id,
             title,
-            content: FloatContent::Text(body),
+            content,
             rect,
             owner: FloatOwner::Annotation(id),
             body: body_size_of(rect, FLOAT_TITLE_HEIGHT),

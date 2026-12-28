@@ -218,9 +218,15 @@ impl PdfReaderApp {
                     author: annotation.author.clone(),
                     created: annotation.created,
                     modified: annotation.modified,
-                    body: annotation.body.as_ref().map(|body| {
-                        crate::image_store::materialize_markdown(body, &self.markdown.images)
-                    }),
+                    body: match self.rich_preview(annotation.id) {
+                        Some(RichPreview::Plain(text)) => {
+                            Some(crate::annotations_md::literal_text(text))
+                        }
+                        Some(RichPreview::Unavailable) => Some("（无法读取富文本）".into()),
+                        None => annotation.body.as_ref().map(|body| {
+                            crate::image_store::materialize_markdown(body, &self.markdown.images)
+                        }),
+                    },
                     external,
                     readonly: access.readonly,
                     inline: access.inline,

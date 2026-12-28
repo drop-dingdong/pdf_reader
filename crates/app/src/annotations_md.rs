@@ -5,6 +5,20 @@
 
 use crate::view::{annotation_time_line, format_local_time};
 
+/// 让从 PDF 富文本提取的文字在 Markdown 引用中也按字面显示。
+pub(crate) fn literal_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' {
+            out.push_str("  ");
+        } else if "\\`*_{}[]<>#!|~$&+-=".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// 一行导出数据（从 `Annotation` 拍平，便于单测）。
 #[derive(Debug, Clone)]
 pub struct Row {

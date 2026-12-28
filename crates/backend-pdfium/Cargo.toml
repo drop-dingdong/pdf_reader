@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 flate2 = "1"
+roxmltree = "0.21"
 sha2 = "0.11"
 pdfcore = { path = "../pdfcore" }
 # 接口层与 UI 都不依赖本 crate；只有 app 在组装时引用它。

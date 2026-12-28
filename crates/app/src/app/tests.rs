@@ -370,6 +370,7 @@ mod annotation_body_tests {
         let mut readback = Readback {
             annotations: vec![ReadAnnotation {
                 color_is_default: false,
+                rich_preview: None,
                 array_index: 0,
                 page: PageIndex::FIRST,
                 id: Some(1),
@@ -686,6 +687,7 @@ mod annotation_body_tests {
         let readback = backend_pdfium::readback::Readback {
             annotations: vec![backend_pdfium::readback::ReadAnnotation {
                 color_is_default: false,
+                rich_preview: None,
                 array_index: 0,
                 page: PageIndex::FIRST,
                 id: Some(7),
@@ -744,6 +746,7 @@ mod annotation_body_tests {
         let note = |array_index, page: PageIndex, id: Option<u64>, body: &str| {
             backend_pdfium::readback::ReadAnnotation {
                 color_is_default: false,
+                rich_preview: None,
                 array_index,
                 page,
                 id,
@@ -766,6 +769,7 @@ mod annotation_body_tests {
             marker: (num != 70).then_some(5),
             popup: None,
             rich_text: false,
+            rich_stream_start: None,
             protection: Default::default(),
             reply_to: None,
             ink_width: None,
@@ -1191,9 +1195,9 @@ mod annotation_body_tests {
             annotation.author = Some("张三".to_string());
         }
         let annotation = app.annotations.get(id).unwrap();
-        assert!(annotation_matches_query(annotation, "笔记"));
-        assert!(annotation_matches_query(annotation, "张"));
-        assert!(!annotation_matches_query(annotation, "李四"));
+        assert!(app.annotation_matches_query(annotation, "笔记"));
+        assert!(app.annotation_matches_query(annotation, "张"));
+        assert!(!app.annotation_matches_query(annotation, "李四"));
     }
 
     #[test]
@@ -1202,13 +1206,6 @@ mod annotation_body_tests {
             page: PageIndex::FIRST,
             id: AnnotationId(id),
             label: "高亮",
-            readonly: false,
-            inline: false,
-            external: false,
-            summary: String::new(),
-            preview: String::new(),
-            author: None,
-            created: None,
             modified,
             bounds: None,
         };
@@ -1280,17 +1277,12 @@ mod annotation_body_tests {
     }
 
     #[test]
-    fn annotation_list_summary_and_tooltip_are_compact() {
+    fn annotation_list_summary_uses_first_nonblank_line() {
         assert_eq!(body_summary(None), "无正文");
         assert_eq!(
             body_summary(Some("  \n  first   line \nsecond")),
             "first line"
         );
-        assert_eq!(body_tooltip(Some("a\nb")), "a b");
-        let long = "字".repeat(300);
-        let tooltip = body_tooltip(Some(&long));
-        assert_eq!(tooltip.chars().count(), 281);
-        assert!(tooltip.ends_with('…'));
     }
 
     #[test]
@@ -3208,6 +3200,7 @@ mod external_annotation_tests {
             (
                 ReadAnnotation {
                     color_is_default: false,
+                    rich_preview: None,
                     array_index: (reference.num - 11) as usize,
                     page: PageIndex::FIRST,
                     id,
@@ -3229,6 +3222,7 @@ mod external_annotation_tests {
                     subtype: Some(9),
                     popup: None,
                     rich_text: false,
+                    rich_stream_start: None,
                     protection: Default::default(),
                     reply_to: None,
                     ink_width: None,

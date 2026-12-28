@@ -6,6 +6,7 @@
 //! 读回是**增强**：单条坏注释跳过并计数，不影响打开文档。
 
 mod index;
+mod rich_text;
 pub use index::CheckedIndex;
 
 use std::ffi::{c_uint, c_ulong, c_void, CString};
@@ -38,6 +39,8 @@ pub struct ReadAnnotation {
     pub opacity: f32,
     /// `/Contents`（空串视为无正文）。
     pub body: Option<String>,
+    /// 无普通正文时从 /RC 提取的只读文字，绝不能作为 /Contents 写回。
+    pub rich_preview: Option<std::sync::Arc<str>>,
     /// `/T` 作者（外部注释可能有）。
     pub author: Option<String>,
     /// `/CreationDate`（Unix 秒，UTC）；解析失败为 `None`。
@@ -233,6 +236,14 @@ unsafe fn read_annotation(
     let id = read_marker(ffi, annot);
     let (color, opacity) = read_color_and_opacity(ffi, annot, &model);
 
+    let body = read_string(ffi, annot, "Contents");
+    let rich_preview = if body.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        read_string(ffi, annot, "RC")
+            .and_then(|xml| rich_text::extract(&xml))
+            .map(Into::into)
+    } else {
+        None
+    };
     Some(ReadAnnotation {
         array_index,
         author: read_string(ffi, annot, "T"),
@@ -244,7 +255,8 @@ unsafe fn read_annotation(
         color: color.unwrap_or(model.color),
         color_is_default: color.is_none(),
         opacity,
-        body: read_string(ffi, annot, "Contents").filter(|text| !text.is_empty()),
+        body,
+        rich_preview,
         ink_strokes,
     })
 }
@@ -399,9 +411,11 @@ unsafe fn read_ink(ffi: &Ffi, annot: *mut c_void) -> (Vec<Vec<Point>>, bool) {
 }
 
 unsafe fn read_string(ffi: &Ffi, annot: *mut c_void, key: &str) -> Option<String> {
+    // 只限制附加的富文本预览，不改变原有正文、作者等字段的读取。
+    let rich = key == "RC";
     let key = CString::new(key).ok()?;
     let bytes = (ffi.get_string)(annot, key.as_ptr(), std::ptr::null_mut(), 0);
-    if bytes == 0 {
+    if bytes <= 2 || (rich && bytes > 1024 * 1024) {
         return None;
     }
     let units = bytes as usize / 2 + 1;

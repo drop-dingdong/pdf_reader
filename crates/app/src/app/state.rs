@@ -52,6 +52,7 @@ pub(super) struct RemovedOriginal {
     pub(super) body: Option<String>,
     pub(super) external: bool,
     pub(super) rich_text: bool,
+    pub(super) rich_preview: Option<RichPreview>,
 }
 
 impl RuntimeState {
@@ -165,6 +166,8 @@ pub(super) struct AnnotationPdfState {
     pub(super) linked_ids: std::collections::HashSet<AnnotationId>,
     /// 修改正文会替换富文本副本，编辑时提前提示。
     pub(super) rich_text: std::collections::HashSet<AnnotationId>,
+    /// 仅缓存没有可用普通正文的富文本预览，随文档切换清理。
+    pub(super) rich_previews: std::collections::HashMap<AnnotationId, RichPreview>,
     /// 打开时 PDF 里所有支持注释的对象号（用于计算待删除集合）。
     pub(super) opened_pdf_refs: std::collections::BTreeSet<pdfcore::annotation::PdfObjectRef>,
     /// 打开时每个对象号的正文（用于外部注释正文差分）。
