@@ -448,6 +448,41 @@ PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test --offline -p app --l
 - 模拟漏写样式，检查 PDF 和关联存档回滚、编辑保留、可重试。构造带富文本、弹窗和回复的文档，核对编辑、拒绝孤立回复、整组删除和撤销恢复。
 - 人工验收使用 [Adobe 样本](../crates/backend-pdfium/tests/fixtures/s6b/adobe.pdf)的副本。修改第一页高亮正文，确认编辑器先提示富文本格式变化。保存后用 Acrobat 查看新正文，确认未修改的另一条注释仍保留原文。再用独立副本清空正文，确认旧正文不会重新出现。原厂阅读器的实际显示需人工确认。
 
+## 17. 跨阅读器双向编辑
+
+[单页样本](../test_samples/annotation-roundtrip.pdf)由应用的增量写回子进程生成。01 至 05 依次为高亮、下划线、删除线、墨迹和便签。左栏的 `Original 01` 等是静态页面文字，核对正文时请打开右侧对应的注释。
+
+### 实机验收
+
+为 Okular 和 Acrobat 各准备一个独立的空目录，各放一份样本副本。每次保存完成后关闭原阅读器，再用下一款打开保存结果。
+
+1. 用外部阅读器把五条注释正文分别改成 `外部 01` 到 `外部 05`。若支持回复，给 01 添加一条「保留回复」。记录一条注释的作者和创建时间。
+2. 在本程序核对五条正文、颜色和位置。仅将 01 和 05 改成 `本地 01` 和 `本地 05`，按 Ctrl+S。若编辑器提示富文本格式变化，测试副本可继续。便签底色应为橙黄色，图标形状可不同。
+3. 回到原外部阅读器。预期打开无报错，01 和 05 为本地版本，02 至 04 保留外部版本。五条主体注释无重复、无缺失，回复仍属于 01，作者与创建时间保持，编辑过的注释允许更新修改时间。
+
+只验证便签底色时，可直接在本程序打开 [MuPDF 重写样本](../crates/app/tests/fixtures/roundtrip/mupdf.pdf) 查看 05。
+
+### 自动检查
+
+`./scripts/check.sh` 会运行 `edit_after_external_roundtrip`，使用仓库中 [Poppler](../crates/app/tests/fixtures/roundtrip/poppler.pdf) 与 [MuPDF](../crates/app/tests/fixtures/roundtrip/mupdf.pdf) 生成的副本，经应用的打开、正文编辑、原地保存和独立会话重开路径。测试在临时目录中操作。常规检查无需额外的 Python PDF 库。
+
+要重新生成样本、让两种外部引擎实际写回并交叉读取结果，使用 [检查脚本](../scripts/check-annotation-roundtrip.py)。仓库根目录需要可离线构建应用、可加载 PDFium，主 Python 环境需要 PyMuPDF，Poppler 环境需要 PyGObject 和 Poppler 0.18 typelib。两者在同一解释器中时可省略 `--poppler-python`。
+
+```bash
+python3 -B scripts/check-annotation-roundtrip.py --poppler-python /usr/bin/python3
+```
+
+可加 `--export 新目录` 留下 `original.pdf`、两份外部编辑稿及两份应用回写稿，已有目录不会被覆盖。每次生成的修改时间和对象号可能不同。
+
+| 外部写入路径 | 测试内容 |
+| --- | --- |
+| Poppler-GLib 25.03.0 | 改写五条中文正文，给高亮添加弹窗，更新接口支持的作者字段。该版本的墨迹保留原作者 |
+| MuPDF 1.26.6 | 重建外观、重排对象、压缩对象流，写入带时区的修改时间，添加弹窗与回复。脚本给高亮额外写入模拟的 `/RC` 富文本 |
+| 应用回写 | 根据稳定标识核对类型、位置、样式、作者和日期。MuPDF 会将便签从 20 点调整到 18 点，跨引擎比较中心点，应用改正文后要求保留调整后的尺寸 |
+| 最终核对 | 两种引擎都要读到五条新正文。以外部编辑稿为基准，核对注释对象号、关联、其余字典字段和普通外观流内容，检查旧富文本已移除 |
+
+这些检查覆盖 PDF 文件读写。Okular 或 Acrobat 的窗口行为、提示和实际显示由实机验收覆盖。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

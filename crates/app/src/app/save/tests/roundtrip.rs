@@ -275,3 +275,119 @@ fn edit_real_reader_samples_preserves_identity_author_and_creation_date() {
         assert!(!app.annotation_pdf.rich_text.contains(&new.id));
     }
 }
+
+// 默认使用真实引擎生成的固定样本。独立检查脚本传入本次新生成的临时目录，
+// 仅向该目录新建结果文件。用户的源 PDF 和存档永远不会作为写入目标。
+#[test]
+fn edit_after_external_roundtrip() {
+    let _guard = crate::pdfium_test_lock();
+    let live = std::env::var_os("PDF_READER_ROUNDTRIP_DIR").map(std::path::PathBuf::from);
+    if live.is_none()
+        && (backend_pdfium::pdfium().is_err()
+            || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none())
+    {
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (source, original) = match &live {
+        Some(dir) => (dir.clone(), dir.join("original.pdf")),
+        None => (
+            root.join("tests/fixtures/roundtrip"),
+            root.join("../../test_samples/annotation-roundtrip.pdf"),
+        ),
+    };
+    let scratch = Scratch::new();
+    let sample = scratch.0.join("original.pdf");
+    fs::copy(original, &sample).unwrap();
+    let mut baseline = reader();
+    baseline.open(&sample, None);
+    assert_eq!(baseline.annotations.len(), 5);
+    for engine in ["poppler", "mupdf"] {
+        let dir = Scratch::new();
+        let file = dir.0.join("external.pdf");
+        fs::copy(source.join(format!("{engine}.pdf")), &file).unwrap();
+        let mut app = reader();
+        app.open(&file, None);
+        assert!(app.error.is_none(), "{engine} {:?}", app.error);
+        assert!(
+            app.annotation_page_writable(PageIndex::FIRST),
+            "{engine} {}",
+            app.message
+        );
+        let count = if engine == "mupdf" { 6 } else { 5 };
+        assert_eq!(app.annotations.len(), count);
+        let mut expected = Vec::new();
+        for i in 1..=5 {
+            let id = AnnotationId(1_700_000_000_000_000 + i);
+            let original = baseline.annotations.get(id).unwrap();
+            assert_eq!(original.body, Some(format!("Original {i:02}")));
+            let old = app.annotations.get(id).unwrap();
+            assert!(old.pdf_ref.is_some());
+            assert_eq!(old.page, original.page);
+            assert_eq!(old.color, original.color);
+            assert!((old.opacity - original.opacity).abs() < 0.00051);
+            // MuPDF 会将便签图标从 20 点调整到 18 点。核对中心点，回写后再严格比较。
+            if let (AnnotationKind::Note { rect: a }, AnnotationKind::Note { rect: b }) =
+                (&old.kind, &original.kind)
+            {
+                assert_eq!(a.x + a.width / 2., b.x + b.width / 2.);
+                assert_eq!(a.y + a.height / 2., b.y + b.height / 2.);
+            } else {
+                assert_eq!(old.kind, original.kind, "{engine} #{i}");
+            }
+            assert_eq!(old.body, Some(format!("External {i:02} 中文")));
+            assert_eq!(old.created, Some(1_700_000_000 + i as i64));
+            if engine == "mupdf" {
+                assert_eq!(old.modified, Some(1_730_424_600)); // 2024-11-01 09:30 UTC+8
+            } else {
+                assert!(old.modified.is_some());
+            }
+            // 部分 Poppler-GLib 版本只将墨迹作为 Annot 暴露，无法设置作者。
+            if i == 4 && engine == "poppler" {
+                assert!(matches!(
+                    old.author.as_deref(),
+                    Some("PDF Reader" | "Editor 04")
+                ));
+            } else {
+                assert_eq!(old.author, Some(format!("Editor {i:02}")));
+            }
+            if i == 1 {
+                assert!(!app.annotation_access(old).restyle);
+                assert_eq!(
+                    app.annotation_pdf.rich_text.contains(&id),
+                    engine == "mupdf"
+                );
+            }
+            assert!(
+                app.commit_body_edit(FloatOwner::Annotation(id), &format!("Reader {i:02} 回写"))
+            );
+            expected.push(app.annotations.get(id).unwrap().clone());
+        }
+        app.save_in_place_now().unwrap();
+        assert!(!app.is_dirty());
+        let mut reopened = reader();
+        reopened.open(&file, None);
+        assert!(reopened.error.is_none());
+        assert_eq!(reopened.annotations.len(), count);
+        assert!(reopened.annotation_pdf.rich_text.is_empty());
+        assert!(
+            !reopened
+                .annotation_access(reopened.annotations.get(expected[0].id).unwrap())
+                .restyle
+        );
+        for a in &expected {
+            assert_eq!(reopened.annotations.get(a.id), Some(a), "{engine}");
+        }
+        if engine == "mupdf" {
+            assert!(reopened
+                .annotations
+                .iter()
+                .any(|a| a.body.as_deref() == Some("Reply 01")));
+        }
+        if let Some(output) = &live {
+            use std::io::Write;
+            let mut out = fs::File::create_new(output.join(format!("{engine}-saved.pdf"))).unwrap();
+            out.write_all(&fs::read(&file).unwrap()).unwrap();
+        }
+    }
+}

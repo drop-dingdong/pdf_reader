@@ -39,9 +39,10 @@ impl Readback {
                     *width = w;
                 }
                 if let Some(color) = entry.color {
-                    // GetColor 可能把 0.145 * 255 截成 36。只校正量化误差，
-                    // 外观流与字典确实不同时仍优先使用外观色。
-                    if item.color_is_default
+                    // 便签用本程序的图标绘制。外观流的末色可能是黑色符号或边框，
+                    // 底色以已核对的 /C 为准。其他类型只补缺色或校正 GetColor 的截断误差。
+                    if matches!(item.kind, AnnotationKind::Note { .. })
+                        || item.color_is_default
                         || item
                             .color
                             .iter()
@@ -180,9 +181,8 @@ mod tests {
             .all(|p| p.as_ref().unwrap_err().contains("重复引用")));
     }
 
-    #[test]
-    fn matching_counts_do_not_override_position_type_or_marker() {
-        let mut item = ReadAnnotation {
+    fn read_note() -> ReadAnnotation {
+        ReadAnnotation {
             page: PageIndex::FIRST,
             array_index: 1,
             id: Some(42),
@@ -197,7 +197,37 @@ mod tests {
             created: None,
             modified: None,
             ink_strokes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn note_background_requires_a_verified_dictionary_color() {
+        let data = Readback {
+            page_counts: vec![Some(2)],
+            annotations: vec![read_note()],
+            ..Default::default()
         };
+        let mut raw = vec![note(1), note(2)];
+        raw[0].hidden = true;
+        raw[0].color = Some([255, 0, 0]);
+        raw[1].marker = Some(42);
+        let color = |entries: &[PageAnnot]| {
+            data.clone()
+                .with_checked_index(1, Ok(vec![Ok(entries.to_vec())]))
+                .0
+                .annotations[0]
+                .color
+        };
+        assert_eq!(color(&raw), [0; 3]);
+        raw[1].color = Some([255, 183, 15]);
+        assert_eq!(color(&raw), [255, 183, 15]);
+        raw[1].marker = Some(43);
+        assert_eq!(color(&raw), [0; 3]);
+    }
+
+    #[test]
+    fn matching_counts_do_not_override_position_type_or_marker() {
+        let mut item = read_note();
         let mut raw = [note(1), note(2)];
         raw[0].hidden = true;
         raw[1].marker = Some(42);
