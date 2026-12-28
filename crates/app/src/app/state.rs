@@ -158,6 +158,9 @@ impl Default for MarkdownState {
 pub(super) struct AnnotationPdfState {
     /// 本会话里“来自 PDF、但不属于 overlay”的注释 id。
     pub(super) external_ids: std::collections::HashSet<AnnotationId>,
+    /// 按会话 ID 绑定单条原件的限制，删除后从 RemovedAnnotation 恢复。
+    pub(super) protections:
+        std::collections::HashMap<AnnotationId, backend_pdfium::pdf_index::AnnotationProtection>,
     /// 带弹窗或回复关系的自有对象。当前会话内保留身份，供撤销恢复关联。
     pub(super) linked_ids: std::collections::HashSet<AnnotationId>,
     /// 修改正文会替换富文本副本，编辑时提前提示。

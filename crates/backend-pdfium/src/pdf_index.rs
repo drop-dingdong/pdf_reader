@@ -7,6 +7,9 @@
 //!
 //! 不依赖 PDFium；解析失败返回错误，调用方决定是否退回“无对象号”。
 
+mod protection;
+pub use protection::AnnotationProtection;
+
 use crate::pdf_compact::{Entry, Parsed};
 use crate::pdf_dict::{field_range, fields, name_is, unique_range};
 use std::borrow::Cow;
@@ -115,6 +118,8 @@ pub struct PageAnnot {
     pub ink_width: Option<f32>,
     /// 顶层富文本正文。纯文本编辑须明确提示格式变化。
     pub rich_text: bool,
+    /// PDF 标志及富文本对操作的限制。
+    pub protection: AnnotationProtection,
     /// 回复或分组指向的原注释。
     pub reply_to: Option<PdfObjectRef>,
     /// Hidden/NoView 等不显示标志。
@@ -399,9 +404,18 @@ fn annotation_entry(
     } else {
         None
     };
+    let rich_text = entries
+        .iter()
+        .any(|f| name_is(f.key, b"RC") && &dict[f.value.clone()] != b"null");
+    let contents = if rich_text {
+        value(b"Contents").ok().flatten()
+    } else {
+        None
+    };
     Ok(PageAnnot {
         ink_width,
-        rich_text: entries.iter().any(|f| name_is(f.key, b"RC")),
+        rich_text,
+        protection: AnnotationProtection::new(flags, rich_text, contents),
         reply_to: value(b"IRT")?.and_then(|v| parse_ref_at(v, &mut 0)),
         color,
         reference,

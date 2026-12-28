@@ -10,11 +10,32 @@ use pdfcore::annotation::{AnnotationId, AnnotationKind, INK_OPACITY};
 pub(super) struct AnnotationAccess {
     pub(super) inline: bool,
     pub(super) readonly: bool,
+    pub(super) body_error: Option<&'static str>,
+    pub(super) delete_error: Option<&'static str>,
     pub(super) restyle: bool,
     pub(super) move_ink: bool,
 }
 
 impl PdfReaderApp {
+    pub(super) fn annotation_protection(
+        &self,
+        id: AnnotationId,
+    ) -> backend_pdfium::pdf_index::AnnotationProtection {
+        let state = &self.annotation_pdf;
+        state
+            .protections
+            .get(&id)
+            .copied()
+            .or_else(|| {
+                state.removed.get(&id).map(|r| {
+                    r.entry
+                        .protection()
+                        .with_readback(r.rich_text, r.body.as_deref())
+                })
+            })
+            .unwrap_or_default()
+    }
+
     /// 正文与删除需要可靠的页索引。重建样式或移动只适用于本程序生成的几何。
     pub(super) fn annotation_access(
         &self,
@@ -26,8 +47,14 @@ impl PdfReaderApp {
                 .removed
                 .get(&annotation.id)
                 .is_some_and(|r| r.entry.reference().is_none());
-        let readonly = !self.annotation_page_writable(annotation.page);
-        let restyle = !readonly
+        let protection = self.annotation_protection(annotation.id);
+        let page_error =
+            (!self.annotation_page_writable(annotation.page)).then_some("该页注释只读");
+        let body_error = page_error.or(protection.check_body().err());
+        let delete_error = page_error.or(protection.check_delete().err());
+        let readonly = body_error.is_some() && delete_error.is_some();
+        let restyle = page_error.is_none()
+            && protection.can_rebuild()
             && !inline
             && !state.external_ids.contains(&annotation.id)
             && !state.linked_ids.contains(&annotation.id)
@@ -37,15 +64,23 @@ impl PdfReaderApp {
         AnnotationAccess {
             inline,
             readonly,
+            body_error,
+            delete_error,
             restyle,
             move_ink: restyle && annotation.kind.ink().is_some(),
         }
     }
 
-    pub(super) fn annotation_editable(&self, id: AnnotationId) -> bool {
+    pub(super) fn annotation_body_editable(&self, id: AnnotationId) -> bool {
         self.annotations
             .get(id)
-            .is_some_and(|a| !self.annotation_access(a).readonly)
+            .is_some_and(|a| self.annotation_access(a).body_error.is_none())
+    }
+
+    pub(super) fn annotation_deletable(&self, id: AnnotationId) -> bool {
+        self.annotations
+            .get(id)
+            .is_some_and(|a| self.annotation_access(a).delete_error.is_none())
     }
 
     /// 把当前选区变成指定文本标记，返回新增数量（D-118 S1）。
@@ -404,8 +439,17 @@ impl PdfReaderApp {
             ui.close();
             return;
         }
-        if access.readonly {
-            ui.label("此注释只读");
+        if let Some(reason) = access.body_error {
+            ui.label(reason);
+            if let Some(reason) = access
+                .delete_error
+                .filter(|r| Some(*r) != access.body_error)
+            {
+                ui.label(reason);
+            }
+        } else if let Some(reason) = access.delete_error {
+            ui.label(reason);
+            ui.label("仍可编辑正文");
         } else if !access.restyle {
             ui.label("此注释支持编辑正文和删除，暂不支持改样式");
         } else {
@@ -469,7 +513,10 @@ impl PdfReaderApp {
             }
         }
         if ui
-            .add_enabled(!access.readonly, egui::Button::new("删除注释（可撤销）"))
+            .add_enabled(
+                access.delete_error.is_none(),
+                egui::Button::new("删除注释（可撤销）"),
+            )
             .clicked()
         {
             self.delete_annotation(id);

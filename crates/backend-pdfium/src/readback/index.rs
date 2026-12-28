@@ -141,6 +141,7 @@ mod tests {
             marker: None,
             popup: None,
             rich_text: false,
+            protection: Default::default(),
             reply_to: None,
             ink_width: None,
             color: None,

@@ -184,8 +184,33 @@ impl PdfReaderApp {
             if !query.is_empty() && !annotation_matches_query(annotation, &query) {
                 continue;
             }
-            let summary = body_summary(annotation.body.as_deref());
-            let preview = body_tooltip(annotation.body.as_deref());
+            let rich_only = self.annotation_protection(annotation.id).rich_only()
+                && annotation
+                    .body
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty());
+            let mut summary = if rich_only {
+                "仅有富文本".to_string()
+            } else {
+                body_summary(annotation.body.as_deref())
+            };
+            let mut preview = if rich_only {
+                "仅有富文本".to_string()
+            } else {
+                body_tooltip(annotation.body.as_deref())
+            };
+            if let Some(reason) = access.body_error.or(access.delete_error) {
+                if !readonly && !rich_only {
+                    let tag = if access.body_error.is_some() {
+                        "正文锁定"
+                    } else {
+                        "禁止删除"
+                    };
+                    summary = format!("[{tag}] {summary}");
+                }
+                preview.push('\n');
+                preview.push_str(reason);
+            }
             rows.push(AnnotationRow {
                 page: annotation.page,
                 id: annotation.id,
@@ -384,7 +409,7 @@ impl PdfReaderApp {
         }
         if ui
             .add_enabled(
-                self.annotation_editable(id),
+                self.annotation_deletable(id),
                 egui::Button::new("删除注释（可撤销）"),
             )
             .clicked()

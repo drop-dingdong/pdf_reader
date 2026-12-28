@@ -29,7 +29,7 @@ impl PdfReaderApp {
                 self.annotation_page_writable(annotation.page)
                     && self.annotations.get(annotation.id).is_none()
             }
-            AppEdit::DeleteAnnotation { annotation } => self.annotation_editable(annotation.id),
+            AppEdit::DeleteAnnotation { annotation } => self.annotation_deletable(annotation.id),
             AppEdit::RestyleAnnotation { before, .. } => self
                 .annotations
                 .get(before.id)
@@ -41,11 +41,21 @@ impl PdfReaderApp {
             AppEdit::SetBody { id, page, .. } => self
                 .annotations
                 .get(*id)
-                .is_some_and(|a| a.page == *page && !self.annotation_access(a).readonly),
+                .is_some_and(|a| a.page == *page && self.annotation_access(a).body_error.is_none()),
             _ => true,
         };
         if !allowed {
-            self.message = "注释只读、标识不匹配或不支持此操作，未修改文档".into();
+            let reason = match &edit {
+                AppEdit::DeleteAnnotation { annotation } => self
+                    .annotation_protection(annotation.id)
+                    .check_delete()
+                    .err(),
+                AppEdit::SetBody { id, .. } => self.annotation_protection(*id).check_body().err(),
+                _ => None,
+            };
+            self.message = reason
+                .unwrap_or("注释只读、标识不匹配或不支持此操作，未修改文档")
+                .into();
             return false;
         }
         match &edit {

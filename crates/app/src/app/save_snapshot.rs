@@ -45,6 +45,12 @@ impl PdfReaderApp {
         {
             return Err("无法无损重建多段墨迹，已停止保存".into());
         }
+        if self
+            .new_pdf_annotations()
+            .any(|a| !self.annotation_protection(a.id).can_rebuild())
+        {
+            return Err("无法重建受保护的注释，已停止保存".into());
+        }
         if self.new_pdf_annotations().any(|a| {
             self.annotation_pdf.linked_ids.contains(&a.id)
                 || self.annotation_pdf.rich_text.contains(&a.id)

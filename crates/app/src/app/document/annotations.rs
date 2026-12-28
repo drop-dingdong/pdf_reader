@@ -83,6 +83,7 @@ impl PdfReaderApp {
         let mut external_ids = external_ids.into_iter();
         self.annotation_pdf.originals.clear();
         self.annotation_pdf.rich_text.clear();
+        self.annotation_pdf.protections.clear();
         let reply_parents: std::collections::HashSet<_> = ref_pages
             .iter()
             .flatten()
@@ -160,6 +161,9 @@ impl PdfReaderApp {
                     || a.reference.is_some_and(|r| reply_parents.contains(&r))
             });
             let rich = entry.is_some_and(|a| a.rich_text);
+            let protection = entry
+                .map(|e| e.protection.with_readback(rich, item.body.as_deref()))
+                .unwrap_or_default();
             // 旧版本/异常写入可能给多条注释相同的 `pd-fr:<id>`。保留第一条，
             // 后续条目分配新 id 并强制重建对象，否则 merge 会覆盖/丢注释，
             // 保存时还会触发“期望数/实际数”不一致。
@@ -168,6 +172,9 @@ impl PdfReaderApp {
                 else {
                     continue;
                 };
+                if !protection.can_rebuild() {
+                    self.annotation_pdf.protections.insert(new_id, protection);
+                }
                 if linked {
                     self.annotation_pdf.linked_ids.insert(new_id);
                 }
@@ -195,7 +202,11 @@ impl PdfReaderApp {
             if linked {
                 self.annotation_pdf.linked_ids.insert(id);
             }
+            if !protection.can_rebuild() {
+                self.annotation_pdf.protections.insert(id, protection);
+            }
             if inline.is_some()
+                || !protection.can_rebuild()
                 || item.ink_strokes.len() > 1
                 || rich
                 || self.annotation_pdf.linked_ids.contains(&id)
@@ -254,11 +265,18 @@ impl PdfReaderApp {
             self.annotation_pdf
                 .originals
                 .insert((item.page.get(), *position), id);
-            if checked_page(ref_pages, item.page.get())
-                .and_then(|page| page.get(item.array_index))
-                .is_some_and(|a| a.rich_text)
+            if let Some(entry) =
+                checked_page(ref_pages, item.page.get()).and_then(|page| page.get(item.array_index))
             {
-                self.annotation_pdf.rich_text.insert(id);
+                if entry.rich_text {
+                    self.annotation_pdf.rich_text.insert(id);
+                }
+                let protection = entry
+                    .protection
+                    .with_readback(entry.rich_text, item.body.as_deref());
+                if !protection.can_rebuild() {
+                    self.annotation_pdf.protections.insert(id, protection);
+                }
             }
             self.annotation_pdf.external_ids.insert(id);
         }

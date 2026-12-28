@@ -1719,3 +1719,52 @@ fn legacy_ink_remains_readable_and_is_not_rewritten_by_other_edits() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn permissions_reject_forbidden_jobs_before_creating_output() {
+    use backend_pdfium::pdf_patch::{append_content_updates, append_deletes};
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !backend_available() {
+        return;
+    }
+    let dir = temp_dir("permissions");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test_samples/annotation-permissions.pdf");
+    let pdf = std::fs::read(&source).unwrap();
+    let index = backend_pdfium::pdf_index::page_annotations(&pdf).unwrap();
+    let mut spec = WritebackSpec {
+        source,
+        output: dir.join("out.pdf"),
+        pages: vec![],
+        updates: vec![],
+        deletes: vec![],
+    };
+    for (row, edit, reason) in [
+        (0, true, "只读"),
+        (1, false, "锁定"),
+        (2, true, "正文已锁定"),
+        (3, false, "锁定"),
+        (4, true, "富文本"),
+    ] {
+        let reference = index[0][row].reference.unwrap();
+        spec.updates.clear();
+        spec.deletes.clear();
+        let patch = if edit {
+            spec.updates.push(writeback::WritebackUpdate {
+                reference,
+                body: None,
+            });
+            append_content_updates(&pdf, &[(reference, None)], &Default::default())
+        } else {
+            spec.deletes.push(reference);
+            append_deletes(&pdf, &spec.deletes)
+        };
+        assert!(patch.unwrap_err().contains(reason));
+        for write in [writeback::write, writeback::write_incremental] {
+            let err = write(&spec).unwrap_err().to_string();
+            assert!(err.contains(reason), "{err}");
+            assert!(!spec.output.exists());
+        }
+    }
+    std::fs::remove_dir(dir).unwrap();
+}

@@ -229,7 +229,7 @@ fn appends_page_object_delete_for_indirect_annots_array() {
     assert_eq!(read.annotations.len(), before - 1);
 }
 
-fn inline_pdf() -> Vec<u8> {
+fn inline_pdf(fields: &str) -> Vec<u8> {
     let content = "BT /F1 12 Tf 20 100 Td (Inline) Tj ET\n";
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -238,8 +238,8 @@ fn inline_pdf() -> Vec<u8> {
          /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R \
          /Annots [<< /Type /Annot /Subtype /Highlight /Rect [50 100 150 114] \
          /QuadPoints [50 114 150 114 50 100 150 100] /C [1 1 0] /CA 0.35 \
-         /Contents (OLD) >>] >>"
-            .to_string(),
+         FIELDS >>] >>"
+            .replace("FIELDS", fields),
         format!(
             "<< /Length {} >>\nstream\n{}endstream",
             content.len(),
@@ -272,7 +272,7 @@ fn inline_annotation_body_update_and_delete() {
     if backend_pdfium::pdfium().is_err() {
         return;
     }
-    let source = inline_pdf();
+    let source = inline_pdf("/Contents (OLD)");
     let updated = backend_pdfium::pdf_patch::append_inline_changes(
         &source,
         &backend_pdfium::pdf_patch::InlineChanges {
@@ -541,5 +541,59 @@ fn trailer_preserves_document_info_and_only_refreshes_revision_id() {
     ] {
         let bad = [original.as_slice(), changed.as_bytes()].concat();
         assert!(verify_incremental(&original, &bad, &[], &[], &Default::default()).is_err());
+    }
+}
+
+#[test]
+fn inline_permissions_apply_to_patches_and_removed_entries() {
+    use backend_pdfium::pdf_patch::{
+        append_inline_changes, capture_removed_annotations, InlineChanges, InlineDelete,
+        InlineUpdate,
+    };
+    let update = InlineChanges {
+        updates: vec![InlineUpdate {
+            page: 0,
+            position: 0,
+            body: None,
+        }],
+        deletes: vec![],
+    };
+    let delete = InlineChanges {
+        deletes: vec![InlineDelete {
+            page: 0,
+            position: 0,
+        }],
+        updates: vec![],
+    };
+    for (fields, can_edit, can_delete) in [
+        ("/#46 132 /Contents (OLD)", true, false),
+        ("/F 516 /Contents (OLD)", false, true),
+        ("/F 68 /Contents (OLD)", false, false),
+        ("/F 644 /Contents (OLD)", false, false),
+        ("/R#43 (<p>rich</p>) /Contents <FEFF>", false, true),
+        ("/RC (<p>rich</p>)", false, true),
+        ("/RC (<p>rich</p>) /Contents (OLD)", true, true),
+        ("/RC null /Contents ()", true, true),
+        ("/BS << /F 64 /RC (nested) >>", true, true),
+    ] {
+        let source = inline_pdf(fields);
+        assert_eq!(
+            append_inline_changes(&source, &update).is_ok(),
+            can_edit,
+            "{fields}"
+        );
+        assert_eq!(
+            append_inline_changes(&source, &delete).is_ok(),
+            can_delete,
+            "{fields}"
+        );
+        if can_delete {
+            let mut entries = capture_removed_annotations(&source, &[(0, 0)]).unwrap();
+            assert_eq!(
+                entries[0].set_inline_body(Some("NEW")).is_ok(),
+                can_edit,
+                "{fields}"
+            );
+        }
     }
 }

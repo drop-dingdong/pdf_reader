@@ -336,6 +336,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-76 | 显式高亮不透明度与来源无关。正片叠底只作用于可见页面内的 PDF 高亮，普通混合降级只限制显示，不改变保存值。窗口持有 GL 资源并在退出时释放 | `highlight_gl_pixels`、`fallback_caps_opacity_only_for_display_and_clips`、`highlight_chart_preserves_both_sources_after_edits`、`absent_highlight_opacity_and_explicit_one_are_distinct` |
 | INV-77 | 保存重开在原点归一化后核对五种注释的几何、样式与元数据。读回不一致时中止提交，保留编辑 | `five_kinds_keep_properties_across_save_edit_and_reopen`、`unchanged_body_and_id_cannot_hide_missing_style_or_geometry_updates` |
 | INV-78 | 仅实际更新正文时移除该条旧富文本。带弹窗或回复关系的原件不能按新对象重建，删除父对象不能留下指向它的回复 | `body_edits_preserve_linked_objects_and_retire_only_edited_rich_text`、`appends_same_generation_update_for_adobe_object_stream_ref` |
+| INV-79 | 单条注释的正文与删除权限按原件分别判断。无可用普通正文时禁止覆盖富文本。界面、编辑命令、写回和跨保存撤销保留相同限制 | `permissions_survive_body_change_and_undo_across_saves`、`permissions_reject_forbidden_jobs_before_creating_output`、`inline_permissions_apply_to_patches_and_removed_entries` |
 
 ## 9. 架构层面的已知限制
 

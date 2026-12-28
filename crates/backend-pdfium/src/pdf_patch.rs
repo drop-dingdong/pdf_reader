@@ -19,16 +19,19 @@ pub fn append_content_updates(
         return Ok(pdf.to_vec());
     }
     let index = ObjectIndex::new(pdf);
-    let annotations: std::collections::HashSet<_> = index
+    let annotations: std::collections::HashMap<_, _> = index
         .annotation_index()?
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.visible_supported())
-        .filter_map(|entry| entry.reference)
+        .filter_map(|entry| entry.reference.map(|r| (r, entry.protection)))
         .collect();
-    if updates.iter().any(|(r, _)| !annotations.contains(r)) {
-        return Err("正文更新目标不是可编辑的注释对象".into());
+    for (r, _) in updates {
+        annotations
+            .get(r)
+            .ok_or("正文更新目标不是可编辑的注释对象")?
+            .check_body()?;
     }
     append_indexed_content_updates(&index, updates, modified)
 }
@@ -136,6 +139,9 @@ pub fn append_deletes(pdf: &[u8], deletes: &[PdfObjectRef]) -> Result<Vec<u8>, S
         .filter_map(|p| p.annots.as_ref().ok())
         .flatten()
     {
+        if entry.reference.is_some_and(|r| deleted.contains(&r)) {
+            entry.protection.check_delete()?;
+        }
         if entry.reply_to.is_some_and(|r| deleted.contains(&r))
             && !entry.reference.is_some_and(|r| deleted.contains(&r))
         {
@@ -856,6 +862,7 @@ pub struct RemovedAnnotation {
     page: u32,
     entry: Vec<u8>,
     popup: Option<PdfObjectRef>,
+    protection: crate::pdf_index::AnnotationProtection,
 }
 
 impl RemovedAnnotation {
@@ -864,8 +871,14 @@ impl RemovedAnnotation {
         entry_ref(&self.entry)
     }
 
+    /// 删除保存后，撤销恢复仍应遵守原件的锁定标志。
+    pub fn protection(&self) -> crate::pdf_index::AnnotationProtection {
+        self.protection
+    }
+
     /// 内联正文需要在放回页数组之前更新。
     pub fn set_inline_body(&mut self, body: Option<&str>) -> Result<(), String> {
+        self.protection.check_body()?;
         self.entry = replace_contents(&self.entry, body, None)?;
         Ok(())
     }
@@ -909,6 +922,7 @@ pub fn capture_removed_annotations(
         result.push(RemovedAnnotation {
             page,
             entry: entry.clone(),
+            protection: item.protection,
             popup,
         });
     }
@@ -975,6 +989,10 @@ fn patch_page_annotations(
                     delete.position
                 )
             })?;
+            annots[raw_index].protection.check_delete()?;
+            if annots[raw_index].reference.is_some() {
+                return Err("不能通过内联位置删除独立注释对象".into());
+            }
             remove.insert(raw_index);
         }
         for update in changes
@@ -996,6 +1014,7 @@ fn patch_page_annotations(
                     update.position
                 ));
             }
+            annots[raw_index].protection.check_body()?;
             raw[raw_index] = replace_contents(&raw[raw_index], update.body.as_deref(), None)?;
         }
         for annotation in restored.iter().filter(|a| a.page as usize == page_index) {

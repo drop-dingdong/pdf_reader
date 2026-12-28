@@ -27,6 +27,21 @@ pub fn verify_incremental(
         .collect();
     let updates: HashSet<_> = updates.iter().copied().collect();
     let deletes: HashSet<_> = deletes.iter().copied().collect();
+    // 权限只能取自原件，不能用输出中已改动的标志判断。
+    for entry in pages
+        .values()
+        .filter_map(|(_, page)| page.annots.as_ref().ok())
+        .flatten()
+    {
+        if let Some(r) = entry.reference {
+            if updates.contains(&r) {
+                entry.protection.check_body()?;
+            }
+            if deletes.contains(&r) {
+                entry.protection.check_delete()?;
+            }
+        }
+    }
     let mut final_pages = HashMap::new();
     for (r, dict) in changes {
         let original = index.dict(r).ok_or_else(|| format!("意外覆盖对象 {r:?}"))?;
@@ -50,10 +65,14 @@ pub fn verify_incremental(
         let mut removed = HashSet::new();
         let mut edited = HashSet::new();
         for d in inline.deletes.iter().filter(|d| d.page as usize == *page) {
-            removed.insert(at(d.position)?);
+            let i = at(d.position)?;
+            entries[i].protection.check_delete()?;
+            removed.insert(i);
         }
         for u in inline.updates.iter().filter(|u| u.page as usize == *page) {
-            edited.insert(at(u.position)?);
+            let i = at(u.position)?;
+            entries[i].protection.check_body()?;
+            edited.insert(i);
         }
         let popups: HashSet<_> = entries
             .iter()

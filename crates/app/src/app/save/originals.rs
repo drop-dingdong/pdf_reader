@@ -76,6 +76,7 @@ impl PdfReaderApp {
             };
             let mut entry = original.entry.clone();
             if annotation.body != original.body {
+                self.annotation_protection(annotation.id).check_body()?;
                 if let Some(r) = entry.reference() {
                     updates.push(crate::export::RefUpdate {
                         reference: pdfcore::annotation::PdfObjectRef {

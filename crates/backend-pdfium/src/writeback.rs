@@ -199,28 +199,37 @@ pub fn write_incremental_with_meta(
     write_with_mode(spec, true, inline, meta)
 }
 
-fn inline_deleted_counts(
+fn validate_inline_and_count_deletes(
     pages: &[PageAnnotations],
     inline: &crate::pdf_patch::InlineChanges,
 ) -> WritebackResult<Vec<usize>> {
     let mut counts = vec![0usize; pages.len()];
-    for delete in &inline.deletes {
-        let page = pages
-            .get(delete.page as usize)
-            .ok_or_else(|| WritebackError::Invalid(format!("页号 {} 越界", delete.page)))?;
-        let supported = page
+    let at = |page: u32, position: usize| {
+        let entry = pages
+            .get(page as usize)
+            .ok_or_else(|| WritebackError::Invalid(format!("页号 {page} 越界")))?
             .as_ref()
             .map_err(|e| WritebackError::Invalid(e.clone()))?
             .iter()
             .filter(|entry| entry.visible_supported())
-            .count();
-        if delete.position >= supported {
-            return Err(WritebackError::Invalid(format!(
-                "第 {} 页内联注释位置 {} 越界",
-                delete.page + 1,
-                delete.position
-            )));
+            .nth(position)
+            .ok_or_else(|| {
+                WritebackError::Invalid(format!("第 {} 页内联注释位置 {position} 越界", page + 1))
+            })?;
+        if entry.reference.is_some() {
+            return Err(WritebackError::Invalid("目标不是内联注释".into()));
         }
+        Ok(entry.protection)
+    };
+    for update in &inline.updates {
+        at(update.page, update.position)?
+            .check_body()
+            .map_err(|e| WritebackError::Invalid(e.into()))?;
+    }
+    for delete in &inline.deletes {
+        at(delete.page, delete.position)?
+            .check_delete()
+            .map_err(|e| WritebackError::Invalid(e.into()))?;
         counts[delete.page as usize] += 1;
     }
     Ok(counts)
@@ -288,7 +297,7 @@ fn write_with_mode(
     let page_entries = source_index
         .annotation_index()
         .map_err(|error| WritebackError::Invalid(format!("解析注释对象号失败：{error}")))?;
-    let mut locations: HashMap<PdfObjectRef, (usize, usize)> = HashMap::new();
+    let mut locations = HashMap::new();
     let mut popup_pages = HashMap::new();
     let mut popups: HashMap<PdfObjectRef, PdfObjectRef> = HashMap::new();
     for (page, entries) in page_entries.iter().enumerate() {
@@ -306,7 +315,7 @@ fn write_with_mode(
                 if !entry.visible_supported() {
                     continue;
                 }
-                locations.insert(reference, (page, index));
+                locations.insert(reference, (page, index, entry.protection));
                 if let Some(popup) = entry.popup {
                     popups.insert(reference, popup);
                 }
@@ -315,25 +324,31 @@ fn write_with_mode(
     }
     let mut page_updates: HashMap<usize, Vec<&WritebackUpdate>> = HashMap::new();
     for update in &spec.updates {
-        let Some(&(page, _)) = locations.get(&update.reference) else {
+        let Some(&(page, _, protection)) = locations.get(&update.reference) else {
             return Err(WritebackError::Invalid(format!(
                 "要改正文的注释对象 {:?} 不在当前 PDF 中（可能已被外部修改）",
                 update.reference
             )));
         };
+        protection
+            .check_body()
+            .map_err(|e| WritebackError::Invalid(e.into()))?;
         if !incremental {
             // 全量保存时 PDFium 会统一重写对象，仍由它更新；增量保存才走 pdf_patch。
             page_updates.entry(page).or_default().push(update);
         }
     }
     // 删除统一在保存后用 pdf_patch 改页对象；这里只校验对象存在。
-    let mut deleted_counts = inline_deleted_counts(&page_entries, inline)?;
+    let mut deleted_counts = validate_inline_and_count_deletes(&page_entries, inline)?;
     for reference in &spec.deletes {
-        let Some(&(page, _)) = locations.get(reference) else {
+        let Some(&(page, _, protection)) = locations.get(reference) else {
             return Err(WritebackError::Invalid(format!(
                 "要删除的注释对象 {reference:?} 不在当前 PDF 中（可能已被外部修改）"
             )));
         };
+        protection
+            .check_delete()
+            .map_err(|e| WritebackError::Invalid(e.into()))?;
         deleted_counts[page] += 1;
         if let Some(popup) = popups.get(reference) {
             if let Some(&popup_page) = popup_pages.get(popup) {
@@ -586,7 +601,7 @@ fn write_with_mode(
             let mut present: std::collections::HashSet<u64> = std::collections::HashSet::new();
             if let Some(updates) = page_updates.get(&index) {
                 for update in updates {
-                    let (_, annot_index) = locations[&update.reference];
+                    let (_, annot_index, _) = locations[&update.reference];
                     let annot = (ffi.get_annot)(handle, annot_index as c_int);
                     if annot.is_null() {
                         (ffi.close_page)(handle);

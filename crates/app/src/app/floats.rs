@@ -676,7 +676,7 @@ impl PdfReaderApp {
             let owner = self.floats[index].owner;
             let editable = text_float_is_editable(owner, &self.floats[index].content)
                 && self.body_source(owner).is_some()
-                && !matches!(owner, FloatOwner::Annotation(id) if !self.annotation_editable(id));
+                && !matches!(owner, FloatOwner::Annotation(id) if !self.annotation_body_editable(id));
             let image_at = self.floats[index]
                 .custom_key()
                 .and_then(|key| self.custom_previews.get(&key))
@@ -1075,7 +1075,7 @@ impl PdfReaderApp {
         // Markdown 模式：正文的 body 先于内容控件注册，双击普通文字会落到 body；
         // 链接/滚动条的单次点击由它们自己优先，不会被双击层吞掉。
         let markdown_active = self.markdown_floats
-            && matches!(&self.floats[index].content, FloatContent::Text(text) if !text.is_empty());
+            && matches!(&self.floats[index].content, FloatContent::Text(text) if !text.trim().is_empty());
         if markdown_active && body.double_clicked() && self.editing_body.is_none() {
             if let FloatContent::Text(text) = &self.floats[index].content {
                 let owner = self.floats[index].owner;
@@ -1233,6 +1233,14 @@ impl PdfReaderApp {
                 }
             }
             FloatContent::Text(text) => {
+                let text = match self.floats[index].owner {
+                    FloatOwner::Annotation(id)
+                        if text.trim().is_empty() && self.annotation_protection(id).rich_only() =>
+                    {
+                        "仅有富文本，正文已保护。请用支持富文本的阅读器查看或编辑。"
+                    }
+                    _ => text.as_str(),
+                };
                 // 正文：**自动换行 + 行数上限（放不下就截断并显示 …）**
                 let body_origin = rect.min + EVec2::new(10.0, FLOAT_TITLE_HEIGHT + 8.0);
                 let body_area =
