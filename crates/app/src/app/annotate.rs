@@ -5,7 +5,20 @@ use super::*;
 use crate::view::{body_size_of, FLOAT_TITLE_HEIGHT};
 use eframe::egui;
 use egui::Vec2 as EVec2;
-use pdfcore::annotation::{AnnotationId, AnnotationKind, INK_OPACITY};
+use pdfcore::annotation::{Annotation, AnnotationId, AnnotationKind, INK_OPACITY};
+
+pub(super) fn annotation_title(annotation: &Annotation) -> String {
+    let (kind, _) = annotation_kind_label(&annotation.kind);
+    format!("{kind} · 第 {} 页", annotation.page.display_number())
+}
+
+/// 侧栏与浮窗共用相同的操作语义。内联只标记存储方式，单独留给侧栏。
+#[derive(Clone, Copy)]
+pub(super) struct AnnotationStatus {
+    pub(super) label: &'static str,
+    pub(super) icon: icons::Icon,
+    pub(super) tooltip: &'static str,
+}
 
 pub(super) struct AnnotationAccess {
     pub(super) inline: bool,
@@ -17,6 +30,58 @@ pub(super) struct AnnotationAccess {
 }
 
 impl PdfReaderApp {
+    pub(super) fn annotation_status(&self, annotation: &Annotation) -> Option<AnnotationStatus> {
+        use icons::Icon;
+        let access = self.annotation_access(annotation);
+        let rich = self.rich_preview(annotation.id);
+        let (label, icon, tooltip) = if matches!(rich, Some(RichPreview::Unavailable)) {
+            (
+                if access.readonly {
+                    "只读"
+                } else {
+                    "富文本"
+                },
+                Icon::Warning,
+                if access.readonly {
+                    "无法读取富文本。原始数据仍在 PDF 中，此注释只读。"
+                } else {
+                    "无法读取富文本。原始数据仍在 PDF 中，允许删除整条注释。"
+                },
+            )
+        } else if access.readonly {
+            (
+                "只读",
+                Icon::Locked,
+                if rich.is_some() {
+                    "此注释只读。当前显示从富文本提取的纯文字，无法编辑或删除。"
+                } else {
+                    "此注释只读，无法编辑或删除。"
+                },
+            )
+        } else if rich.is_some() {
+            (
+                "富文本",
+                Icon::TextPreview,
+                "当前显示从富文本提取的纯文字，无法编辑正文，允许删除整条注释。",
+            )
+        } else if access.body_error.is_some() {
+            ("正文锁定", Icon::NoEdit, "正文已锁定，允许删除整条注释。")
+        } else if access.delete_error.is_some() {
+            (
+                "禁止删除",
+                Icon::NoDelete,
+                "此注释已锁定，仍可编辑正文，不能删除或移动。",
+            )
+        } else {
+            return None;
+        };
+        Some(AnnotationStatus {
+            label,
+            icon,
+            tooltip,
+        })
+    }
+
     pub(super) fn rich_preview(&self, id: AnnotationId) -> Option<&RichPreview> {
         let state = &self.annotation_pdf;
         state
@@ -626,7 +691,7 @@ impl PdfReaderApp {
             return;
         };
         let content = self.annotation_float_content(annotation);
-        let title = format!("标注 #{}", id.get());
+        let title = annotation_title(annotation);
         if let Some(position) = self
             .floats
             .iter()

@@ -189,7 +189,14 @@ impl PdfReaderApp {
                                     .fallback
                                     .clone()
                                     .map(FloatContent::Image)
-                                    .unwrap_or_else(|| FloatContent::Text(String::new()));
+                                    .unwrap_or_else(|| match after.kind {
+                                        CustomKind::Image => FloatContent::SnapshotPlaceholder(
+                                            SnapshotKey::Custom(*key),
+                                        ),
+                                        CustomKind::Text => FloatContent::Text(
+                                            after.text.clone().unwrap_or_default(),
+                                        ),
+                                    });
                                 window.body = after.body_size;
                                 window.rect = egui::Rect::from_min_size(
                                     window.rect.min,
@@ -221,7 +228,8 @@ impl PdfReaderApp {
                     *slot = (**after).clone();
                     for window in &mut self.floats {
                         if window.origin == Some((*page, *index)) {
-                            window.content = FloatContent::Text(String::new());
+                            window.content =
+                                FloatContent::SnapshotPlaceholder(SnapshotKey::Dest(*page, *index));
                             window.body = after.body_size;
                             window.rect = egui::Rect::from_min_size(
                                 window.rect.min,

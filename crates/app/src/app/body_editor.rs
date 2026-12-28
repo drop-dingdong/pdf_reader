@@ -70,7 +70,11 @@ impl PdfReaderApp {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("自定义preview")
                 .to_owned(),
-            FloatOwner::Annotation(id) => format!("标注 #{}", id.get()),
+            FloatOwner::Annotation(id) => self
+                .annotations
+                .get(id)
+                .map(annotate::annotation_title)
+                .unwrap_or_else(|| "来源不可用".into()),
             FloatOwner::None => "来源不可用".into(),
         };
         let mut open = true;

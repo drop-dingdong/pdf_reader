@@ -46,6 +46,12 @@ impl RenderTasks {
         self.scheduler.outstanding()
     }
 
+    pub(super) fn exhausted(&self, key: &RenderKey) -> bool {
+        self.failures
+            .get(key)
+            .is_some_and(|f| f.attempts >= MAX_ATTEMPTS)
+    }
+
     pub(super) fn contains(&self, key: &RenderKey) -> bool {
         self.active.contains_key(key)
     }
@@ -335,8 +341,10 @@ mod tests {
         let cache = MemoryCache::new();
         let mut events = Vec::new();
         let preview = tile(0).with_priority(RenderPriority::Preview);
-        for _ in 0..100 {
+        for frame in 0..100 {
             jobs.pump(&cache, &mut events);
+            assert_eq!(jobs.exhausted(&preview.key()), frame >= 2);
+            assert!(!jobs.exhausted(&tile(1).key()));
             jobs.begin_preview_frame();
             jobs.request(&cache, preview.clone(), Consumer::Region);
             jobs.begin_view(&[PageIndex::new(30)]);
@@ -351,6 +359,7 @@ mod tests {
         jobs.begin_preview_frame();
         jobs.begin_view(&[]);
         jobs.finish_view();
+        assert!(!jobs.exhausted(&preview.key()));
         assert!(jobs.request(&cache, preview, Consumer::Region));
         jobs.pump(&cache, &mut events);
         assert!(cache.get(&tile(0).key()).is_some());

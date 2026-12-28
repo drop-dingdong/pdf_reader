@@ -14,26 +14,34 @@ pub(super) enum SnapshotKey {
 #[derive(Default)]
 pub(super) struct SnapshotCache {
     textures: HashMap<SnapshotKey, egui::TextureHandle>,
+    failures: HashMap<SnapshotKey, &'static str>,
     // 仅记录从显示转为闲置的顺序。浮窗对同一纹理的克隆不再计费。
     idle: indexmap::IndexMap<SnapshotKey, u64>,
 }
 
 impl SnapshotCache {
+    pub(super) fn failure(&self, key: SnapshotKey) -> Option<&'static str> {
+        self.failures.get(&key).copied()
+    }
+
     pub(super) fn get(&self, key: SnapshotKey) -> Option<&egui::TextureHandle> {
         self.textures.get(&key)
     }
 
     pub(super) fn insert(&mut self, key: SnapshotKey, texture: egui::TextureHandle) {
+        self.failures.remove(&key);
         self.idle.shift_remove(&key);
         self.textures.insert(key, texture);
     }
 
     pub(super) fn remove(&mut self, key: SnapshotKey) {
+        self.failures.remove(&key);
         self.idle.shift_remove(&key);
         self.textures.remove(&key);
     }
 
     fn trim(&mut self, visible: &HashSet<SnapshotKey>) {
+        self.failures.retain(|key, _| visible.contains(key));
         self.idle.retain(|key, _| !visible.contains(key));
         for (&key, texture) in &self.textures {
             if !visible.contains(&key) {
@@ -54,6 +62,26 @@ impl SnapshotCache {
 }
 
 impl PdfReaderApp {
+    pub(super) fn paint_snapshot_placeholder(
+        &self,
+        ui: &egui::Ui,
+        area: egui::Rect,
+        key: SnapshotKey,
+    ) {
+        let palette = float_palette(self.dark_mode);
+        let (text, color) = match self.snapshots.failure(key) {
+            Some(reason) => (reason, palette.warning),
+            None => ("正在加载预览…", palette.muted),
+        };
+        ui.painter().with_clip_rect(area).text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(13.0),
+            color,
+        );
+    }
+
     pub(super) fn custom_snapshot(&self, key: PreviewKey) -> Option<&egui::TextureHandle> {
         self.custom_previews
             .get(&key)?
@@ -64,7 +92,7 @@ impl PdfReaderApp {
 
     // 绘制后再判断，包括本帧从悬停转为固定、关闭或暂时被取点模式隐藏的窗口。
     pub(super) fn trim_snapshots(&mut self) {
-        if self.snapshots.textures.is_empty() {
+        if self.snapshots.textures.is_empty() && self.snapshots.failures.is_empty() {
             return;
         }
         let mut visible = HashSet::new();
@@ -132,8 +160,19 @@ impl PdfReaderApp {
             record_id: id.clone(),
             revision,
         });
-        let Some(image) = self.preview_image(session, page, rect, scale, tag) else {
-            return;
+        let image = match self.preview_image(session, page, rect, scale, tag) {
+            Ok(Some(image)) => image,
+            Ok(None) => {
+                self.snapshots.failures.remove(&key);
+                return;
+            }
+            Err(reason) => {
+                // Markdown 中的图片仍由行内加载器单独处理。
+                if upload.is_some() {
+                    self.snapshots.failures.insert(key, reason);
+                }
+                return;
+            }
         };
         if let Some(reference) = reference {
             if !self.markdown.images.available(&reference) {

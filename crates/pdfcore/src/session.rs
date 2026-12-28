@@ -643,15 +643,27 @@ impl DocumentSession {
         page_rect: Rect,
         render_scale: Scale,
     ) -> usize {
+        self.request_region_with_status(page, page_rect, render_scale)
+            .0
+    }
+
+    /// 返回覆盖块数，以及其中是否有块已耗尽重试。排队、缺缓存或取消都不算失败。
+    pub fn request_region_with_status(
+        &mut self,
+        page: PageIndex,
+        page_rect: Rect,
+        render_scale: Scale,
+    ) -> (usize, bool) {
         let Some((placement, grid)) = self.region_grid(page, render_scale) else {
-            return 0;
+            return (0, false);
         };
         let Some((col0, row0, col1, row1)) =
             grid.tiles_for_page_rect(page_rect, placement.page_size, placement.rotation)
         else {
-            return 0;
+            return (0, false);
         };
         let mut count = 0;
+        let mut failed = false;
         for row in row0..=row1 {
             for col in col0..=col1 {
                 let (_, _, width, height) = grid.tile_px(col, row);
@@ -672,11 +684,12 @@ impl DocumentSession {
                 let request =
                     RenderRequest::tiled(page, render_scale, placement.rotation, tile, region)
                         .with_priority(RenderPriority::Preview);
+                failed |= self.renders.exhausted(&request.key());
                 self.renders
                     .request(self.cache.as_ref(), request, Consumer::Region);
             }
         }
-        count
+        (count, failed)
     }
 
     /// 该区域在给定渲染比例下**全部就绪**的块；缺任何一块返回 `None`（调用方应继续等待）。

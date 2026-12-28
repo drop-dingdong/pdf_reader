@@ -138,10 +138,12 @@ impl PdfReaderApp {
         };
         let (page, index) = tip.target;
         let anchor = tip.anchor;
-        let Some(texture) = self.snapshots.get(SnapshotKey::Dest(page, index)).cloned() else {
-            self.message = "该被引用点还没有可用的截图（稍后重试）".to_string();
+        let key = SnapshotKey::Dest(page, index);
+        let texture = self.snapshots.get(key).cloned();
+        if texture.is_none() && self.snapshots.failure(key).is_none() {
+            // 悬停预览等待图片时保持安静，不覆盖状态栏的其他消息。
             return;
-        };
+        }
         let palette = float_palette(self.dark_mode);
         // 正文尺寸取该被引用点储存的 body_size（用户要求）
         let body = self
@@ -149,7 +151,7 @@ impl PdfReaderApp {
             .get(page.get() as usize)
             .and_then(|marks| marks.get(index))
             .map(|mark| mark.body_size)
-            .unwrap_or_else(|| texture.size_vec2());
+            .unwrap_or_else(|| texture.as_ref().map_or(FLOAT_MIN_SIZE, |t| t.size_vec2()));
         let wanted = float_size_for_body(body, FLOAT_TITLE_HEIGHT);
         // 锚点 anchor = 链接框中心；把它当作链接框中心传进去（尺寸用上一帧记录的链接框尺寸）
         let link_rect = egui::Rect::from_center_size(anchor, self.hover_link_size);
@@ -188,12 +190,16 @@ impl PdfReaderApp {
             rect.min + EVec2::new(4.0, FLOAT_TITLE_HEIGHT + 4.0),
             rect.max - EVec2::new(4.0, 4.0),
         );
-        painter.image(
-            texture.id(),
-            fit_inside(texture.size_vec2(), body),
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        if let Some(texture) = &texture {
+            painter.image(
+                texture.id(),
+                fit_inside(texture.size_vec2(), body),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            self.paint_snapshot_placeholder(ui, body, key);
+        }
         if let Some(tip) = self.hover_tip.as_mut() {
             tip.rect = Some(rect);
         }
@@ -205,7 +211,8 @@ impl PdfReaderApp {
             self.floats.push(Float {
                 id,
                 title: format!("引用点截图 · 第 {} 页", page.display_number()),
-                content: FloatContent::Image(texture),
+                content: texture
+                    .map_or(FloatContent::SnapshotPlaceholder(key), FloatContent::Image),
                 origin: Some((page, index)),
                 owner: FloatOwner::None,
                 body: body_size_of(rect, FLOAT_TITLE_HEIGHT),
@@ -235,6 +242,7 @@ impl PdfReaderApp {
         } else {
             preview.title.clone()
         };
+        let image_preview = preview.kind == CustomKind::Image;
         let text = preview.text.clone();
         let texture = self.custom_snapshot(key).cloned();
         // 与"点击生成的固定浮窗"用同一套定位：紧贴侧边栏、与条目行垂直对齐；
@@ -293,6 +301,9 @@ impl PdfReaderApp {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+            }
+            (None, _) if image_preview => {
+                self.paint_snapshot_placeholder(ui, body, SnapshotKey::Custom(key));
             }
             (None, Some(text)) => {
                 if self.markdown_floats && self.hover_preview_markdown {

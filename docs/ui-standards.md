@@ -75,14 +75,7 @@ Windows 和 Linux 都需人工看一眼：
 
 ### 3.1 位置算法
 
-从右到左固定槽位：
-
-```text
-close: right - 13
-slot 1: close_center.x - 26
-slot 2: close_center.x - 52
-slot 3: close_center.x - 78
-```
+由 `floats/header.rs` 的 `Header` 从右向左排布。关闭按钮中心距右边缘 13 pt。按钮中心间距通常为 26 pt，宽度小于 200 pt 的注释浮窗使用 21 pt。
 
 按浮窗类型填充，**不留空槽**：
 
@@ -95,14 +88,7 @@ slot 3: close_center.x - 78
 | 外部注释且未开启外部链接 | close → edit → goto（没有 link 槽） |
 | 截图/测试浮窗 | 仅 close |
 
-标题可用宽度：
-
-```text
-reserved = 54 + 26 * (实际额外按钮数)
-title_width = title_rect.width() - reserved
-```
-
-新增按钮时先确认它属于哪个槽位；不要在代码里再写一套固定 `-26/-52/-78`。
+状态图标位于最左操作按钮的左侧，与按钮使用相同间距。标题从左边缘内缩 7 pt，与相邻图标或按钮的 18 pt 区域间隔 4 pt。注释标题放不下时只保留类型。悬停标题查看完整标题和 ID，悬停图标查看状态说明，两者共用标题栏拖动区域。
 
 ### 3.2 行为
 

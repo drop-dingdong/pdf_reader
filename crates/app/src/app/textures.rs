@@ -331,14 +331,14 @@ impl PdfReaderApp {
         })
     }
 
-    /// 按**记录的分辨率**取得某页某区域的预览图；缺像素就**提交渲染**并返回 `None`（D-101）。
+    /// 按**记录的分辨率**取得某页某区域的预览图；缺像素就**提交渲染**并返回 `Ok(None)`（D-101）。
     ///
     /// 流程：
     /// 1. 记录的分辨率 `scale`（v2 存档字段，`1.0` = 100%）→ 吸到波段上
     ///    （`render_scale_for`），这样与主视图同波段时能直接命中已有缓存；
     /// 2. `region_tiles` 已全部就绪 → 在**渲染像素**里 1:1 拼图（输出尺寸 = 区域 × 渲染比例，
     ///    与当前缩放无关）；
-    /// 3. 缺块 → `request_region` 提交覆盖该区域的块，本帧返回 `None`（调用方下帧重试）。
+    /// 3. 缺块 → `request_region` 提交覆盖该区域的块，本帧返回 `Ok(None)`（调用方下帧重试）。
     ///
     /// 这样"初次生成"不再依赖"用户是否在这个缩放下走过那块地方"。
     pub(super) fn preview_image(
@@ -348,8 +348,8 @@ impl PdfReaderApp {
         page_rect: Rect,
         scale: f32,
         tag: &str,
-    ) -> Option<egui::ColorImage> {
-        let placement = session.placement(page).copied()?;
+    ) -> std::result::Result<Option<egui::ColorImage>, &'static str> {
+        let placement = session.placement(page).copied().ok_or("预览页不可用")?;
         let Some(PreviewRegion {
             display_scale,
             requested_scale,
@@ -364,11 +364,14 @@ impl PdfReaderApp {
                     page.display_number()
                 ));
             }
-            return None;
+            return Err("预览区域无效或过大");
         };
         let render_value = render.0;
         let Some(tiles) = session.region_tiles(page, page_rect, render) else {
-            let count = session.request_region(page, page_rect, render);
+            let (count, failed) = session.request_region_with_status(page, page_rect, render);
+            if failed || count == 0 {
+                return Err("预览图加载失败");
+            }
             if self.runtime.diag.enabled() {
                 self.runtime.diag.line(format!(
                     "[预览] 初次生成：{tag} 页={} 区域pt=({:.1},{:.1},{:.1},{:.1}) 记录分辨率={:.0}% 渲染比例={:.3} 可见块={:?} 提交渲染={} 块（等待就绪）",
@@ -408,7 +411,7 @@ impl PdfReaderApp {
                     ));
                 }
             }
-            return None;
+            return Ok(None);
         };
         let borrowed: Vec<(TileSpec, &RasterImage)> = tiles
             .iter()
@@ -429,7 +432,7 @@ impl PdfReaderApp {
                     borrowed.len()
                 ));
             }
-            return None;
+            return Err("预览图合成失败");
         };
         if self.runtime.diag.enabled() {
             self.runtime.diag.line(format!(
@@ -445,7 +448,7 @@ impl PdfReaderApp {
                 image.size[1]
             ));
         }
-        Some(image)
+        Ok(Some(image))
     }
 }
 

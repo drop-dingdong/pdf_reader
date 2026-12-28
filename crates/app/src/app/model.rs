@@ -983,6 +983,8 @@ pub(super) enum FloatContent {
     Text(String),
     /// 仅显示提取的原文，不交给 Markdown 或图片引用解析。
     Rich(RichPreview),
+    /// 缓存里还没有图片，按区域请求的实际结果显示等待或失败。
+    SnapshotPlaceholder(super::SnapshotKey),
     /// 截图（独立纹理，与主视图状态解耦；改窗口大小只改变显示尺寸，不改变内容）。
     Image(egui::TextureHandle),
 }

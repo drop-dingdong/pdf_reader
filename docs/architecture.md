@@ -338,6 +338,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-78 | 仅实际更新正文时移除该条旧富文本。带弹窗或回复关系的原件不能按新对象重建，删除父对象不能留下指向它的回复 | `body_edits_preserve_linked_objects_and_retire_only_edited_rich_text`、`appends_same_generation_update_for_adobe_object_stream_ref` |
 | INV-79 | 单条注释的正文与删除权限按原件分别判断。无可用普通正文时禁止覆盖富文本。界面、编辑命令、写回和跨保存撤销保留相同限制 | `permissions_survive_body_change_and_undo_across_saves`、`permissions_reject_forbidden_jobs_before_creating_output`、`inline_permissions_apply_to_patches_and_removed_entries` |
 | INV-80 | 仅有富文本时，从 `/RC` 提取的文字只供展示、侧栏检索和导出。不得填入 `Annotation.body`、参与保存差分或触发 Markdown 渲染。跨保存撤销同时恢复预览和原件 | `rich_preview_is_searchable_but_never_written_as_contents`、`annotation_columns_align_in_both_views_and_keep_the_menu_clear` |
+| INV-81 | 注释浮窗标题按类型和页码显示，完整 ID 仅在悬停标题时显示。短标题不参与身份匹配或链接生成。状态图标与侧栏共用权限判断，不能覆盖操作按钮或截获拖动 | `annotation_header_reserves_space_for_actions_at_minimum_width`、`annotation_header_tooltips_keep_full_id_and_explain_permissions` |
+| INV-82 | 图片预览按来源区分等待和失败。缓存未命中、排队和取消均不算失败。区域无效、对应瓦片重试耗尽或合成失败才在预览内提示。重新等待或就绪时清除旧提示 | `snapshot_waiting_is_quiet_and_failures_clear_on_retry`、`persistent_preview_failure_stops_retrying_and_can_recover` |
 
 ## 9. 架构层面的已知限制
 

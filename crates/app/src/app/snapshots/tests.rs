@@ -382,3 +382,75 @@ fn six_page_sample_reloads_the_first_preview_after_eviction() {
         }
     }
 }
+
+#[test]
+fn snapshot_waiting_is_quiet_and_failures_clear_on_retry() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let mut app = reader();
+    let ctx = egui::Context::default();
+    app.open(&Sample::Preview.write(&dir.0).unwrap(), None);
+    let mut session = app.session.take().unwrap();
+    let preview = app.custom_previews[0].clone();
+    let key = preview.key();
+    let custom = SnapshotKey::Custom(key);
+    let page = key.page;
+    let index = app.dest_marks[page.get() as usize].len();
+    app.dest_marks[page.get() as usize].push(DestMark {
+        point: preview.point,
+        rect: preview.rect,
+        body_size: preview.body_size,
+        scale: preview.scale,
+        image_id: new_image_id("dest"),
+        image_revision: 1,
+    });
+    let dest = SnapshotKey::Dest(page, index);
+    app.hover_tip = Some(HoverTip {
+        target: (page, index),
+        anchor: egui::pos2(350.0, 230.0),
+        rect: None,
+    });
+    let rect = egui::Rect::from_min_size(egui::pos2(30.0, 40.0), egui::vec2(260.0, 140.0));
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850.0, 600.0));
+    let id = app.spawn_custom_float(key, rect).unwrap();
+    app.message = "已复制引用链接".into();
+    let draw = |app: &mut PdfReaderApp| {
+        let out = ctx.run_ui(Default::default(), |ui| {
+            app.draw_floats(ui, canvas);
+            app.draw_hover_preview(ui, canvas);
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        out.drop_without_applying_deltas();
+        texts
+    };
+    let texts = draw(&mut app);
+    assert!(texts.iter().any(|t| t == "正在加载预览…"));
+    assert_eq!(app.message, "已复制引用链接");
+    // 无效区域是确定失败。修正后，块尚未完成时必须清除旧警告。
+    for area in [Rect::new(0.0, 0.0, 0.0, 0.0), preview.rect] {
+        app.custom_previews[0].rect = area;
+        app.dest_marks[page.get() as usize][index].rect = area;
+        for target in [custom, dest] {
+            app.render_snapshot(&mut session, target, Some(&ctx));
+            assert_eq!(app.snapshots.failure(target).is_some(), area.width == 0.0);
+        }
+        let texts = draw(&mut app);
+        assert_eq!(
+            texts.iter().filter(|t| t.contains("预览区域无效")).count(),
+            if area.width == 0.0 { 2 } else { 0 }
+        );
+    }
+    app.session = Some(session);
+    wait_for_image(&mut app, &ctx, id);
+    assert!(app.snapshots.failure(custom).is_none());
+}

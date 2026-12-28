@@ -1,6 +1,7 @@
 //! `app::floats`：从 `app.rs` 拆出的 egui 胶水（Phase 1 纯移动，无行为变化）。
 
 use super::*;
+mod header;
 
 use crate::view::{
     body_size_of, clamp_float_rect, drag_float_rect, fit_inside, float_rect_at_row, move_to_last,
@@ -545,6 +546,13 @@ impl PdfReaderApp {
             let rect = clamp_float_rect(self.floats[index].rect, canvas, FLOAT_MIN_SIZE);
             self.floats[index].rect = rect;
             let id = self.floats[index].id;
+            // 注释正文：每帧从 Annotation.body 刷新（编辑/撤销后立即同步）
+            if let FloatOwner::Annotation(id) = self.floats[index].owner {
+                if let Some(annotation) = self.annotations.get(id) {
+                    self.floats[index].content = self.annotation_float_content(annotation);
+                    self.floats[index].title = annotate::annotation_title(annotation);
+                }
+            }
             // 空正文也要保留“可编辑”语义：标题栏 ✎ / 双击进入编辑器，不能因为
             // 文本为空就把命中区域或入口一起省掉。
             let has_text = matches!(&self.floats[index].content, FloatContent::Text(_));
@@ -672,8 +680,7 @@ impl PdfReaderApp {
             ui.painter().circle_filled(close_center, 8.5, close_color);
             self.paint_icon(ui, icons::Icon::Close, close_center, 13.0, Color32::WHITE);
             // 标题栏按钮按固定槽位排：close（固定）→ 主按钮 → link → goto。
-            // 主按钮是 edit（文字浮窗）或 @（图片 preview）；dest 浮窗没有主按钮，
-            // 只有 close + goto，因此 goto 直接占第一槽，不留空洞。
+            // 主按钮是 edit（文字浮窗）或 @（有图片引用的预览或引用点）。
             let owner = self.floats[index].owner;
             let editable = text_float_is_editable(owner, &self.floats[index].content)
                 && self.body_source(owner).is_some()
@@ -711,46 +718,22 @@ impl PdfReaderApp {
                 }
                 FloatOwner::None => None,
             };
-            let mut button_count = usize::from(has_primary)
-                + usize::from(link_uri.is_some())
-                + usize::from(goto_target.is_some());
-            button_count = button_count.max(1);
-            let reserved = 54.0 + 26.0 * (button_count.saturating_sub(1)) as f32;
-            let link_center_x = if has_primary {
-                close_center.x - 52.0
-            } else {
-                close_center.x - 26.0
+            let status = match owner {
+                FloatOwner::Annotation(id) => self
+                    .annotations
+                    .get(id)
+                    .and_then(|a| self.annotation_status(a)),
+                _ => None,
             };
-            let goto_center_x = if link_uri.is_some() {
-                link_center_x - 26.0
-            } else if has_primary {
-                close_center.x - 52.0
-            } else {
-                close_center.x - 26.0
-            };
-            // 标题：**单行截断**（长标题不再压到关闭按钮上）
-            let title_font = egui::FontId::proportional(13.0);
-            let title_text_color = if highlighted {
-                Color32::WHITE
-            } else {
-                palette.title_text
-            };
-            let title_job = overflow_layout(
-                &self.floats[index].title,
-                title_font,
-                title_text_color,
-                (title_rect.width() - reserved).max(24.0),
-                1,
+            let header = header::Header::new(
+                title_rect,
+                has_primary,
+                link_uri.is_some(),
+                goto_target.is_some(),
+                matches!(owner, FloatOwner::Annotation(_)),
+                status.is_some(),
             );
-            let title_galley = painter.layout_job(title_job);
-            painter.galley(
-                egui::pos2(
-                    title_rect.min.x + 8.0,
-                    title_rect.center().y - title_galley.size().y * 0.5,
-                ),
-                title_galley,
-                title_text_color,
-            );
+            header.paint(self, ui, index, title, status, highlighted);
             // 缩放手柄示意
             painter.rect_filled(handle_rect.shrink(5.0), CornerRadius::ZERO, palette.handle);
             // 自定义 preview 的浮窗：内容从记录里**每帧刷新**，这样"快照迟到"也能自动补上
@@ -783,17 +766,10 @@ impl PdfReaderApp {
                     }
                 }
             }
-            // 注释正文：每帧从 Annotation.body 刷新（编辑/撤销后立即同步）
-            if let FloatOwner::Annotation(id) = self.floats[index].owner {
-                if let Some(annotation) = self.annotations.get(id) {
-                    self.floats[index].content = self.annotation_float_content(annotation);
-                    self.floats[index].title = format!("标注 #{}", id.get());
-                }
-            }
             // 标题栏编辑按钮：双击正文在 Markdown 模式下可能被文字选择/链接抢走，
             // 这里提供一个稳定入口；图标与侧栏 Pin 条目的「编辑标题」一致。
             if editable && self.editing_body.is_none() {
-                let edit_center = egui::pos2(close_center.x - 26.0, title_rect.center().y);
+                let edit_center = egui::pos2(header.primary_x, title_rect.center().y);
                 let edit_rect = egui::Rect::from_center_size(edit_center, EVec2::splat(18.0));
                 let edit_response =
                     ui.interact(edit_rect, Id::unique(("float-edit", id)), Sense::click());
@@ -813,7 +789,7 @@ impl PdfReaderApp {
             }
             // 浮窗：复制 `pd-float://` 引用链接（注释/文字/图片 preview）。
             if let Some(uri) = link_uri {
-                let center = egui::pos2(link_center_x, title_rect.center().y);
+                let center = egui::pos2(header.link_x, title_rect.center().y);
                 let button_rect = egui::Rect::from_center_size(center, EVec2::splat(18.0));
                 let response =
                     ui.interact(button_rect, Id::unique(("float-link", id)), Sense::click());
@@ -830,7 +806,7 @@ impl PdfReaderApp {
             }
             // 浮窗：跳到来源页/位置（与侧栏菜单同一动作）。
             if let Some((page, point)) = goto_target {
-                let center = egui::pos2(goto_center_x, title_rect.center().y);
+                let center = egui::pos2(header.goto_x, title_rect.center().y);
                 let button_rect = egui::Rect::from_center_size(center, EVec2::splat(18.0));
                 let response =
                     ui.interact(button_rect, Id::unique(("float-goto", id)), Sense::click());
@@ -854,7 +830,7 @@ impl PdfReaderApp {
             // 引用点/dest 浮窗：如果该点有内部图片记录，也可以复制图片引用。
             if let Some(image_ref) = dest_image {
                 let uri = crate::image_store::image_uri(&image_ref.record_id, image_ref.revision);
-                let center = egui::pos2(close_center.x - 26.0, title_rect.center().y);
+                let center = egui::pos2(header.primary_x, title_rect.center().y);
                 let button_rect = egui::Rect::from_center_size(center, EVec2::splat(18.0));
                 let response = ui.interact(
                     button_rect,
@@ -881,7 +857,7 @@ impl PdfReaderApp {
                                 &preview.image_id,
                                 preview.image_revision,
                             );
-                            let center = egui::pos2(close_center.x - 26.0, title_rect.center().y);
+                            let center = egui::pos2(header.primary_x, title_rect.center().y);
                             let button_rect =
                                 egui::Rect::from_center_size(center, EVec2::splat(18.0));
                             let response = ui.interact(
@@ -1231,6 +1207,44 @@ impl PdfReaderApp {
                     self.markdown.caches.insert(id, md_cache);
                     self.markdown.rendered = true;
                 }
+            }
+            FloatContent::SnapshotPlaceholder(key) => {
+                self.paint_snapshot_placeholder(ui, float_body_rect(rect).intersect(canvas), *key);
+            }
+            FloatContent::Rich(RichPreview::Unavailable) => {
+                let area = egui::Rect::from_min_max(
+                    rect.min + EVec2::new(10.0, FLOAT_TITLE_HEIGHT + 5.0),
+                    rect.max - EVec2::new(10.0, 7.0),
+                )
+                .intersect(canvas);
+                let top = area.top() + 9.0;
+                self.paint_icon(
+                    ui,
+                    icons::Icon::Warning,
+                    egui::pos2(area.left() + 8.0, top),
+                    16.0,
+                    palette.warning,
+                );
+                let painter = painter.with_clip_rect(area);
+                painter.text(
+                    egui::pos2(area.left() + 21.0, top),
+                    egui::Align2::LEFT_CENTER,
+                    "无法读取富文本",
+                    egui::FontId::proportional(14.0),
+                    palette.warning,
+                );
+                let description = painter.layout_job(overflow_layout(
+                    "原文仍在 PDF 中。请用其他阅读器查看。",
+                    egui::FontId::proportional(12.0),
+                    palette.text,
+                    area.width() - 4.0,
+                    2,
+                ));
+                painter.galley(
+                    egui::pos2(area.left(), top + 13.0),
+                    description,
+                    palette.text,
+                );
             }
             FloatContent::Rich(preview) => {
                 // 使用独立的可选中、可滚动的文字区。即使全局开启 Markdown，也只展示原文。

@@ -64,23 +64,6 @@ impl PdfReaderApp {
         .any(|s| s.to_lowercase().contains(query))
     }
 
-    fn annotation_status(&self, annotation: &Annotation) -> Option<(&'static str, Icon)> {
-        let access = self.annotation_access(annotation);
-        if access.readonly {
-            Some(("只读", Icon::Locked))
-        } else if self.rich_preview(annotation.id).is_some() {
-            Some(("富文本", Icon::TextPreview))
-        } else if access.body_error.is_some() {
-            Some(("正文锁定", Icon::NoEdit))
-        } else if access.delete_error.is_some() {
-            Some(("禁止删除", Icon::NoDelete))
-        } else if access.inline {
-            Some(("内联", Icon::Link))
-        } else {
-            None
-        }
-    }
-
     pub(super) fn paint_annotation_columns(
         &mut self,
         ui: &egui::Ui,
@@ -122,7 +105,15 @@ impl PdfReaderApp {
         let right = rect.right() - 28.0;
         let mut end = right;
         let mut compact = None;
-        if let Some((tag, icon)) = self.annotation_status(annotation) {
+        let status = self
+            .annotation_status(annotation)
+            .map(|s| (s.label, s.icon))
+            .or_else(|| {
+                self.annotation_access(annotation)
+                    .inline
+                    .then_some(("内联", Icon::Link))
+            });
+        if let Some((tag, icon)) = status {
             let galley = painter.layout_no_wrap(tag.into(), FontId::proportional(11.5), weak);
             let size = galley.size();
             if right - left >= columns.status_width + 54.0 {
@@ -133,13 +124,18 @@ impl PdfReaderApp {
                 end -= 18.0;
             }
         }
-        let summary = if matches!(self.rich_preview(row.id), Some(RichPreview::Unavailable)) {
+        let failed = matches!(self.rich_preview(row.id), Some(RichPreview::Unavailable));
+        let summary = if failed {
             "无法读取富文本".to_string()
         } else {
             body_summary(self.annotation_list_body(annotation))
         };
         if end > left {
-            let color = ui.visuals().strong_text_color();
+            let color = if failed {
+                float_palette(self.dark_mode).warning
+            } else {
+                ui.visuals().strong_text_color()
+            };
             let job = overflow_layout(&summary, FontId::proportional(13.0), color, end - left, 1);
             let galley = painter.layout_job(job);
             let area = egui::Rect::from_min_max(
@@ -187,7 +183,7 @@ impl PdfReaderApp {
         {
             ui.label(reason);
         }
-        if self.rich_preview(row.id).is_some() {
+        if matches!(self.rich_preview(row.id), Some(RichPreview::Plain(_))) {
             ui.weak("富文本 · 仅显示纯文字");
         }
         ui.separator();

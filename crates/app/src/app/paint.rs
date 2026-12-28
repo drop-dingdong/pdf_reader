@@ -260,6 +260,7 @@ pub(super) fn paint_ink(
 
 /// 自绘浮窗/临时预览的颜色。深色保持原有配色，浅色用低对比的纸面灰。
 pub(super) struct FloatPalette {
+    pub(super) warning: Color32,
     pub(super) bg: Color32,
     pub(super) title: Color32,
     pub(super) border: Color32,
@@ -275,6 +276,7 @@ pub(super) struct FloatPalette {
 pub(super) fn float_palette(dark: bool) -> FloatPalette {
     if dark {
         FloatPalette {
+            warning: Color32::from_rgb(255, 142, 115),
             bg: Color32::from_rgb(30, 32, 36),
             title: Color32::from_rgb(54, 58, 66),
             border: Color32::from_gray(130),
@@ -288,6 +290,7 @@ pub(super) fn float_palette(dark: bool) -> FloatPalette {
         }
     } else {
         FloatPalette {
+            warning: Color32::from_rgb(181, 54, 28),
             bg: Color32::from_rgb(248, 248, 250),
             title: Color32::from_rgb(226, 229, 235),
             border: Color32::from_rgb(175, 180, 188),
