@@ -704,12 +704,12 @@ pub(super) enum AppEdit {
         /// 被删掉的标注（含删除那一刻的正文）。
         annotation: pdfcore::annotation::Annotation,
     },
-    /// 修改已有标注的样式（颜色/透明度/墨迹线宽）：重建对象，旧对象由写回 deletes 删除。
+    /// 样式历史不携带正文、对象引用和笔画，跨保存时只改当前条目的样式。
     RestyleAnnotation {
-        /// 改样式前快照。
-        before: pdfcore::annotation::Annotation,
-        /// 改样式后快照（**与 before 同 id**；链接依赖 id 稳定）。
-        after: pdfcore::annotation::Annotation,
+        id: AnnotationId,
+        page: PageIndex,
+        before: super::state::SavedStyle,
+        after: super::state::SavedStyle,
     },
     /// 移动已有标注（目前只有墨迹）：原地改几何；写回时旧对象删除、新对象重建。
     MoveAnnotation {
@@ -840,8 +840,8 @@ impl AppEdit {
             Self::DeleteAnnotation { annotation } => {
                 format!("删除标注（第 {} 页）", annotation.page.display_number())
             }
-            Self::RestyleAnnotation { after, .. } => {
-                format!("修改标注样式（第 {} 页）", after.page.display_number())
+            Self::RestyleAnnotation { page, .. } => {
+                format!("修改标注样式（第 {} 页）", page.display_number())
             }
             Self::MoveAnnotation { after, .. } => {
                 format!("移动标注（第 {} 页）", after.page.display_number())
@@ -894,7 +894,8 @@ impl AppEdit {
             Self::DeleteAnnotation { annotation } | Self::AddAnnotation { annotation } => {
                 annotation_bytes(annotation)
             }
-            Self::RestyleAnnotation { before, after } | Self::MoveAnnotation { before, after } => {
+            Self::RestyleAnnotation { .. } => 0,
+            Self::MoveAnnotation { before, after } => {
                 annotation_bytes(before) + annotation_bytes(after)
             }
             Self::SetBody { before, after, .. } | Self::SetPreviewBody { before, after, .. } => {

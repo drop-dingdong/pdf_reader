@@ -153,7 +153,7 @@ DocumentSession::request_page/request_tiles/request_region
 ```
 
 - 只有前五类 `affects_pdf`；preview/引用点编辑只影响 `.json` 脏位。
-- 样式/几何编辑写回时需要重建对象：`pdf_ref = None`；旧对象由 `deletes` 清理。
+- 样式编辑保留对象引用，仅记录样式差分。移动墨迹仍清空 `pdf_ref`，保存时从页中删除旧引用并新建对象。
 
 `History` 以 `VecDeque` 保存时间序列，游标左侧可以撤销，右侧可以重做。两侧共用 64 MiB 软上限。撤销和重做时移动游标，交给应用的命令是副本。新增、裁剪和放弃重做分支只增减相关记录的权重。裁剪左侧时保留边界的两个修订号，后续仅编辑笔记仍继承当前 PDF 修订号。仅写 JSON 成功后也会结束连续尺寸调整的合并。
 
@@ -274,7 +274,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-14 | 页面位图不含 PDF 注释（注释只由应用叠层绘制） | `annotations_are_not_baked…` |
 | INV-15 | 注释几何存未旋转页面空间；旋转只在显示/写回边界 | `readback`/`writeback` 测试 |
 | INV-16 | 写回幂等：`/NM = pd-fr:<id>`；重复 id 由 INV-26 重编号，不静默覆盖 | `annotation_meta.rs`、`duplicate_annotation_markers_are_renumbered_and_saved` |
-| INV-17 | `pdf_ref = None` 表示“下次保存重建对象”；样式/几何快照写回重开后都按重建 | `undo_after_writeback_rebuilds_moved_ink` |
+| INV-17 | 移动墨迹按新几何重建，撤销移动不复用错误的几何引用 | `undo_after_writeback_rebuilds_moved_ink`、`undo_deletion_of_moved_ink_keeps_the_new_geometry` |
 | INV-18 | PDF 待保存条件为修订号偏离保存点或注释需要修复。预览编辑只刷新数据指纹 | `redo_back_to_the_save_point_is_clean`、`preview_edits…` |
 | INV-19 | 设置恢复顺序：`GoToPage` → `SetZoom` → 可选 `SetScroll(anchor)` | `settings` 单测 + 人工验收 |
 | INV-20 | 写原 PDF 或其 JSON 前逐字节检查源 PDF，同路径确认不能绕过 | `same_stamp_replacement_blocks_notes_and_same_path_override` |
@@ -340,7 +340,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-80 | 仅有富文本时，从 `/RC` 提取的文字只供展示、侧栏检索和导出。不得填入 `Annotation.body`、参与保存差分或触发 Markdown 渲染。跨保存撤销同时恢复预览和原件 | `rich_preview_is_searchable_but_never_written_as_contents`、`annotation_columns_align_in_both_views_and_keep_the_menu_clear` |
 | INV-81 | 注释浮窗标题按类型和页码显示，完整 ID 仅在悬停标题时显示。短标题不参与身份匹配或链接生成。状态图标与侧栏共用权限判断，不能覆盖操作按钮或截获拖动 | `annotation_header_reserves_space_for_actions_at_minimum_width`、`annotation_header_tooltips_keep_full_id_and_explain_permissions` |
 | INV-82 | 图片预览按来源区分等待和失败。缓存未命中、排队和取消均不算失败。区域无效、对应瓦片重试耗尽或合成失败才在预览内提示。重新等待或就绪时清除旧提示 | `snapshot_waiting_is_quiet_and_failures_clear_on_retry`、`persistent_preview_failure_stops_retrying_and_can_recover` |
-| INV-83 | [样式实验](annotation-restyle.md)只在测试构建中追加原对象修订。正式版继续拒绝未经授权的样式覆盖。样本核对对象身份、页内顺序、共享外观、锁定条目和非样式字段 | `original_objects_and_shared_forms`、`reopen_restyle_probe` |
+| INV-83 | [样式更新](annotation-restyle.md)保留原注释对象号、代号、页内顺序和未改字段。外观必须可核验，新外观另分配对象，保留共享原件 | `scripts/check-annotation-restyle.py`、`foreign_appearance_with_own_id_cannot_be_rebuilt` |
+| INV-84 | 主进程从原件及样式差分复算完整样式修订，逐字节比对后才核对后续正文、增删。样式历史仅覆盖样式值 | `verify_binds_metadata_and_fresh_form_to_the_style_request`、`style_and_body_share_identity_through_undo_restore_and_compact` |
 
 ## 9. 架构层面的已知限制
 

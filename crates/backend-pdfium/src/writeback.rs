@@ -96,6 +96,8 @@ pub struct WritebackAnnotation {
 /// 与 [`crate::pdf_patch::InlineChanges`] 一样，属于"旁路"补充数据。
 #[derive(Debug, Clone, Default)]
 pub struct AnnotationMetadata {
+    /// 仅增量写回使用。与正文变更分别授权。
+    pub styles: Vec<crate::pdf_patch::StyleUpdate>,
     /// 新注释：按 `/NM` 里的 id。
     pub by_id: HashMap<u64, crate::pdf_patch::AnnotationMeta>,
     /// 正文更新：按注释对象号（用来刷新 `/M`）。
@@ -273,6 +275,7 @@ fn write_with_mode(
         && spec.updates.is_empty()
         && spec.deletes.is_empty()
         && inline.is_empty()
+        && meta.styles.is_empty()
     {
         // 无任何改动：不要为了“写回”而让 PDFium 重写整份文件。
         std::fs::copy(&spec.source, &spec.output).map_err(|error| {
@@ -297,6 +300,17 @@ fn write_with_mode(
     let page_entries = source_index
         .annotation_index()
         .map_err(|error| WritebackError::Invalid(format!("解析注释对象号失败：{error}")))?;
+    if !meta.styles.is_empty()
+        && (!incremental
+            || meta
+                .styles
+                .iter()
+                .any(|s| spec.deletes.contains(&s.reference)))
+    {
+        return Err(WritebackError::Invalid(
+            "样式更新要求增量写回，且不能同时删除目标".into(),
+        ));
+    }
     let mut locations = HashMap::new();
     let mut popup_pages = HashMap::new();
     let mut popups: HashMap<PdfObjectRef, PdfObjectRef> = HashMap::new();
@@ -413,7 +427,10 @@ fn write_with_mode(
         // 直接对源字节追加同 (num,gen) 的新版本，文件增长最小。
         if incremental
             && ((spec.pages.is_empty()
-                && (!spec.updates.is_empty() || !spec.deletes.is_empty() || !inline.is_empty()))
+                && (!spec.updates.is_empty()
+                    || !spec.deletes.is_empty()
+                    || !inline.is_empty()
+                    || !meta.styles.is_empty()))
                 || only_objectified(spec))
         {
             let mut source_counts = Vec::with_capacity(page_count);
@@ -532,11 +549,19 @@ fn write_with_mode(
                 .map(|update| (update.reference, update.body.clone()))
                 .collect();
             let modified = modified_by_ref(meta);
-            let mut bytes = crate::pdf_patch::append_indexed_content_updates(
-                &source_index,
-                &updates,
-                &modified,
-            )
+            let mut bytes = if meta.styles.is_empty() {
+                crate::pdf_patch::append_indexed_content_updates(&source_index, &updates, &modified)
+            } else {
+                let styled =
+                    crate::pdf_patch::append_styles(&source_index, &page_entries, &meta.styles)
+                        .map_err(WritebackError::Invalid)?;
+                if updates.is_empty() {
+                    Ok(styled)
+                } else {
+                    // 正文修订以新样式为基准，不能把刚写入的外观引用改回去。
+                    crate::pdf_patch::append_content_updates(&styled, &updates, &modified)
+                }
+            }
             .map_err(WritebackError::Invalid)?;
             // 下一个补丁的输入可能已经有新版本，不能沿用源文件索引。
             drop(source_index);

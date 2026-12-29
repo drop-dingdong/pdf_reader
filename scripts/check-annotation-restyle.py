@@ -53,12 +53,17 @@ def inspect(folder):
                     changed = {k for k in keys if source.xref_get_key(ref, k) != out.xref_get_key(ref, k)}
                     expected = set() if name in ("thin", "thick") and ref != ink else allowed
                     check(changed == expected, f"{name} 对象 {ref} 实际改变了 {changed}")
-        # 正式路径仅作对照，不把当前的字段丢失固化成将来必须满足的断言。
-        with mu.open(folder / "current.pdf") as current:
-            order = current[0].annot_xrefs()
-            position, new = next((i, r) for i, (r, _, key) in enumerate(order, 1) if key == refs[1][2])
-            lost = sorted(set(source.xref_get_keys(line)) - set(current.xref_get_keys(new)))
-            print(f"正式版改色对照：对象 {line} → {new}，数组位置 2 → {position}，缺失字段 {lost}")
+        with mu.open(folder / "current.pdf") as current, mu.open(folder / "compact.pdf") as compact:
+            for doc in (current, compact):
+                check(not doc.is_repaired and doc[0].annot_xrefs() == refs, "改样式或整理改变了对象或顺序")
+                for ref, _, _ in refs:
+                    keys = set(source.xref_get_keys(ref)) | set(doc.xref_get_keys(ref))
+                    changed = {k for k in keys if source.xref_get_key(ref, k) != doc.xref_get_key(ref, k)}
+                    expected = {line: {"C", "M", "AP"}, ink: {"C", "M", "AP", "Rect", "Border"}}
+                    check(changed == expected.get(ref, set()), f"正式保存改变了对象 {ref} 的字段 {changed}")
+                check(doc.xref_stream_raw(39) == source.xref_stream_raw(39), "共用外观流被覆盖")
+            for ref, _, _ in refs:
+                check(current.xref_object(ref) == compact.xref_object(ref), f"整理改变了注释 {ref}")
 
 
 def render(engine, path, visible=True):
@@ -103,6 +108,11 @@ def pixels(folder, engine):
     own = changed(old, rows(load("dictionary")))
     foreign = changed(rows(render(engine, FOREIGN)), rows(load("foreign-dictionary")))
     check(own == [1, 5] and not foreign, f"{engine} 只改 /C 的对照结果变化 {own} {foreign}")
+    current = load("current")
+    check(current == load("compact"), f"{engine} 整理副本后渲染不同")
+    check(changed(old, rows(current)) == [2, 4], f"{engine} 正式保存的影响区域错误")
+    check(rows(current)[1] == rows(load("color"))[1], f"{engine} 下划线颜色错误")
+    check(abs(ink_width(current, 0) - 6) < .2, f"{engine} 墨迹线宽错误")
     print(f"{engine} 仅改 /C 时变色的条目，原外观 {own}，MuPDF 重写后 {foreign}")
     for name in CASES:
         image = load(name)
@@ -141,12 +151,13 @@ def main():
         ]:
             subprocess.run(["cargo", "test", "--offline", "-p", package, "--lib", test,
                             "--", "--exact", *flags], env=env, check=True)
+        subprocess.run([app, "--compact", folder / "current.pdf", folder / "compact.pdf"], check=True)
         inspect(folder)
         for engine in ("MuPDF", "Poppler"):
             pixels(folder, engine)
         if args.export:
             args.export.mkdir(parents=True, exist_ok=False)
-            for name in ("source", *CASES):
+            for name in ("source", *CASES, "current", "compact"):
                 shutil.copyfile(folder / f"{name}.pdf", args.export / f"{name}.pdf")
         print("样式实验通过")
 

@@ -45,10 +45,13 @@ fn number(value: f32) -> String {
     if !value.is_finite() {
         return "0.00".to_string();
     }
-    let rounded = (value * 100.0).round() / 100.0;
-    // 避免把 -0.0 写成 "-0.00"（内容流里没必要出现负零）
-    let rounded = if rounded == 0.0 { 0.0 } else { rounded };
-    format!("{rounded:.2}")
+    // 与 /InkList 和 /Border 使用同一种十进制舍入，避免临界值二次舍入。
+    let rounded = format!("{value:.2}");
+    if rounded == "-0.00" {
+        "0.00".into()
+    } else {
+        rounded
+    }
 }
 
 #[cfg(test)]
@@ -57,6 +60,7 @@ mod tests {
     #[test]
     fn numbers_are_finite_and_fixed_precision() {
         assert_eq!(number(12.345), "12.35");
+        assert_eq!(number(1.005), format!("{:.2}", 1.005_f32));
         assert_eq!(number(-0.001), "0.00");
         assert_eq!(number(f32::NAN), "0.00", "NaN 绝不能进内容流");
         assert_eq!(number(f32::INFINITY), "0.00");

@@ -15,7 +15,7 @@ impl PdfReaderApp {
                     .iter()
                     .filter(|a| self.annotation_pdf.removed.contains_key(&a.id))
                     .count(),
-            updates.len() + inline_updates.len(),
+            Self::update_count(&updates, &self.style_changes()) + inline_updates.len(),
             deletes.len() + inline_deletes.len()
         )
     }
@@ -117,6 +117,54 @@ impl PdfReaderApp {
             }
         }
         hasher.finish()
+    }
+
+    pub(super) fn update_count(
+        updates: &[crate::export::RefUpdate],
+        styles: &[backend_pdfium::pdf_patch::StyleUpdate],
+    ) -> usize {
+        updates
+            .iter()
+            .map(|u| (u.reference.num, u.reference.gen))
+            .chain(styles.iter().map(|s| (s.reference.num, s.reference.gen)))
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
+
+    pub(super) fn style_update(
+        &self,
+        a: &Annotation,
+    ) -> Option<backend_pdfium::pdf_patch::StyleUpdate> {
+        let state = &self.annotation_pdf;
+        let (reference, old) = if let Some(r) = a.pdf_ref {
+            (
+                backend_pdfium::pdf_index::PdfObjectRef {
+                    num: r.num,
+                    gen: r.gen,
+                },
+                *state.styles.get(&a.id)?,
+            )
+        } else {
+            let original = state.removed.get(&a.id)?;
+            (original.entry.reference()?, original.style?)
+        };
+        let now = state::SavedStyle::of(a);
+        (old != now).then(|| backend_pdfium::pdf_patch::StyleUpdate {
+            reference,
+            id: a.id.get(),
+            page: a.page.get(),
+            color: (now.color != old.color).then_some(now.color),
+            opacity: (now.opacity != old.opacity).then_some(now.opacity),
+            width: now.width.filter(|_| now.width != old.width),
+            modified: a.modified.unwrap_or_else(unix_now),
+        })
+    }
+
+    pub(super) fn style_changes(&self) -> Vec<backend_pdfium::pdf_patch::StyleUpdate> {
+        self.annotations
+            .iter()
+            .filter_map(|a| self.style_update(a))
+            .collect()
     }
 
     /// 对象号级别的待写变更：外部正文更新 + 已从 PDF 删除的对象。

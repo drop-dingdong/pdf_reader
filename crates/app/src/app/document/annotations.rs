@@ -108,6 +108,7 @@ impl PdfReaderApp {
         self.annotation_pdf.external_ids.clear();
         self.annotation_pdf.opened_pdf_refs.clear();
         self.annotation_pdf.opened_pdf_bodies.clear();
+        self.annotation_pdf.styles.clear();
         self.annotation_pdf.opened_id_by_ref.clear();
         self.annotation_pdf.inline_refs.clear();
         self.annotation_pdf.opened_inline_bodies.clear();
@@ -221,12 +222,8 @@ impl PdfReaderApp {
                 self.annotation_pdf.protections.insert(id, protection);
             }
             self.remember_rich_preview(id, item);
-            if inline.is_some()
-                || !protection.can_rebuild()
-                || item.ink_strokes.len() > 1
-                || rich
-                || self.annotation_pdf.linked_ids.contains(&id)
-            {
+            // 删除保存后撤销也必须保留自有注释原件，不能丢失扩展字段。
+            if entry.is_some() {
                 self.annotation_pdf
                     .originals
                     .insert((item.page.get(), *position), id);
@@ -246,7 +243,23 @@ impl PdfReaderApp {
                 self.annotations.insert(annotation);
                 restored += 1;
             }
+            if entry.is_some_and(|e| e.editable_style && e.marker == Some(raw_id))
+                && !linked
+                && !rich
+                && protection.can_rebuild()
+                && item.ink_strokes.len() <= 1
+            {
+                if let Some(annotation) = self.annotations.get(id) {
+                    self.annotation_pdf
+                        .styles
+                        .insert(id, state::SavedStyle::of(annotation));
+                }
+            }
             seen_ids.insert(raw_id);
+        }
+        if self.annotation_pdf.repair_needed {
+            // 先修复重复编号，再以重开后的真实引用为准。
+            self.annotation_pdf.styles.clear();
         }
         // 第二遍：无标记的外部注释
         for (item, reference, inline, position) in &entries {
@@ -316,9 +329,10 @@ impl PdfReaderApp {
                     // 撤销恢复时才会按"新注释"重建，而不是拿着过期对象号什么都不写。
                     annotation.pdf_ref = refs.get(&annotation.id).copied();
                 }
-                AppEdit::RestyleAnnotation { before, after }
-                | AppEdit::MoveAnnotation { before, after } => {
-                    // 样式/几何编辑写回时旧对象已删、对象号会变；两个快照都按"重建"处理，
+                // 样式历史只恢复样式值，保留当前几何、正文和对象号。
+                AppEdit::RestyleAnnotation { .. } => {}
+                AppEdit::MoveAnnotation { before, after } => {
+                    // 移动写回时旧对象已删、对象号会变；两个快照都按"重建"处理，
                     // 撤销/重做才不会带着过期 ref 变成"什么都没写"（移动的墨迹会消失）。
                     before.pdf_ref = None;
                     after.pdf_ref = None;

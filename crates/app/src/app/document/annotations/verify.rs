@@ -42,13 +42,15 @@ impl PdfReaderApp {
     // 仅本次实际写入的修改时间必须匹配。撤销回到原正文时不会产生更新任务。
     fn modified_matches(&self, old: &Annotation, item: &ReadAnnotation) -> bool {
         let state = &self.annotation_pdf;
-        let updated =
-            old.pdf_ref
+        let updated = self.style_update(old).is_some()
+            || old
+                .pdf_ref
                 .and_then(|r| state.opened_pdf_bodies.get(&r))
                 .is_some_and(|body| body != &old.body)
-                || state.removed.get(&old.id).is_some_and(|entry| {
-                    entry.entry.reference().is_some() && entry.body != old.body
-                });
+            || state
+                .removed
+                .get(&old.id)
+                .is_some_and(|entry| entry.entry.reference().is_some() && entry.body != old.body);
         old.modified.is_none()
             || old.modified == item.modified
             || (!updated && !self.needs_new_pdf_object(old))
@@ -94,6 +96,14 @@ impl PdfReaderApp {
                 || old.body.as_deref().filter(|s| !s.is_empty()) != item.body.as_deref()
             {
                 return Err(mismatch());
+            }
+            if let Some(r) = old.pdf_ref {
+                let actual = checked_page(&document.ref_pages, item.page.get())
+                    .and_then(|entries| entries.get(item.array_index))
+                    .and_then(|a| a.reference);
+                if actual.map(|v| (v.num, v.gen)) != Some((r.num, r.gen)) {
+                    return Err(mismatch());
+                }
             }
             if !same_geometry(&old.kind, &item.kind)
                 || old.extra_ink_strokes.as_slice() != item.ink_strokes.get(1..).unwrap_or_default()

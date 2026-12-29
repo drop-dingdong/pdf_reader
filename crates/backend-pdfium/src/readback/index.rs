@@ -161,6 +161,7 @@ mod tests {
             protection: Default::default(),
             reply_to: None,
             ink_width: None,
+            editable_style: false,
             color: None,
             hidden: false,
         }

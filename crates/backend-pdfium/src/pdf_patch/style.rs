@@ -1,0 +1,431 @@
+//! 样式只替换指定的顶层值。正常外观必须与当前有效修订中的自有 Form 匹配。
+use super::*;
+use crate::pdf_dict::{unique_range, Field};
+use crate::pdf_index::{PageAnnot, PageAnnotations};
+use pdfcore::prelude::{Point, Rect};
+use std::collections::{HashMap, HashSet};
+
+/// 独立于正文、删除和新增的样式差分。None 表示保留原始字段字节。
+#[derive(Clone, Debug)]
+pub struct StyleUpdate {
+    /// 当前 PDF 的间接引用。
+    pub reference: PdfObjectRef,
+    /// 原件的 pd-fr 标识。
+    pub id: u64,
+    /// 零起始页码。
+    pub page: u32,
+    /// 新 RGB。
+    pub color: Option<[u8; 3]>,
+    /// 新不透明度。
+    pub opacity: Option<f32>,
+    /// 单段墨迹的新线宽。
+    pub width: Option<f32>,
+    /// 确定的修改时间，供两个进程独立生成同一修订。
+    pub modified: i64,
+}
+
+fn number(bytes: &[u8]) -> Option<f32> {
+    if !bytes
+        .iter()
+        .all(|c| matches!(c, b'0'..=b'9' | b'.' | b'-' | b'+'))
+    {
+        return None;
+    }
+    std::str::from_utf8(bytes)
+        .ok()?
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+fn array(bytes: &[u8]) -> Option<Vec<f32>> {
+    bytes
+        .strip_prefix(b"[")?
+        .strip_suffix(b"]")?
+        .split(u8::is_ascii_whitespace)
+        .filter(|s| !s.is_empty())
+        .map(number)
+        .collect()
+}
+
+fn value<'a>(dict: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    Some(&dict[field_range(dict, key).ok()??])
+}
+
+enum Path {
+    Lines(Vec<Rect>, bool),
+    Ink(Vec<Point>, f32),
+}
+
+impl Path {
+    fn read(subtype: u32, dict: &[u8]) -> Option<Self> {
+        match subtype {
+            10 | 12 => {
+                let raw = array(value(dict, b"QuadPoints")?)?;
+                let (rows, []) = raw.as_chunks::<8>() else {
+                    return None;
+                };
+                if rows.is_empty() {
+                    return None;
+                }
+                let mut quads = Vec::with_capacity(rows.len());
+                for &[x, top, right, y2, x2, bottom, right2, y3] in rows {
+                    if x != x2
+                        || top != y2
+                        || right != right2
+                        || bottom != y3
+                        || right <= x
+                        || top <= bottom
+                    {
+                        return None;
+                    }
+                    quads.push(Rect::new(x, bottom, right - x, top - bottom));
+                }
+                Some(Self::Lines(quads, subtype == 12))
+            }
+            15 => {
+                let border = array(value(dict, b"Border")?)?;
+                let &[0., 0., width] = border.as_slice() else {
+                    return None;
+                };
+                let list = value(dict, b"InkList")?
+                    .strip_prefix(b"[")?
+                    .strip_suffix(b"]")?;
+                let raw = array(list.trim_ascii())?;
+                let (pairs, []) = raw.as_chunks::<2>() else {
+                    return None;
+                };
+                if pairs.len() < 2 || width < 0.1 {
+                    return None;
+                }
+                Some(Self::Ink(
+                    pairs.iter().map(|&[x, y]| Point::new(x, y)).collect(),
+                    width,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn content(&self, color: [u8; 3]) -> String {
+        match self {
+            Self::Lines(quads, middle) => crate::appearance::lines(quads, *middle, color, true),
+            Self::Ink(points, width) => crate::appearance::ink(points, *width, color),
+        }
+    }
+}
+
+fn bounds(dict: &[u8]) -> Option<Rect> {
+    let [x, y, right, top]: [f32; 4] = array(value(dict, b"Rect")?)?.try_into().ok()?;
+    (right > x && top > y).then(|| Rect::new(x, y, right - x, top - y))
+}
+
+pub(crate) fn editable_style(
+    index: &ObjectIndex<'_>,
+    a: &PageAnnot,
+    dict: &[u8],
+    entries: &[Field<'_>],
+) -> bool {
+    accepts(index, a, dict, entries).is_some()
+}
+
+fn accepts(
+    index: &ObjectIndex<'_>,
+    a: &PageAnnot,
+    dict: &[u8],
+    entries: &[Field<'_>],
+) -> Option<()> {
+    if !a.protection.can_rebuild() || a.rich_text || a.popup.is_some() || a.reply_to.is_some() {
+        return None;
+    }
+    let range = |key: &[u8]| unique_range(entries, key).ok();
+    let get = |key: &[u8]| Some(&dict[range(key)??]);
+    for key in [
+        b"AS".as_slice(),
+        b"BS",
+        b"BE",
+        b"Popup",
+        b"IRT",
+        b"RT",
+        b"RC",
+    ] {
+        if range(key)?.is_some() {
+            return None;
+        }
+    }
+    range(b"M")?;
+    let color = a.color?;
+    let alpha = number(get(b"CA")?)?;
+    let bbox = bounds(dict)?;
+    if array(get(b"C")?)?.len() != 3 || !(0.0..=1.0).contains(&alpha) {
+        return None;
+    }
+    let ap = range(b"AP")?;
+    let subtype = a.subtype?;
+    if matches!(subtype, 1 | 9) {
+        return ap.is_none().then_some(());
+    }
+    let ap = &dict[ap?];
+    if fields(ap).ok()?.len() != 1 {
+        return None;
+    }
+    let r = entry_ref(value(ap, b"N")?)?;
+    let path = Path::read(subtype, dict)?;
+    let mut expected = Vec::new();
+    append_form(
+        &mut expected,
+        &mut vec![],
+        r.num,
+        bbox,
+        alpha,
+        &path.content(color),
+    );
+    let header = format!("{} 0 obj\n", r.num);
+    let form = expected.strip_prefix(header.as_bytes())?;
+    index.object_body(r)?.starts_with(form).then_some(())
+}
+
+fn replace(dict: &mut Vec<u8>, key: &[u8], value: String) -> Result<(), String> {
+    let range = field_range(dict, key)?.ok_or("样式字段缺失")?;
+    dict.splice(range, value.bytes());
+    Ok(())
+}
+
+pub(crate) fn append_styles(
+    index: &ObjectIndex<'_>,
+    pages: &[PageAnnotations],
+    updates: &[StyleUpdate],
+) -> Result<Vec<u8>, String> {
+    let wanted: HashSet<_> = updates.iter().map(|u| u.reference).collect();
+    let mut targets = HashMap::new();
+    let mut parents = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for (p, page) in pages.iter().enumerate() {
+        let Ok(entries) = page else { continue };
+        for a in entries {
+            if let Some(parent) = a.reply_to {
+                parents.insert(parent);
+            }
+            if let Some(id) = a.marker {
+                if !ids.insert(id) {
+                    duplicates.insert(id);
+                }
+            }
+            if let Some(r) = a.reference.filter(|r| wanted.contains(r)) {
+                if targets.insert(r, (p, a)).is_some() {
+                    return Err("注释对象被多处引用，不能修改样式".into());
+                }
+            }
+        }
+    }
+    let mut trailer = index.trailer()?;
+    let mut out = index.bytes().to_vec();
+    if !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    let mut entries = vec![];
+    for change in updates {
+        let r = change.reference;
+        let (page, a) = targets.remove(&r).ok_or("样式更新目标缺失或重复")?;
+        if page != change.page as usize
+            || a.marker != Some(change.id)
+            || duplicates.contains(&change.id)
+            || parents.contains(&r)
+            || !a.editable_style
+        {
+            return Err("原注释身份、权限或外观不支持修改样式".into());
+        }
+        let mut dict = index.dict(r).ok_or("缺少注释对象")?.to_vec();
+        let subtype = a.subtype.ok_or("缺少注释类型")?;
+        if change.color.is_none() && change.opacity.is_none() && change.width.is_none() {
+            return Err("空样式更新".into());
+        }
+        if let Some(c) = change.color {
+            let [red, green, blue] = c.map(|v| f32::from(v) / 255.);
+            replace(&mut dict, b"C", format!("[{red:.3} {green:.3} {blue:.3}]"))?;
+        }
+        if let Some(alpha) = change.opacity {
+            if !(0.0..=1.0).contains(&alpha) {
+                return Err("无效的不透明度".into());
+            }
+            replace(&mut dict, b"CA", format!("{alpha:.3}"))?;
+        }
+        if let Some(width) = change.width {
+            if subtype != 15 || !(0.1..=8.0).contains(&width) {
+                return Err("仅支持单段墨迹的有效线宽".into());
+            }
+            replace(&mut dict, b"Border", format!("[0 0 {width:.2}]"))?;
+        }
+        if !matches!(subtype, 1 | 9) {
+            let path = Path::read(subtype, &dict).ok_or("线条几何不可用")?;
+            if let (Some(_), Path::Ink(points, width)) = (change.width, &path) {
+                let mut min = points[0];
+                let mut max = min;
+                for p in points {
+                    min.x = min.x.min(p.x);
+                    min.y = min.y.min(p.y);
+                    max.x = max.x.max(p.x);
+                    max.y = max.y.max(p.y);
+                }
+                let half = width / 2.;
+                replace(
+                    &mut dict,
+                    b"Rect",
+                    format!(
+                        "[{:.2} {:.2} {:.2} {:.2}]",
+                        min.x - half,
+                        min.y - half,
+                        max.x + half,
+                        max.y + half
+                    ),
+                )?;
+            }
+            let bbox = bounds(&dict).ok_or("外观边界无效")?;
+            let color = change.color.or(a.color).ok_or("颜色无效")?;
+            let alpha = value(&dict, b"CA").and_then(number).ok_or("不透明度无效")?;
+            let num = trailer.allocate()?;
+            append_form(
+                &mut out,
+                &mut entries,
+                num,
+                bbox,
+                alpha,
+                &path.content(color),
+            );
+            replace(&mut dict, b"AP", format!("<</N {num} 0 R>>"))?;
+        }
+        let date = format!("({})", pdf_date_from_secs(change.modified));
+        if field_range(&dict, b"M")?.is_some() {
+            replace(&mut dict, b"M", date)?
+        } else {
+            dict.truncate(dict.len() - 2);
+            dict.extend_from_slice(format!(" /M {date}>>").as_bytes());
+        }
+        entries.push((r, out.len()));
+        out.extend_from_slice(format!("{} {} obj\n", r.num, r.gen).as_bytes());
+        out.extend_from_slice(&dict);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    append_xref(trailer, out, entries)
+}
+
+/// 子进程先写一段确定的样式修订。主进程从原件重建，逐字节核对包括新 Form、xref
+/// 在内的整个前缀。后续正文、删除、新增仍以核对后的字节为基准，不能再次改样式。
+pub fn verify_style_prefix<'a>(
+    source: &'a [u8],
+    written: &'a [u8],
+    changes: &[StyleUpdate],
+) -> Result<&'a [u8], String> {
+    if changes.is_empty() {
+        return Ok(source);
+    }
+    let index = ObjectIndex::new(source);
+    let expected = append_styles(&index, &index.annotation_index()?, changes)?;
+    if !written.starts_with(&expected) {
+        return Err("样式修订与预期不一致".into());
+    }
+    Ok(&written[..expected.len()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SOURCE: &[u8] = include_bytes!("../../../../test_samples/annotation-restyle-before.pdf");
+
+    fn change(a: PageAnnot) -> StyleUpdate {
+        StyleUpdate {
+            reference: a.reference.unwrap(),
+            id: a.marker.unwrap(),
+            page: 0,
+            color: Some([255, 0, 255]),
+            opacity: None,
+            width: None,
+            modified: 1700000010,
+        }
+    }
+
+    #[test]
+    fn verify_binds_metadata_and_fresh_form_to_the_style_request() {
+        let index = ObjectIndex::new(SOURCE);
+        let pages = index.annotation_index().unwrap();
+        let updates = [change(pages[0].as_ref().unwrap()[1])];
+        let bytes = append_styles(&index, &pages, &updates).unwrap();
+        assert_eq!(
+            verify_style_prefix(SOURCE, &bytes, &updates).unwrap(),
+            bytes
+        );
+        for needle in [b"/VendorData".as_slice(), b"1.000 0.000 1.000 RG"] {
+            let mut corrupted = bytes.clone();
+            let offset = corrupted
+                .windows(needle.len())
+                .rposition(|v| v == needle)
+                .unwrap();
+            assert!(offset >= SOURCE.len());
+            corrupted[offset + 1] ^= 1;
+            assert!(verify_style_prefix(SOURCE, &corrupted, &updates).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_invalid_style_requests_even_without_the_ui() {
+        let index = ObjectIndex::new(SOURCE);
+        let pages = index.annotation_index().unwrap();
+        let entries = pages[0].as_ref().unwrap();
+        let ok = change(entries[1]);
+        for invalid in [
+            change(entries[0]),
+            change(entries[4]),
+            change(
+                *entries
+                    .iter()
+                    .find(|e| e.marker == Some(1_700_000_000_000_006))
+                    .unwrap(),
+            ),
+            StyleUpdate {
+                id: 1,
+                ..ok.clone()
+            },
+            StyleUpdate {
+                page: 1,
+                ..ok.clone()
+            },
+            StyleUpdate {
+                width: Some(1.),
+                ..ok.clone()
+            },
+            StyleUpdate {
+                width: Some(0.),
+                ..change(entries[3])
+            },
+            StyleUpdate {
+                opacity: Some(f32::NAN),
+                ..ok.clone()
+            },
+        ] {
+            assert!(append_styles(&index, &pages, &[invalid]).is_err());
+        }
+        assert!(append_styles(&index, &pages, &[ok.clone(), ok]).is_err());
+    }
+
+    #[test]
+    fn fractional_strikeout_can_be_restyled_after_reopening() {
+        let rect = Rect::new(100., 110.004, 75.123, 13.006);
+        let markup = NewMarkup {
+            page: 0,
+            id: Some(1234),
+            rect,
+            quads: vec![rect],
+            kind: MarkupKind::StrikeOut,
+            color: [15, 30, 125],
+            opacity: 1.,
+            body: None,
+        };
+        let bytes = append_new_annotations(SOURCE, &[markup], &[], &[], &HashMap::new()).unwrap();
+        let index = ObjectIndex::new(&bytes);
+        let pages = index.annotation_index().unwrap();
+        let a = *pages[0].as_ref().unwrap().last().unwrap();
+        assert_eq!(a.marker, Some(1234));
+        append_styles(&index, &pages, &[change(a)]).unwrap();
+    }
+}

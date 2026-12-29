@@ -1,5 +1,5 @@
 //! 通过追加 PDF 修订保存注释。新增对象从完整交叉引用链的安全上界开始分配。
-//! 已有对象仅更新注释正文、时间或页面的 /Annots，保留原对象号和 generation。
+//! 已有对象仅更新注释正文、经核验的样式、时间或页面的 /Annots，保留原对象号和 generation。
 
 use crate::pdf_dict::{field_range, fields, name_is};
 use crate::pdf_index::{
@@ -8,6 +8,9 @@ use crate::pdf_index::{
 
 #[cfg(test)]
 mod restyle_probe;
+mod style;
+pub(crate) use style::{append_styles, editable_style};
+pub use style::{verify_style_prefix, StyleUpdate};
 mod verify;
 pub use verify::verify_incremental;
 
@@ -472,8 +475,24 @@ pub fn append_new_annotations(
             markup.rect
         };
         if let Some(ap_number) = ap_number {
+            // 以将写入 /QuadPoints 的精度计算线位，重开后可从原始字段复现外观。
+            let rounded = |v: f32| format!("{:.2}", number_f32(v)).parse::<f32>().unwrap();
+            let quads: Vec<_> = markup
+                .quads
+                .iter()
+                .map(|q| {
+                    let x = rounded(q.x);
+                    let y = rounded(q.y);
+                    pdfcore::prelude::Rect::new(
+                        x,
+                        y,
+                        rounded(q.x + q.width) - x,
+                        rounded(q.y + q.height) - y,
+                    )
+                })
+                .collect();
             let content = crate::appearance::lines(
-                &markup.quads,
+                &quads,
                 markup.kind == MarkupKind::StrikeOut,
                 markup.color,
                 true,

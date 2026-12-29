@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::json::quote;
 
-use backend_pdfium::pdf_patch::InlineChanges;
+use backend_pdfium::pdf_patch::{InlineChanges, StyleUpdate};
 use backend_pdfium::PdfiumBackend;
 use pdfcore::annotation::{AnnotationKind, PdfObjectRef};
 use pdfcore::prelude::{PageIndex, PdfBackend, Point, RenderRequest, Rotation, Scale, Source};
@@ -123,6 +123,29 @@ pub fn job_json_with_refs_and_inline(
     inline: &InlineChanges,
     incremental: bool,
 ) -> String {
+    job_with_styles(
+        pdf,
+        output,
+        items,
+        updates,
+        deletes,
+        inline,
+        &[],
+        incremental,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn job_with_styles(
+    pdf: &Path,
+    output: &Path,
+    items: &[ExportItem],
+    updates: &[RefUpdate],
+    deletes: &[PdfObjectRef],
+    inline: &InlineChanges,
+    styles: &[StyleUpdate],
+    incremental: bool,
+) -> String {
     let mut pages: Vec<(u32, Vec<&ExportItem>)> = Vec::new();
     for item in items {
         let index = item.page.get();
@@ -200,6 +223,29 @@ pub fn job_json_with_refs_and_inline(
             out.push('\n');
         }
         out.push_str("  ]");
+    }
+    if !styles.is_empty() {
+        out.push_str(",\n  \"styles\": [");
+        for (i, s) in styles.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                r#"{{"num":{},"gen":{},"page":{},"id":{},"modified":{}"#,
+                s.reference.num, s.reference.gen, s.page, s.id, s.modified
+            ));
+            if let Some(c) = s.color {
+                out.push_str(&format!(r#","color":{c:?}"#));
+            }
+            if let Some(alpha) = s.opacity {
+                out.push_str(&format!(r#","opacity":{alpha}"#));
+            }
+            if let Some(w) = s.width {
+                out.push_str(&format!(r#","width":{w}"#));
+            }
+            out.push('}');
+        }
+        out.push(']');
     }
     if !inline.updates.is_empty() {
         out.push_str(",\n  \"inline_updates\": [\n");
@@ -415,7 +461,15 @@ fn export_with_refs_and_executable(
     // 导出副本也用增量：保留源文件的对象流/外部注释结构。
     // 用户实测：全量重写 Adobe 的 PDF 后，Okular 另存会报“文件有问题”。
     if let Err(error) = run_child_refs(
-        executable, pdf, &temporary, items, updates, deletes, inline, true,
+        executable,
+        pdf,
+        &temporary,
+        items,
+        updates,
+        deletes,
+        inline,
+        &[],
+        true,
     ) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
@@ -437,6 +491,7 @@ fn run_child_refs(
     updates: &[RefUpdate],
     deletes: &[PdfObjectRef],
     inline: &InlineChanges,
+    styles: &[StyleUpdate],
     incremental: bool,
 ) -> Result<(), String> {
     let job_path = std::env::temp_dir().join(format!(
@@ -446,8 +501,17 @@ fn run_child_refs(
     ));
     crate::private_file::write(
         &job_path,
-        job_json_with_refs_and_inline(pdf, temporary, items, updates, deletes, inline, incremental)
-            .as_bytes(),
+        job_with_styles(
+            pdf,
+            temporary,
+            items,
+            updates,
+            deletes,
+            inline,
+            styles,
+            incremental,
+        )
+        .as_bytes(),
     )
     .map_err(|error| format!("写 job {} 失败：{error}", job_path.display()))?;
     let child = std::process::Command::new(executable)
@@ -508,6 +572,18 @@ pub fn stage_in_place_with_refs_and_inline(
     inline: &InlineChanges,
     expected_pages: u32,
 ) -> Result<PathBuf, String> {
+    stage_with_styles(pdf, items, updates, deletes, inline, &[], expected_pages)
+}
+
+pub(crate) fn stage_with_styles(
+    pdf: &Path,
+    items: &[ExportItem],
+    updates: &[RefUpdate],
+    deletes: &[PdfObjectRef],
+    inline: &InlineChanges,
+    styles: &[StyleUpdate],
+    expected_pages: u32,
+) -> Result<PathBuf, String> {
     let pdf = absolute_path(pdf)?;
     if !pdf.is_file() {
         return Err(format!("源文件不存在：{}", pdf.display()));
@@ -531,6 +607,7 @@ pub fn stage_in_place_with_refs_and_inline(
         updates,
         deletes,
         inline,
+        styles,
         true,
     ) {
         let _ = std::fs::remove_file(&temporary);

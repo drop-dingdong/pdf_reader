@@ -105,6 +105,9 @@ fn five_kinds_keep_properties_across_save_edit_and_reopen() {
             .unwrap();
         app.open(&copy, None);
         check_saved(&app, &styled);
+        for old in &edited {
+            assert_eq!(app.annotations.get(old.id).unwrap().pdf_ref, old.pdf_ref);
+        }
     }
 }
 
@@ -147,8 +150,15 @@ fn unchanged_body_and_id_cannot_hide_missing_style_or_geometry_updates() {
     let notes = persist::sidecar_path(&pdf);
     let initial = (fs::read(&pdf).unwrap(), fs::read(&notes).unwrap());
     assert!(app.restyle_annotation(old.id, Some([25, 100, 150]), Some(0.75), Some(3.0)));
-    // 模拟差分错误地保留原对象号，导致新样式未导出。另一条新增注释使读回照常执行。
-    app.annotations.get_mut(old.id).unwrap().pdf_ref = old.pdf_ref;
+    // 模拟错误地把当前样式当作已保存，导致差分遗漏。另一条新增注释使读回照常执行。
+    let baseline = app
+        .annotation_pdf
+        .styles
+        .insert(
+            old.id,
+            state::SavedStyle::of(app.annotations.get(old.id).unwrap()),
+        )
+        .unwrap();
     app.seed_ink_strokes(PageIndex::FIRST, 1, 2.0);
     let error = app.save_in_place_now().unwrap_err();
     assert!(error.contains("几何、样式"), "{error}");
@@ -157,7 +167,7 @@ fn unchanged_body_and_id_cannot_hide_missing_style_or_geometry_updates() {
         initial
     );
     assert!(app.is_dirty());
-    app.annotations.get_mut(old.id).unwrap().pdf_ref = None;
+    app.annotation_pdf.styles.insert(old.id, baseline);
     app.save_in_place_now().unwrap();
     assert_eq!(app.annotations.get(old.id).unwrap().color, [25, 100, 150]);
 }
@@ -471,6 +481,22 @@ fn reopen_restyle_probe() {
     let mut current = open("current");
     assert!(current.recolor_annotation(id(2), [255, 0, 255]));
     current.save_in_place_now().unwrap();
+    // 经真实写回子进程连续切换颜色和线宽，供独立引擎核对整理前后的结果。
+    for i in 0..10 {
+        let color = if i % 2 == 0 {
+            [15, 117, 200]
+        } else {
+            [255, 0, 255]
+        };
+        assert!(current.recolor_annotation(id(2), color));
+        assert!(current.restyle_annotation(
+            id(4),
+            Some(color),
+            None,
+            Some(if i % 2 == 0 { 1.0 } else { 6.0 })
+        ));
+        current.save_in_place_now().unwrap();
+    }
     drop(current);
     assert_eq!(
         open("current").annotations.get(id(2)).unwrap().color,

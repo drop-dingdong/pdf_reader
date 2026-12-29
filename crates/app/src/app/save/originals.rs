@@ -16,6 +16,14 @@ impl PdfReaderApp {
             .history
             .commands()
             .filter_map(|command| match command {
+                // 移动后的墨迹已脱离旧对象，撤销删除须使用移动后的几何。
+                AppEdit::DeleteAnnotation { annotation }
+                    if annotation.pdf_ref.is_none()
+                        && annotation.kind.ink().is_some()
+                        && state.styles.contains_key(&annotation.id) =>
+                {
+                    None
+                }
                 AppEdit::DeleteAnnotation { annotation } => Some(annotation.id),
                 _ => None,
             })
@@ -54,6 +62,7 @@ impl PdfReaderApp {
             removed.insert(
                 id,
                 RemovedOriginal {
+                    style: state.styles.get(&id).copied(),
                     entry,
                     body,
                     external: state.external_ids.contains(&id),

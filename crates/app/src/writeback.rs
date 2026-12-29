@@ -117,6 +117,15 @@ fn read_spec_mode(
         .field("incremental")
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
+    let mut meta = parse_meta(root);
+    if let Some(styles) = root.field("styles") {
+        if !incremental {
+            return Err("样式更新仅支持增量保存".into());
+        }
+        for item in styles.as_array().ok_or("styles 必须是数组")? {
+            meta.styles.push(parse_style(item)?);
+        }
+    }
     Ok((
         WritebackSpec {
             source,
@@ -127,8 +136,52 @@ fn read_spec_mode(
         },
         incremental,
         parse_inline(root)?,
-        parse_meta(root),
+        meta,
     ))
+}
+
+fn parse_style(item: &Json) -> Result<backend_pdfium::pdf_patch::StyleUpdate, String> {
+    let obj = item.as_object().ok_or("样式更新不是对象")?;
+    let unsigned = |key: &str| match obj.field(key) {
+        Some(Json::Unsigned(n)) => Ok(*n),
+        _ => Err(format!("样式更新缺少有效的 {key}")),
+    };
+    let scalar = |key: &str| {
+        obj.field(key)
+            .map(|v| v.as_number().ok_or("样式值不是数字"))
+            .transpose()
+    };
+    let mut color = None;
+    if let Some(v) = obj.field("color") {
+        let mut rgb = [0; 3];
+        let parts = v
+            .as_array()
+            .filter(|a| a.len() == 3)
+            .ok_or("无效的 RGB 颜色")?;
+        for (c, v) in rgb.iter_mut().zip(parts) {
+            *c = v
+                .as_i64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or("无效的颜色分量")?;
+        }
+        color = Some(rgb);
+    }
+    Ok(backend_pdfium::pdf_patch::StyleUpdate {
+        reference: PdfObjectRef {
+            num: unsigned("num")?.try_into().map_err(|_| "对象号越界")?,
+            gen: unsigned("gen")?.try_into().map_err(|_| "generation 越界")?,
+        },
+        page: unsigned("page")?.try_into().map_err(|_| "页码越界")?,
+        id: unsigned("id")?,
+        color,
+        opacity: scalar("opacity")?,
+        width: scalar("width")?,
+        modified: obj
+            .field("modified")
+            .and_then(Json::as_i64)
+            .filter(|v| (-62135596800..=253402300799).contains(v))
+            .ok_or("缺少有效修改时间")?,
+    })
 }
 
 fn parse_ref(value: &Json) -> Result<PdfObjectRef, String> {

@@ -119,7 +119,7 @@ impl PdfReaderApp {
             .unwrap_or_default()
     }
 
-    /// 正文与删除需要可靠的页索引。重建样式或移动只适用于本程序生成的几何。
+    /// 已有注释只有核验过原始外观后才能更新样式。
     pub(super) fn annotation_access(
         &self,
         annotation: &pdfcore::annotation::Annotation,
@@ -142,15 +142,20 @@ impl PdfReaderApp {
             && !state.external_ids.contains(&annotation.id)
             && !state.linked_ids.contains(&annotation.id)
             && !state.rich_text.contains(&annotation.id)
-            && !state.removed.contains_key(&annotation.id)
-            && annotation.extra_ink_strokes.is_empty();
+            && annotation.extra_ink_strokes.is_empty()
+            && match state.removed.get(&annotation.id) {
+                Some(removed) => removed.style.is_some(),
+                None => annotation.pdf_ref.is_none() || state.styles.contains_key(&annotation.id),
+            };
         AnnotationAccess {
             inline,
             readonly,
             body_error,
             delete_error,
             restyle,
-            move_ink: restyle && annotation.kind.ink().is_some(),
+            move_ink: restyle
+                && !state.removed.contains_key(&annotation.id)
+                && annotation.kind.ink().is_some(),
         }
     }
 
@@ -428,40 +433,42 @@ impl PdfReaderApp {
         opacity: Option<f32>,
         ink_width: Option<f32>,
     ) -> bool {
-        let Some(before) = self.annotations.get(id).cloned() else {
+        let Some(annotation) = self.annotations.get(id) else {
             return false;
         };
-        if !self.annotation_access(&before).restyle {
-            self.message = "此注释不支持修改样式".to_string();
+        if !self.annotation_access(annotation).restyle {
+            self.message = "此注释不支持修改样式".into();
             return false;
         }
-        // 墨迹线宽是 kind 的一部分：改它要重建 kind。
-        let mut kind = before.kind.clone();
-        if let (Some(width), AnnotationKind::Ink { points, .. }) = (ink_width, &before.kind) {
-            kind = AnnotationKind::Ink {
-                points: points.clone(),
-                width: width.clamp(0.5, 8.0),
-            };
+        let page = annotation.page;
+        let before = state::SavedStyle::of(annotation);
+        let mut after = before;
+        if let Some(rgb) = color {
+            after.color = rgb;
         }
-        let color = color.unwrap_or(before.color);
-        let opacity = opacity
-            .map(|value| value.clamp(0.1, 1.0))
-            .unwrap_or(before.opacity);
-        if color == before.color
-            && (opacity - before.opacity).abs() < f32::EPSILON
-            && kind == before.kind
+        if let Some(alpha) = opacity {
+            if !alpha.is_finite() {
+                return false;
+            }
+            after.opacity = alpha.clamp(0.1, 1.0);
+        }
+        if let Some(width) = ink_width {
+            if !width.is_finite() || before.width.is_none() {
+                return false;
+            }
+            after.width = Some(width.clamp(0.5, 8.0));
+        }
+        if before == after
+            || !self.apply_edit(
+                AppEdit::RestyleAnnotation {
+                    id,
+                    page,
+                    before,
+                    after,
+                },
+                true,
+            )
         {
-            return false;
-        }
-        // **保留同一个 id**：链接（pd-float://annotation/<id>）在改样式后仍然有效。
-        let mut after = before.clone();
-        after.kind = kind;
-        after.color = color;
-        after.opacity = opacity;
-        after.modified = Some(unix_now());
-        // 样式变了，写回必须重建对象；旧对象由 `deletes` 清理。
-        after.pdf_ref = None;
-        if !self.apply_edit(AppEdit::RestyleAnnotation { before, after }, true) {
             return false;
         }
         self.message = "已修改标注样式（Ctrl+Z 可撤销；外部注释暂不支持）".to_string();
@@ -567,7 +574,7 @@ impl PdfReaderApp {
                     }
                 });
             }
-            if current_width.is_some()
+            if access.move_ink
                 && ui
                     .button("移动（拖动）")
                     .on_hover_text("选中后直接拖动这条墨迹；Esc 取消")

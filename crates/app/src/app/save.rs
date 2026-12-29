@@ -434,32 +434,32 @@ impl PdfReaderApp {
         };
         let items = self.export_items()?;
         let new_count = items.len() + restored.len();
-        let updated = ref_updates.len() + inline.updates.len();
+        let styles = self.style_changes();
+        let updated = Self::update_count(&ref_updates, &styles) + inline.updates.len();
         let deleted = ref_deletes.len() + inline.deletes.len();
         // 即使原路径已经被替换，写回子进程和纯复制也只能使用本次打开的字节。
-        if restored.is_empty() {
-            pdf.write_pdf(&snapshot.bytes)?;
-        } else {
-            pdf.write_pdf(&backend_pdfium::pdf_patch::restore_annotations(
-                &snapshot.bytes,
-                &restored,
-            )?)?;
-        }
+        let restored_bytes = (!restored.is_empty())
+            .then(|| backend_pdfium::pdf_patch::restore_annotations(&snapshot.bytes, &restored))
+            .transpose()?;
+        let source_bytes = restored_bytes.as_deref().unwrap_or(&snapshot.bytes);
+        pdf.write_pdf(source_bytes)?;
         let expected = if !in_place
             && restored.is_empty()
             && items.is_empty()
+            && styles.is_empty()
             && ref_updates.is_empty()
             && ref_deletes.is_empty()
             && inline.is_empty()
         {
             snapshot.clone()
         } else {
-            let output = crate::export::stage_in_place_with_refs_and_inline(
+            let output = crate::export::stage_with_styles(
                 pdf.path(),
                 &items,
                 &ref_updates,
                 &ref_deletes,
                 &inline,
+                &styles,
                 pages,
             )?;
             pdf.use_temporary(output)?;
@@ -470,8 +470,26 @@ impl PdfReaderApp {
                     num: r.num,
                     gen: r.gen,
                 };
+            let base = if styles.is_empty() {
+                &*snapshot.bytes
+            } else {
+                if restored_bytes.is_some() {
+                    backend_pdfium::pdf_patch::verify_incremental(
+                        &snapshot.bytes,
+                        source_bytes,
+                        &[],
+                        &[],
+                        &Default::default(),
+                    )?;
+                }
+                backend_pdfium::pdf_patch::verify_style_prefix(
+                    source_bytes,
+                    &written.bytes,
+                    &styles,
+                )?
+            };
             backend_pdfium::pdf_patch::verify_incremental(
-                &snapshot.bytes,
+                base,
                 &written.bytes,
                 &ref_updates
                     .iter()

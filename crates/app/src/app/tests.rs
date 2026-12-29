@@ -773,6 +773,7 @@ mod annotation_body_tests {
             protection: Default::default(),
             reply_to: None,
             ink_width: None,
+            editable_style: false,
             hidden: false,
         };
         let readback = backend_pdfium::readback::Readback {
@@ -896,6 +897,9 @@ mod annotation_body_tests {
             annotation.pdf_ref = Some(old_ref);
         }
         app.annotation_pdf.opened_pdf_refs.insert(old_ref);
+        app.annotation_pdf
+            .styles
+            .insert(id, state::SavedStyle::of(app.annotations.get(id).unwrap()));
 
         let before = app.annotations.get(id).cloned().unwrap();
         let mut after = before.clone();
@@ -1020,6 +1024,9 @@ mod annotation_body_tests {
         }
         app.annotation_pdf.opened_pdf_refs.insert(reference);
         app.annotation_pdf.opened_id_by_ref.insert(reference, id);
+        app.annotation_pdf
+            .styles
+            .insert(id, state::SavedStyle::of(app.annotations.get(id).unwrap()));
 
         let before = app.annotations.get(id).cloned().unwrap();
         let mut after = before.clone();
@@ -1123,7 +1130,7 @@ mod annotation_body_tests {
     }
 
     #[test]
-    fn recoloring_saved_annotation_replaces_the_old_object() {
+    fn recoloring_saved_annotation_keeps_the_old_object() {
         let mut app = app();
         assert!(app.add_annotation(
             PageIndex::FIRST,
@@ -1137,12 +1144,21 @@ mod annotation_body_tests {
             annotation.pdf_ref = Some(reference);
         }
         app.annotation_pdf.opened_pdf_refs.insert(reference);
+        app.annotation_pdf.styles.insert(
+            old_id,
+            state::SavedStyle::of(app.annotations.get(old_id).unwrap()),
+        );
         assert!(app.recolor_annotation(old_id, [70, 180, 90]));
         let current = app.annotations.iter().next().expect("新注释");
         assert_eq!(current.color, [70, 180, 90]);
-        assert_eq!(current.pdf_ref, None, "改色必须重新生成对象");
-        let (_, deletes) = app.pdf_ref_changes();
-        assert!(deletes.contains(&reference), "旧对象应进入 deletes");
+        assert_eq!(current.pdf_ref, Some(reference));
+        let (body, deletes) = app.pdf_ref_changes();
+        assert!(deletes.is_empty() && body.is_empty());
+        let styles = app.style_changes();
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].color, Some(current.color));
+        app.undo_edit();
+        assert!(app.style_changes().is_empty());
     }
 
     #[test]
@@ -3226,6 +3242,7 @@ mod external_annotation_tests {
                     protection: Default::default(),
                     reply_to: None,
                     ink_width: None,
+                    editable_style: false,
                     hidden: false,
                 },
             )

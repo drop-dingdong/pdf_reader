@@ -4,6 +4,7 @@ use super::*;
 
 use crate::view::{float_size_for_body, FLOAT_TITLE_HEIGHT};
 use eframe::egui;
+use pdfcore::annotation::AnnotationKind;
 
 impl PdfReaderApp {
     /// 应用一条编辑（`record = true` 时同时记入历史）。
@@ -30,10 +31,10 @@ impl PdfReaderApp {
                     && self.annotations.get(annotation.id).is_none()
             }
             AppEdit::DeleteAnnotation { annotation } => self.annotation_deletable(annotation.id),
-            AppEdit::RestyleAnnotation { before, .. } => self
+            AppEdit::RestyleAnnotation { id, page, .. } => self
                 .annotations
-                .get(before.id)
-                .is_some_and(|a| self.annotation_access(a).restyle),
+                .get(*id)
+                .is_some_and(|a| a.page == *page && self.annotation_access(a).restyle),
             AppEdit::MoveAnnotation { before, .. } => self
                 .annotations
                 .get(before.id)
@@ -90,20 +91,17 @@ impl PdfReaderApp {
                 // 关闭这条注释的正文浮窗（不会碰 CustomPreview）
                 self.remove_owner_floats(FloatOwner::Annotation(annotation.id));
             }
-            AppEdit::RestyleAnnotation { before, after } => {
-                self.annotations.remove(before.id);
-                self.annotations.insert(after.clone());
-                for window in &mut self.floats {
-                    if window.owner == FloatOwner::Annotation(before.id) {
-                        window.owner = FloatOwner::Annotation(after.id);
-                    }
-                }
-                if let Some(reference) = after.pdf_ref {
-                    if !self.annotation_pdf.opened_pdf_refs.contains(&reference) {
-                        if let Some(restored) = self.annotations.get_mut(after.id) {
-                            restored.pdf_ref = None;
-                        }
-                    }
+            AppEdit::RestyleAnnotation { id, after, .. } => {
+                let Some(current) = self.annotations.get_mut(*id) else {
+                    return false;
+                };
+                current.color = after.color;
+                current.opacity = after.opacity;
+                current.modified = Some(unix_now());
+                if let (AnnotationKind::Ink { width, .. }, Some(next)) =
+                    (&mut current.kind, after.width)
+                {
+                    *width = next;
                 }
             }
             AppEdit::MoveAnnotation { before, after } => {
@@ -289,7 +287,14 @@ impl PdfReaderApp {
         let inverse = match entry.command {
             AppEdit::AddAnnotation { annotation } => AppEdit::DeleteAnnotation { annotation },
             AppEdit::DeleteAnnotation { annotation } => AppEdit::AddAnnotation { annotation },
-            AppEdit::RestyleAnnotation { before, after } => AppEdit::RestyleAnnotation {
+            AppEdit::RestyleAnnotation {
+                id,
+                page,
+                before,
+                after,
+            } => AppEdit::RestyleAnnotation {
+                id,
+                page,
                 before: after,
                 after: before,
             },

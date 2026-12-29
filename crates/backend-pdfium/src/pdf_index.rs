@@ -124,6 +124,8 @@ pub struct PageAnnot {
     pub protection: AnnotationProtection,
     /// 回复或分组指向的原注释。
     pub reply_to: Option<PdfObjectRef>,
+    /// 样式字段和外观能否按本程序的格式更新。仍需核对权限、身份及关联。
+    pub editable_style: bool,
     /// Hidden/NoView 等不显示标志。
     pub hidden: bool,
 }
@@ -213,6 +215,18 @@ impl<'a> ObjectIndex<'a> {
             size,
             startxref: directory.startxref,
         })
+    }
+
+    pub(crate) fn object_body(&self, r: PdfObjectRef) -> Option<&[u8]> {
+        let Entry::InFile { gen, offset } = *self.directory.as_ref().ok()?.entries.get(&r.num)?
+        else {
+            return None;
+        };
+        if r.gen != gen {
+            return None;
+        }
+        let start = crate::pdf_compact::object_body_start(self.pdf, r.num, gen, offset).ok()?;
+        self.pdf.get(start..)
     }
 
     pub(crate) fn bytes(&self) -> &'a [u8] {
@@ -432,7 +446,8 @@ fn annotation_entry(
     } else {
         None
     };
-    Ok(PageAnnot {
+    let mut entry = PageAnnot {
+        editable_style: false,
         rich_stream_start,
         ink_width,
         rich_text,
@@ -444,7 +459,11 @@ fn annotation_entry(
         popup,
         hidden: flags & (2 | 32) != 0,
         marker,
-    })
+    };
+    if marker.is_some() && reference.is_some() && entry.visible_supported() {
+        entry.editable_style = crate::pdf_patch::editable_style(index, &entry, dict, &entries);
+    }
+    Ok(entry)
 }
 
 /// 缺失或不支持的样式保留 PDFium 的回退值。只读直接数值，不扫描嵌套键。

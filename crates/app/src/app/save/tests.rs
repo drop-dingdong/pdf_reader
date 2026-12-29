@@ -2,6 +2,7 @@ mod batch;
 mod identity;
 mod integrity;
 mod permissions;
+mod restyle;
 use super::*;
 use crate::app::replay::samples::Sample;
 use std::fs;

@@ -46,8 +46,26 @@ pub(super) struct RuntimeState {
     pub(super) last_visible: Vec<PageIndex>,
 }
 
+/// 与当前文档快照绑定。只存可变样式，不在历史之外复制笔迹或正文。
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct SavedStyle {
+    pub(super) color: [u8; 3],
+    pub(super) opacity: f32,
+    pub(super) width: Option<f32>,
+}
+impl SavedStyle {
+    pub(super) fn of(a: &pdfcore::annotation::Annotation) -> Self {
+        Self {
+            color: a.color,
+            opacity: a.opacity,
+            width: a.kind.ink().map(|(_, width)| width),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct RemovedOriginal {
+    pub(super) style: Option<SavedStyle>,
     pub(super) entry: backend_pdfium::pdf_patch::RemovedAnnotation,
     pub(super) body: Option<String>,
     pub(super) external: bool,
@@ -170,6 +188,8 @@ pub(super) struct AnnotationPdfState {
     pub(super) rich_previews: std::collections::HashMap<AnnotationId, RichPreview>,
     /// 打开时 PDF 里所有支持注释的对象号（用于计算待删除集合）。
     pub(super) opened_pdf_refs: std::collections::BTreeSet<pdfcore::annotation::PdfObjectRef>,
+    /// 仅记录外观核验通过且身份唯一的自有注释。
+    pub(super) styles: std::collections::HashMap<AnnotationId, SavedStyle>,
     /// 打开时每个对象号的正文（用于外部注释正文差分）。
     pub(super) opened_pdf_bodies:
         std::collections::HashMap<pdfcore::annotation::PdfObjectRef, Option<String>>,
