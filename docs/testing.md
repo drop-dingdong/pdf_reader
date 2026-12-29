@@ -547,13 +547,40 @@ python3 -B scripts/check-annotation-restyle.py --export restyle-results
 ## 24. 已有回复的讨论串
 
 1. **多级讨论和链接**。打开[多级样本](../test_samples/annotation-threads.pdf)，开启 Markdown。首行高亮旁应显示 `+5`，点击后在一个浮窗中看到父项与回复。折叠 Alex 的第一条回复，点击父项的 `Jump to the final check`，分支应展开并滚动到 `Boundary check`，短暂突出该条。点击页面中段下划线应复用同一浮窗并定位 Sam 的回复。底部独立便签应另开一个浮窗。侧栏搜索 `Boundary check` 应仅计一次匹配，同时列出上级。
-2. **分离和重叠**。打开[分离样本](../test_samples/annotation-restyle-before.pdf)，05 原位置应无独立图标，01 的讨论串中能找到它。若有 Acrobat 返存件，点击 01 高亮与「保留回复」重合处，应打开同一讨论串，原来独立的 05 仍可单独打开。两种情况下都可双击回复或点「编辑」确认编辑对象，再取消。阅读、定位、折叠和取消均不产生未保存标记。
+2. **分离和重叠**。打开[分离样本](../test_samples/annotation-restyle-before.pdf)，05 原位置应无独立图标，01 的讨论串中能找到它。若有 Acrobat 返存件，点击 01 高亮与「保留回复」重合处，应打开同一讨论串，原来独立的 05 仍可单独打开。两种情况下都可双击回复或点铅笔图标确认编辑对象，再取消。阅读、定位、折叠和取消均不产生未保存标记。
 
 自动测试覆盖实际鼠标事件、回复草稿、跨保存撤销、断链、分组和循环。Acrobat 返存件不随仓库提供，可另用本地文件执行附加测试。测试仅读取临时副本。
 
 ```bash
 PDF_READER_ACROBAT_THREAD=/path/to/tmp_adobe_change-1.pdf cargo test -p app --lib overlapping_acrobat_reply -- --ignored
 ```
+
+## 25. 讨论串布局与返存检查
+
+### 讨论串布局
+
+在本阅读器打开 A，点击高亮旁的 `+5`。从默认宽度缩到最窄，再拉宽，分别检查 Markdown 开启和关闭时的效果。各级作者紧跟色点，铅笔、链接、更多菜单按列右对齐，正文换行后末尾可见。第三级与第四级允许同一缩进。点击最后一条 Lin 回复的铅笔应打开含 `Boundary check` 的正文，取消后点该条链接图标，复制的链接应以 `/1700000000000105` 结束。阅读、复制与取消不产生未保存标记。
+
+### 对照样本
+
+编号采用注释标识末两位。01 是 Lin 的高亮，02 至 05 是文字回复，06 是 Sam 的下划线回复，07 是位于「03 / INDEPENDENT NOTE」旁的独立便签。箭头从父项指向回复。
+
+| 样本 | 文字回复位置 | 关联关系 |
+|---|---|---|
+| [A 重叠](../test_samples/annotation-threads.pdf) | 四个图标重叠于 01 | 01 → 02 → 03 → 04 → 05，01 → 06 |
+| [B 分离](../test_samples/annotation-threads-separated.pdf) | 页底标号 02 至 05 旁各一个 | 与 A 相同 |
+| [C 平级和多级](../test_samples/annotation-threads-siblings.pdf) | 与 B 相同 | 01 → 02 → 03，01 → 04 → 05，01 → 06 |
+
+- 在 Firefox、Evince 或 Chromium 中可用 B 对照 A，观察分开后能否分别点开四条回复。只记录实际可访问的内容。本阅读器仍将它们收进高亮的讨论串。
+- **返存优先用 C**。每款阅读器从全新副本开始。仅将 07 的正文 `Independent note. No parent.` 全选替换为 `Checked`，保存为独立 PDF。不要打印为 PDF 或扁平化。保留仓库原件。若阅读器禁止编辑，记录版本和限制即可。
+- 核对 Acrobat、Foxit、Okular 的返存件，可一次传入同一样本的多份文件。使用 Python 3 和 PyMuPDF 1.24.3 以上版本。脚本仅读取文件。
+
+```bash
+python3 scripts/check-annotation-threads.py C acrobat.pdf foxit.pdf okular.pdf
+python3 scripts/test_annotation_threads.py
+```
+
+第一行只填已有的返存件。若用其他样本，把 C 改为对应字母。第二行独立运行脚本自测。检查器按 `/NM` 配对，核对类型、`/Contents`（统一换行）、作者、`/IRT` 和普通回复类型。允许对象号重排、缺省的 `/RT /R` 和附加弹窗。07 作者变化或矩形偏差超过 0.5 点只提示。其他所检字段差异返回非零退出码。检查范围不含富文本样式、外观流和客户端的可见性。反馈时附阅读器版本和输出即可。
 
 ## 数据保存的连续操作验收
 

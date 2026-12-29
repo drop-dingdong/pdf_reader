@@ -39,7 +39,7 @@ impl PdfReaderApp {
                 .id_salt("posts")
                 .auto_shrink([false, false])
                 .scroll_source(source)
-                .show(ui, |ui| {
+                .show_viewport(ui, |ui, viewport| {
                     // 菜单可以删除当前回复，先快照可见 ID，下一帧再排版新的层级。
                     let ids: Vec<_> = self.threads.displayed(root).collect();
                     for id in ids {
@@ -47,6 +47,8 @@ impl PdfReaderApp {
                             continue;
                         };
                         ui.push_id(id.get(), |ui| {
+                            // 子控件可能撑宽父布局。每条都从同一个可视宽度开始。
+                            ui.set_width(viewport.width().min(area.width()));
                             self.draw_post(ui, window, id, node, &palette)
                         });
                         if id == root {
@@ -100,39 +102,34 @@ impl PdfReaderApp {
                 let can_edit = self.annotation_body_editable(id) && self.editing_body.is_none();
                 let content = self.annotation_float_content(a);
                 let [r, g, b] = a.color;
-                let mut edit = false;
-                let heading = ui
-                    .horizontal(|ui| {
-                        let (dot, _) = ui.allocate_exact_size(egui::vec2(9., 14.), Sense::hover());
-                        ui.painter().circle(
-                            dot.center(),
-                            3.5,
-                            Color32::from_rgb(r, g, b),
-                            Stroke::new(0.6, palette.muted),
-                        );
-                        let author = if author.trim().is_empty() {
-                            "未署名"
-                        } else {
-                            &author
-                        };
-                        let author_width = (ui.available_width()
-                            - if node.parent.is_none() { 0. } else { 65. })
-                        .max(20.);
-                        let label = egui::Label::new(RichText::new(author).strong().size(12.))
-                            .truncate()
-                            .halign(Align::Min);
-                        ui.add_sized([author_width, 17.], label)
-                            .on_hover_text(format!("{author}\n注释 ID #{}", id.get()));
-                        if node.parent.is_some() {
-                            edit = ui
-                                .add_enabled(can_edit, egui::Button::new("编辑").small())
-                                .on_hover_text("编辑此条回复的正文")
-                                .clicked();
-                            ui.menu_button("⋯", |ui| self.annotation_context_menu(ui, id));
-                        }
-                    })
-                    .response
-                    .rect;
+                let (heading, _) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.), Sense::hover());
+                let dot = heading.left_center() + egui::vec2(4.5, 0.);
+                ui.painter().circle(
+                    dot,
+                    3.5,
+                    Color32::from_rgb(r, g, b),
+                    Stroke::new(0.6, palette.muted),
+                );
+
+                let mut author_rect = heading;
+                author_rect.min.x += 13.;
+                let edit = node.parent.is_some()
+                    && self.reply_actions(ui, id, &mut author_rect, can_edit, palette);
+                let author = if author.trim().is_empty() {
+                    "未署名"
+                } else {
+                    &author
+                };
+                if author_rect.width() > 0. {
+                    ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(author_rect)
+                            .layout(egui::Layout::left_to_right(Align::Center)),
+                    )
+                    .add(egui::Label::new(RichText::new(author).strong().size(12.)).truncate())
+                    .on_hover_text(format!("{author}\n注释 ID #{}", id.get()));
+                }
                 if self.threads.scroll_to == Some(id) {
                     ui.scroll_to_rect(heading, Some(Align::Center));
                     self.threads.scroll_to = None;
@@ -162,7 +159,10 @@ impl PdfReaderApp {
                     }
                 });
                 let body = ui
-                    .scope(|ui| self.draw_post_body(ui, window, content, palette))
+                    .scope(|ui| {
+                        ui.set_width(heading.width());
+                        self.draw_post_body(ui, window, content, palette)
+                    })
                     .response;
                 let double_click = body.contains_pointer()
                     && ui.input(|input| {
@@ -198,6 +198,69 @@ impl PdfReaderApp {
                 Stroke::new(1.5, palette.border),
             );
         }
+    }
+
+    fn reply_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: AnnotationId,
+        author_rect: &mut egui::Rect,
+        can_edit: bool,
+        palette: &FloatPalette,
+    ) -> bool {
+        // 从右侧依次分配三枚固定大小的图标。字号和按钮内边距都不影响正文宽度。
+        let uri = self.annotation_link_uri(id);
+        let editing = self.editing_body.is_some();
+        let mut action = |icon, enabled: bool, hint: &str| {
+            let center = author_rect.right_center() - egui::vec2(10., 0.);
+            author_rect.max.x -= 21.;
+            let rect = egui::Rect::from_center_size(center, EVec2::splat(18.));
+            let sense = if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let response = ui.interact(rect, ui.make_persistent_id(icon), sense);
+            let color = if !enabled {
+                palette.muted
+            } else if response.hovered() {
+                palette.icon_hover
+            } else {
+                palette.icon
+            };
+            self.paint_icon(ui, icon, center, 13., color);
+            response.on_hover_text(hint)
+        };
+        let menu = action(icons::Icon::More, true, "此条回复的其他操作");
+        let copy = action(
+            icons::Icon::Link,
+            uri.is_some(),
+            if uri.is_some() {
+                "复制此条回复的引用链接"
+            } else {
+                "外部注释默认不可引用（可在 ? 中开启跨会话外部注释链接）"
+            },
+        );
+        let edit = action(
+            icons::Icon::Edit,
+            can_edit,
+            if can_edit {
+                "编辑此条回复的正文"
+            } else if editing {
+                "请先结束当前编辑"
+            } else {
+                "此条回复的正文不可编辑"
+            },
+        )
+        .clicked();
+        if copy.clicked() {
+            if let Some(uri) = uri {
+                ui.ctx().copy_text(uri);
+                self.message = "已复制回复引用链接，可粘到正文".into();
+            }
+        }
+        egui::Popup::menu(&menu).show(|ui| self.annotation_context_menu(ui, id));
+        edit
     }
 
     fn draw_post_body(

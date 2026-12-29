@@ -227,6 +227,7 @@ fn thread_buttons_and_double_click_target_the_reply() {
         let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850., 600.));
         app.open_annotation_note(ROOT, egui::pos2(30., 40.));
         let mut time = 0.;
+        let mut copied = Vec::new();
         let mut frame = |app: &mut PdfReaderApp, events| {
             time += 0.04;
             let input = egui::RawInput {
@@ -240,14 +241,30 @@ fn thread_buttons_and_double_click_target_the_reply() {
                 app.draw_floats(ui, canvas);
                 app.detect_body_double_click(ui);
             });
+            for command in &out.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copied.push(text.clone());
+                }
+            }
             let mut labels = HashMap::new();
+            let mut actions = Vec::new();
             for s in &out.shapes {
+                if let egui::Shape::Mesh(mesh) = &s.shape {
+                    let rect = mesh.calc_bounds();
+                    if rect.top() > app.floats[0].rect.top() + crate::view::FLOAT_TITLE_HEIGHT {
+                        actions.push(rect.center());
+                    }
+                }
                 if let egui::Shape::Text(t) = &s.shape {
                     let p = t.pos + t.galley.size() * 0.5;
                     if s.clip_rect.contains(p) {
                         labels.insert(t.galley.text().to_owned(), p);
                     }
                 }
+            }
+            actions.sort_by(|a, b| a.x.total_cmp(&b.x));
+            for (name, pos) in ["铅笔", "链接", "更多"].into_iter().zip(actions) {
+                labels.insert(name.to_owned(), pos);
             }
             out.drop_without_applying_deltas();
             labels
@@ -283,12 +300,14 @@ fn thread_buttons_and_double_click_target_the_reply() {
         assert!(app.threads.folded.contains(&ROOT));
         click(app, "1 条回复", 1);
         assert!(!app.threads.folded.contains(&ROOT));
-        click(app, "编辑", 1);
+        click(app, "链接", 1);
+        click(app, "铅笔", 1);
         assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
         app.editing_body = None;
         app.markdown_floats = false;
         // 上一组操作距双击需超过 egui 的连击判定时间。
         click(app, "External 05", 2);
+        assert_eq!(copied, [app.annotation_link_uri(NOTE).unwrap()]);
         assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
         assert!(!app.is_dirty());
     });
@@ -354,4 +373,127 @@ fn nested_pdf_scrolls_to_linked_reply_and_keeps_other_marks_independent() {
         assert_eq!(app.floats.len(), 2);
         assert!(!app.is_dirty());
     });
+}
+
+#[test]
+fn thread_layout_stays_within_viewport() {
+    with_pdf(
+        include_bytes!("../../../../../test_samples/annotation-threads.pdf"),
+        |app| {
+            let ctx = egui::Context::default();
+            let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850., 1900.));
+            app.open_annotation_note(AnnotationId(1_700_000_000_000_101), egui::pos2(30., 40.));
+            app.annotations
+                .get_mut(AnnotationId(1_700_000_000_000_106))
+                .unwrap()
+                .author = Some("Sam with an unusually long name ".repeat(4));
+            // 增大按钮内边距，复现窄预留宽度被撑开后右边界逐条漂移。
+            for width in [360., 160., 220., 480.] {
+                for md in [true, false] {
+                    app.markdown_floats = md;
+                    app.floats[0].rect.set_width(width);
+                    app.floats[0].rect.set_height(1800.);
+                    for i in 0..4 {
+                        let out = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(canvas),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                ui.spacing_mut().button_padding.x = 11.;
+                                app.draw_floats(ui, canvas)
+                            },
+                        );
+                        if i == 3 {
+                            let area = floats::float_body_rect(app.floats[0].rect)
+                                .shrink2(egui::vec2(8., 7.));
+                            let mut icons = Vec::new();
+                            let mut authors = Vec::new();
+                            let mut last_body = false;
+                            for shape in &out.shapes {
+                                match &shape.shape {
+                                    egui::Shape::Text(t) if t.pos.y > area.top() => {
+                                        let text = t.galley.text();
+                                        assert!(
+                                            t.pos.x + t.galley.size().x <= area.right() + 0.5,
+                                            "宽 {width}，Markdown {md}，正文越界 {text}"
+                                        );
+                                        if text.starts_with("Sam") {
+                                            assert!(t.galley.elided);
+                                            assert!(
+                                                t.pos.x + t.galley.size().x <= area.right() - 64.
+                                            );
+                                        }
+                                        if matches!(text, "Lin" | "Alex") || text.starts_with("Sam")
+                                        {
+                                            authors.push(t.pos.x);
+                                        }
+                                        last_body |= text.contains("Boundary check");
+                                    }
+                                    egui::Shape::Mesh(mesh)
+                                        if mesh.calc_bounds().top() > area.top() =>
+                                    {
+                                        let rect = mesh.calc_bounds();
+                                        assert!(area.contains_rect(rect));
+                                        icons.push(rect.center().x);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            assert!(last_body);
+                            assert_eq!(authors.len(), 6);
+                            assert_eq!(authors[3], authors[4]);
+                            assert!((authors[0] - area.left() - 18.).abs() < 1.);
+                            assert_eq!(icons.len(), 15);
+                            for row in icons.as_chunks::<3>().0 {
+                                assert_eq!(row, &icons[..3]);
+                            }
+                        }
+                        out.drop_without_applying_deltas();
+                    }
+                }
+            }
+        },
+    )
+}
+
+#[test]
+fn separated_and_sibling_replies_survive_an_independent_note_edit() {
+    const SEPARATED: &[u8] =
+        include_bytes!("../../../../../test_samples/annotation-threads-separated.pdf");
+    const SIBLINGS: &[u8] =
+        include_bytes!("../../../../../test_samples/annotation-threads-siblings.pdf");
+    let [root, first, second, third, last, line, note] =
+        [1, 2, 3, 4, 5, 6, 7].map(|i| AnnotationId(1_700_000_000_000_100 + i));
+    for (sample, parent) in [(SEPARATED, second), (SIBLINGS, root)] {
+        with_pdf(sample, |app| {
+            let check = |app: &PdfReaderApp| {
+                assert_eq!(
+                    app.threads.group(root),
+                    [root, first, second, third, last, line]
+                );
+                for (id, p) in [
+                    (first, root),
+                    (second, first),
+                    (third, parent),
+                    (last, third),
+                    (line, root),
+                ] {
+                    assert_eq!(app.threads.node(id).unwrap().parent, Some(p));
+                }
+                assert!(app.threads.node(note).is_none());
+            };
+            check(app);
+            let owner = FloatOwner::Annotation(note);
+            assert!(app.commit_body_edit(owner, "Checked"));
+            if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_some() {
+                app.save_in_place_now().unwrap();
+                let mut reopened = reader();
+                reopened.open(app.document_path.as_ref().unwrap(), None);
+                assert!(reopened.error.is_none(), "{:?}", reopened.error);
+                assert_eq!(reopened.body_source(owner), Some("Checked"));
+                check(&reopened);
+            }
+        });
+    }
 }
