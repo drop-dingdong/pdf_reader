@@ -103,10 +103,10 @@ impl Header {
         let Some(id) = annotation else { return };
         let pos = title.hover_pos();
         if pos.is_some_and(|p| self.text.contains(p)) {
-            title.on_hover_text(format!("{value}\n注释 ID：{}", id.get()));
+            title.float_hint(format!("{value}\n注释 ID：{}", id.get()));
         } else if let (Some(badge), Some(status)) = (self.badge, status) {
             if pos.is_some_and(|p| badge.contains(p)) {
-                title.on_hover_text(status.tooltip);
+                title.float_hint(status.tooltip);
             }
         }
         if let (Some(badge), Some(status)) = (self.badge, status) {
@@ -300,5 +300,94 @@ mod tests {
         assert_eq!(status.icon, icons::Icon::Warning);
         assert!(status.tooltip.contains("只读"));
         assert!(!app.changes().pdf);
+    }
+
+    #[test]
+    fn float_hint_contrasts_with_clicked_menu_in_both_themes() {
+        // 弹层带阴影时，egui 会将阴影和背景组成一个 Shape::Vec。
+        fn background(shape: &egui::Shape, center: egui::Pos2) -> Option<Color32> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|s| background(s, center)),
+                egui::Shape::Rect(r) if r.rect.contains(center) && r.fill.a() == 255 => {
+                    Some(r.fill)
+                }
+                _ => None,
+            }
+        }
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(theme);
+            let mut cursor = egui::Pos2::ZERO;
+            let mut hint_fill = None;
+            for step in 0..18 {
+                let mut events = vec![];
+                if step == 1 {
+                    events.push(egui::Event::PointerMoved(cursor));
+                }
+                if matches!(step, 10 | 11) {
+                    events.push(egui::Event::PointerButton {
+                        pos: cursor,
+                        button: egui::PointerButton::Primary,
+                        pressed: step == 10,
+                        modifiers: Default::default(),
+                    });
+                }
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(850., 600.),
+                        )),
+                        time: Some(step as f64 * 0.2),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let button = ui.button("⋯").float_hint("Hover hint");
+                        cursor = button.rect.center();
+                        egui::Popup::menu(&button).show(|ui| {
+                            ui.label("Click menu");
+                        });
+                    },
+                );
+                if step == 9 || step == 17 {
+                    let label = if step == 9 {
+                        "Hover hint"
+                    } else {
+                        "Click menu"
+                    };
+                    let text = out
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                            _ => None,
+                        })
+                        .expect(label);
+                    let center = text.pos + text.galley.size() * 0.5;
+                    let fill = out
+                        .shapes
+                        .iter()
+                        .rev()
+                        .find_map(|s| background(&s.shape, center))
+                        .expect("背景色");
+                    if step == 9 {
+                        let ink = text.galley.job.sections[0].format.color;
+                        assert!((fill.intensity() - ink.intensity()).abs() > 0.5);
+                        hint_fill = Some(fill);
+                    } else {
+                        assert_eq!(fill, ctx.global_style().visuals.window_fill());
+                        assert!((fill.intensity() - hint_fill.unwrap().intensity()).abs() > 0.5);
+                        assert!(
+                            (float_palette(theme == egui::Theme::Dark).bg.intensity()
+                                - hint_fill.unwrap().intensity())
+                            .abs()
+                                > 0.5
+                        );
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+        }
     }
 }

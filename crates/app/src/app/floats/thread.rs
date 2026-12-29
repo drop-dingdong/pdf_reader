@@ -128,7 +128,7 @@ impl PdfReaderApp {
                             .layout(egui::Layout::left_to_right(Align::Center)),
                     )
                     .add(egui::Label::new(RichText::new(author).strong().size(12.)).truncate())
-                    .on_hover_text(format!("{author}\n注释 ID #{}", id.get()));
+                    .float_hint(format!("{author}\n注释 ID #{}", id.get()));
                 }
                 if self.threads.scroll_to == Some(id) {
                     ui.scroll_to_rect(heading, Some(Align::Center));
@@ -144,7 +144,7 @@ impl PdfReaderApp {
                         let short: String = name.chars().take(10).collect();
                         if ui
                             .link(RichText::new(format!("回复 {short}")).size(11.))
-                            .on_hover_text("定位到上级注释")
+                            .float_hint("定位到上级注释")
                             .clicked()
                         {
                             self.threads.reveal(parent, now + ANNOTATION_FOCUS);
@@ -155,7 +155,7 @@ impl PdfReaderApp {
                     }
                     if let Some(status) = status {
                         ui.label(RichText::new(status.label).size(11.).color(palette.muted))
-                            .on_hover_text(status.tooltip);
+                            .float_hint(status.tooltip);
                     }
                 });
                 let body = ui
@@ -229,7 +229,7 @@ impl PdfReaderApp {
                 palette.icon
             };
             self.paint_icon(ui, icon, center, 13., color);
-            response.on_hover_text(hint)
+            response.float_hint(hint)
         };
         let menu = action(icons::Icon::More, true, "此条回复的其他操作");
         let copy = action(

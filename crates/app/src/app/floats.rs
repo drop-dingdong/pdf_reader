@@ -12,6 +12,38 @@ use crate::view::{
 use eframe::egui;
 use egui::{Color32, CornerRadius, Id, Sense, Stroke, StrokeKind, Vec2 as EVec2};
 
+/// 只给浮窗里的悬停说明换色。点击展开的菜单和编辑器仍用当前主题。
+trait FloatHint {
+    fn float_hint(self, text: impl AsRef<str>) -> Self;
+}
+
+impl FloatHint for egui::Response {
+    fn float_hint(self, text: impl AsRef<str>) -> Self {
+        let text = text.as_ref();
+        let response = self.accessible_name(text);
+        let mut hint = egui::Tooltip::for_enabled(&response);
+        if hint.popup.is_open() {
+            let style = response.ctx.global_style();
+            let (fill, ink) = if style.visuals.dark_mode {
+                (
+                    Color32::from_rgb(185, 207, 227),
+                    Color32::from_rgb(20, 32, 46),
+                )
+            } else {
+                (Color32::from_rgb(43, 61, 81), Color32::WHITE)
+            };
+            hint.popup = hint
+                .popup
+                .frame(egui::Frame::popup(&style).fill(fill).stroke(Stroke::NONE));
+            hint.show(|ui| {
+                ui.set_max_width(ui.spacing().tooltip_width);
+                ui.label(egui::RichText::new(text).color(ink));
+            });
+        }
+        response
+    }
+}
+
 /// 指针是否落在画布之上的窗口/弹层（而不是画布本层）。
 ///
 /// 不用 `Context::is_pointer_over_egui()`：它按"root Ui 剩余可用矩形"判断，
@@ -672,7 +704,7 @@ impl PdfReaderApp {
             } else {
                 palette.muted
             };
-            if interactive && close_response.on_hover_text("关闭浮窗").clicked() {
+            if interactive && close_response.float_hint("关闭浮窗").clicked() {
                 close = Some(id);
             }
 
@@ -806,7 +838,7 @@ impl PdfReaderApp {
                 self.paint_icon(ui, icons::Icon::Edit, edit_center, 13.0, edit_color);
                 if interactive
                     && edit_response
-                        .on_hover_text(if thread.is_some() {
+                        .float_hint(if thread.is_some() {
                             "编辑父注释正文"
                         } else {
                             "编辑正文"
@@ -832,7 +864,7 @@ impl PdfReaderApp {
                     palette.icon
                 };
                 self.paint_icon(ui, icons::Icon::Link, center, 13.0, color);
-                if interactive && response.on_hover_text("复制引用链接").clicked() {
+                if interactive && response.float_hint("复制引用链接").clicked() {
                     ui.ctx().copy_text(uri);
                     self.message = "已复制引用链接，可粘到正文".to_string();
                 }
@@ -849,7 +881,7 @@ impl PdfReaderApp {
                     palette.icon
                 };
                 self.paint_icon(ui, icons::Icon::Goto, center, 13.0, color);
-                if interactive && response.on_hover_text("跳到来源页/位置").clicked() {
+                if interactive && response.float_hint("跳到来源页/位置").clicked() {
                     self.commands.push(ViewerCommand::GoToPage(page));
                     self.commands
                         .push(ViewerCommand::CenterOnPagePoint { page, point });
@@ -876,7 +908,7 @@ impl PdfReaderApp {
                     palette.icon
                 };
                 self.paint_icon(ui, icons::Icon::ImageRef, center, 13.0, color);
-                if interactive && response.on_hover_text("复制 Markdown 图片引用").clicked() {
+                if interactive && response.float_hint("复制 Markdown 图片引用").clicked() {
                     ui.ctx().copy_text(uri);
                     self.message = "已复制图片引用，可粘到正文".to_string();
                 }
@@ -905,7 +937,7 @@ impl PdfReaderApp {
                             };
                             self.paint_icon(ui, icons::Icon::ImageRef, center, 13.0, color);
                             if interactive
-                                && response.on_hover_text("复制 Markdown 图片引用").clicked()
+                                && response.float_hint("复制 Markdown 图片引用").clicked()
                             {
                                 ui.ctx().copy_text(uri);
                                 self.message = "已复制图片引用，可粘到正文".to_string();

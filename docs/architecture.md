@@ -346,6 +346,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-86 | [讨论串](../crates/app/src/app/threads.rs)只用核验后的对象引用绑定同页普通回复。按根展开，环、断链、分组和不明关系不隐藏。仅文字回复用上级标记定位，绘制和命中一致，PDF 几何不变 | `grouped_notes_are_not_replies`、`nested_geometry_stays_visible_and_cycles_or_missing_parents_fall_back`、`separated_reply_hidden_on_page_searchable_and_linked_in_one_window` |
 | INV-87 | 每串复用一个根浮窗，各条正文、权限、链接、编辑草稿和撤销保持各自的 ID。搜索与链接可展开祖先并定位，切换文档清空讨论串状态 | `nested_pdf_scrolls_to_linked_reply_and_keeps_other_marks_independent`、`thread_buttons_and_double_click_target_the_reply`、`reply_draft_and_undo_stay_bound_to_the_child` |
 | INV-88 | [讨论串浮窗](../crates/app/src/app/floats/thread.rs)每条从同一滚动视口宽度排版。最多三级缩进，标题操作区右对齐。回复铅笔和引用只使用本条 ID，仍受编辑权限和外部链接设置限制 | `thread_layout_stays_within_viewport`、`thread_buttons_and_double_click_target_the_reply`、`external_default_reply_uses_the_same_thread` |
+| INV-89 | [浮窗提示](../crates/app/src/app/floats.rs)仅为悬停说明设置局部背景和文字颜色。浅深两种主题下都应能与点击菜单及正文浮窗区分 | `float_hint_contrasts_with_clicked_menu_in_both_themes` |
 
 ## 9. 架构层面的已知限制
 
