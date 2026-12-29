@@ -81,6 +81,7 @@ fn read_spec_mode(
         .as_array()
         .ok_or_else(|| "pages 不是数组".to_string())?;
 
+    let mut replies = std::collections::HashMap::new();
     let mut pages = Vec::with_capacity(pages_json.len());
     for (page_index, item) in pages_json.iter().enumerate() {
         let object = item
@@ -95,7 +96,16 @@ fn read_spec_mode(
         let mut annotations = Vec::with_capacity(annotations_json.len());
         for (index, annotation) in annotations_json.iter().enumerate() {
             let context = format!("pages[{page_index}].annotations[{index}]");
-            annotations.push(parse_annotation(annotation, &context)?);
+            let item = parse_annotation(annotation, &context)?;
+            if let Some(target) = annotation.as_object().and_then(|a| a.field("reply_to")) {
+                let id = item.id.ok_or("回复缺少标识")?;
+                if !matches!(item.kind, AnnotationKind::Note { .. })
+                    || replies.insert(id, parse_reply_target(target)?).is_some()
+                {
+                    return Err("回复必须是具有唯一标识的文字便签".into());
+                }
+            }
+            annotations.push(item);
         }
         let origin = object
             .field("origin")
@@ -118,6 +128,10 @@ fn read_spec_mode(
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
     let mut meta = parse_meta(root);
+    if !incremental && !replies.is_empty() {
+        return Err("新增回复仅支持增量保存".into());
+    }
+    meta.replies = replies;
     if let Some(styles) = root.field("styles") {
         if !incremental {
             return Err("样式更新仅支持增量保存".into());
@@ -138,6 +152,26 @@ fn read_spec_mode(
         parse_inline(root)?,
         meta,
     ))
+}
+
+fn parse_reply_target(value: &Json) -> Result<backend_pdfium::pdf_patch::ReplyTarget, String> {
+    use backend_pdfium::pdf_patch::ReplyTarget;
+    let obj = value.as_object().ok_or("无效的回复目标")?;
+    match (
+        obj.len(),
+        obj.field("new"),
+        obj.field("num"),
+        obj.field("gen"),
+    ) {
+        (1, Some(Json::Unsigned(id)), None, None) if *id > 0 => Ok(ReplyTarget::New(*id)),
+        (2, None, Some(Json::Unsigned(num)), Some(Json::Unsigned(gen))) if *num > 0 => {
+            Ok(ReplyTarget::Existing(PdfObjectRef {
+                num: (*num).try_into().map_err(|_| "回复对象号越界")?,
+                gen: (*gen).try_into().map_err(|_| "回复对象代号越界")?,
+            }))
+        }
+        _ => Err("回复目标必须是原对象引用或同批新注释标识".into()),
+    }
 }
 
 fn parse_style(item: &Json) -> Result<backend_pdfium::pdf_patch::StyleUpdate, String> {
@@ -500,6 +534,29 @@ mod tests {
         assert_eq!(spec.deletes.len(), 1);
         assert_eq!((spec.deletes[0].num, spec.deletes[0].gen), (18, 1));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reply_reference_requires_one_exact_identity() {
+        use backend_pdfium::pdf_patch::ReplyTarget;
+        let parse = |v| parse_reply_target(&Json::parse(v).unwrap());
+        assert_eq!(
+            parse(r#"{"new":9007199254740993}"#).unwrap(),
+            ReplyTarget::New(9007199254740993)
+        );
+        assert_eq!(
+            parse(r#"{"num":42,"gen":7}"#).unwrap(),
+            ReplyTarget::Existing(PdfObjectRef { num: 42, gen: 7 })
+        );
+        for v in [
+            r#"{"num":42}"#,
+            r#"{"new":1,"num":42,"gen":0}"#,
+            r#"{"new":0}"#,
+            r#"{"new":1.5}"#,
+            r#"{"num":4294967296,"gen":0}"#,
+        ] {
+            assert!(parse(v).is_err());
+        }
     }
 
     #[test]

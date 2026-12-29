@@ -150,6 +150,19 @@ impl PdfReaderApp {
                             self.threads.reveal(parent, now + ANNOTATION_FOCUS);
                         }
                     }
+                    let reason = self.reply_disabled(id);
+                    let reply = ui.add_enabled(
+                        reason.is_none(),
+                        egui::Button::new(RichText::new("回复").size(12.).color(palette.link))
+                            .min_size(egui::vec2(34., 18.))
+                            .frame(false),
+                    );
+                    if reply
+                        .on_disabled_hover_text(reason.unwrap_or_default())
+                        .clicked()
+                    {
+                        self.open_reply_editor(id, ui.ctx());
+                    }
                     if let Some(time) = time {
                         ui.label(RichText::new(time).size(11.).color(palette.muted));
                     }

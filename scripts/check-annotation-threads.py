@@ -11,7 +11,7 @@ except ImportError:
 
 SAMPLES = Path(__file__).resolve().parents[1] / "test_samples"
 FILES = {"A": "annotation-threads.pdf", "B": "annotation-threads-separated.pdf",
-         "C": "annotation-threads-siblings.pdf"}
+         "C": "annotation-threads-siblings.pdf", "D": "annotation-replies.pdf"}
 IDS = [f"pd-fr:{1700000000000100 + i}" for i in range(1, 8)]
 
 
@@ -86,7 +86,7 @@ def compare(source, saved):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sample", choices=FILES, type=str.upper, help="原样本 A、B 或 C")
+    parser.add_argument("sample", choices=FILES, type=str.upper, help="原样本 A、B、C 或 D")
     parser.add_argument("saved", type=Path, nargs="+", help="一份或多份同一原样本的返存件")
     args = parser.parse_args()
     try:

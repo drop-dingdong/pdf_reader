@@ -229,13 +229,11 @@ fn parent_and_reply_restyle_independently_across_saves() {
     verify(&app);
     assert_eq!(app.annotations.get(reply).unwrap().color, [0, 0, 255]);
     assert_eq!(app.annotations.get(parent).unwrap().opacity, 0.5);
-    // 单独删除父项仍会产生孤立回复，拒绝保存且保留待写样式。
+    // 在进入历史前拒绝删除父项，保留待写样式。
     let saved = fs::read(&pdf).unwrap();
     assert!(app.recolor_annotation(reply, [0, 255, 0]));
-    assert!(app.delete_annotation(parent));
-    assert!(app.save_in_place_now().is_err());
+    assert!(!app.delete_annotation(parent));
     assert_eq!(fs::read(&pdf).unwrap(), saved);
-    app.undo_edit();
     app.save_in_place_now().unwrap();
     app.open(&pdf, None);
     verify(&app);

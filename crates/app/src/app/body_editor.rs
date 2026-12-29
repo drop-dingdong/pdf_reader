@@ -6,6 +6,8 @@ use eframe::egui;
 use egui::{Color32, Id};
 
 pub(super) struct BodyDraft {
+    // 回复草稿绑定上级，不预先向文档插入空便签。
+    reply: bool,
     owner: FloatOwner,
     text: String,
     focus: bool,
@@ -35,8 +37,38 @@ impl PdfReaderApp {
                 return;
             }
         }
+        self.start_body_draft(owner, text, cursor, false, ctx);
+    }
+
+    pub(super) fn open_reply_editor(&mut self, parent: AnnotationId, ctx: &egui::Context) {
+        if let Some(reason) = self.reply_disabled(parent) {
+            self.message = reason.into();
+            return;
+        }
+        self.start_body_draft(
+            FloatOwner::Annotation(parent),
+            String::new(),
+            None,
+            true,
+            ctx,
+        );
+    }
+
+    pub(super) fn replying(&self) -> bool {
+        self.editing_body.as_ref().is_some_and(|d| d.reply)
+    }
+
+    fn start_body_draft(
+        &mut self,
+        owner: FloatOwner,
+        text: String,
+        cursor: Option<usize>,
+        reply: bool,
+        ctx: &egui::Context,
+    ) {
         self.body_edit_session = self.body_edit_session.wrapping_add(1).max(1);
         self.editing_body = Some(BodyDraft {
+            reply,
             owner,
             text,
             focus: true,
@@ -50,12 +82,13 @@ impl PdfReaderApp {
     ///
     /// 不再使用 `ui.put(TextEdit)` 塞进浮窗 body：body 尺寸由用户决定，
     /// 长文本会被截断且无法滚动。这里用可调整大小的 `Window` + 内部
-    /// `ScrollArea`，编辑区独立于浮窗尺寸；保存仍走 `SetBody`/`SetPreviewBody`。
+    /// `ScrollArea`，编辑区独立于浮窗尺寸，更新正文走 `SetBody`/`SetPreviewBody`，回复走 `AddAnnotation`。
     pub(super) fn draw_body_editor(&mut self, ctx: &egui::Context) {
         let Some(draft) = self.editing_body.take() else {
             return;
         };
         let BodyDraft {
+            reply,
             owner,
             mut text,
             mut focus,
@@ -84,7 +117,8 @@ impl PdfReaderApp {
         let image_choices = self.image_choices();
         let session = self.body_edit_session;
         let text_edit_id = Id::unique(("edit-body-text", session));
-        egui::Window::new(format!("编辑正文 · {title}"))
+        let action = if reply { "回复" } else { "编辑正文" };
+        egui::Window::new(format!("{action} · {title}"))
             .id(Id::unique("edit-body"))
             .resizable(true)
             .collapsible(false)
@@ -100,7 +134,17 @@ impl PdfReaderApp {
                 if let Some(message) = &error {
                     ui.colored_label(ui.visuals().error_fg_color, message);
                 }
-                if matches!(owner, FloatOwner::Annotation(id) if self.annotation_pdf.rich_text.contains(&id)
+                if reply {
+                    if let FloatOwner::Annotation(id) = owner {
+                        if let Some(a) = self.annotations.get(id) {
+                            let author = a.author.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("未署名");
+                            let preview = a.body.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
+                            ui.add(egui::Label::new(format!("回复 {author} · {preview}")).truncate())
+                                .on_hover_text(format!("注释 ID #{}", id.get()));
+                        }
+                    }
+                    ui.label("Ctrl+Enter 添加到讨论串，Ctrl+S 保存到本地 PDF。");
+                } else if matches!(owner, FloatOwner::Annotation(id) if self.annotation_pdf.rich_text.contains(&id)
                     || self.annotation_pdf.removed.get(&id).is_some_and(|r| r.rich_text)) {
                     ui.colored_label(ui.visuals().warn_fg_color, "此注释含富文本。修改正文并写回 PDF 后，仅保留下方文字，原富文本格式将丢失。");
                 } else {
@@ -197,7 +241,7 @@ impl PdfReaderApp {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("保存").clicked() {
+                    if ui.button(if reply { "添加回复" } else { "保存" }).clicked() {
                         save = true;
                     }
                     if ui.button("取消").clicked() {
@@ -206,6 +250,7 @@ impl PdfReaderApp {
                 });
             });
         self.editing_body = Some(BodyDraft {
+            reply,
             owner,
             text,
             focus,
@@ -245,14 +290,37 @@ impl PdfReaderApp {
         let Some(mut draft) = self.editing_body.take() else {
             return false;
         };
-        if !self.commit_body_edit(draft.owner, &draft.text) {
+        let reply = draft.reply;
+        let committed = if reply {
+            match draft.owner {
+                FloatOwner::Annotation(parent) => match self.commit_reply(parent, &draft.text) {
+                    Ok(_) => true,
+                    Err(message) => {
+                        self.message = message;
+                        false
+                    }
+                },
+                _ => {
+                    self.message = "回复目标无效".into();
+                    false
+                }
+            }
+        } else {
+            self.commit_body_edit(draft.owner, &draft.text)
+        };
+        if !committed {
             draft.error = Some(self.message.clone());
             draft.focus = true;
             self.editing_body = Some(draft);
             return false;
         }
         self.markdown.math_recheck_pending = true;
-        self.message = "已更新内容".into();
+        self.message = if reply {
+            "已添加回复，Ctrl+S 保存到 PDF"
+        } else {
+            "已更新内容"
+        }
+        .into();
         true
     }
 
@@ -291,9 +359,13 @@ impl PdfReaderApp {
     }
 
     pub(super) fn body_edit_dirty(&self) -> bool {
-        self.editing_body
-            .as_ref()
-            .is_some_and(|draft| self.body_source(draft.owner) != Some(draft.text.as_str()))
+        self.editing_body.as_ref().is_some_and(|draft| {
+            if draft.reply {
+                !draft.text.is_empty()
+            } else {
+                self.body_source(draft.owner) != Some(draft.text.as_str())
+            }
+        })
     }
 
     /// 侧栏和画布菜单均可在非模态编辑器打开时删除来源。

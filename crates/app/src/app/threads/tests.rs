@@ -169,6 +169,8 @@ fn grouped_notes_are_not_replies() {
     bytes[at..at + key.len()].copy_from_slice(b"/Subj(Ok) /IRT 37 0 R /RT /Group");
     with_pdf(&bytes, |app| {
         assert!(app.threads.group(ROOT).is_empty());
+        assert!(app.commit_reply(ROOT, "no").is_err());
+        assert!(app.commit_reply(NOTE, "no").is_err());
         assert_eq!(app.threads.anchor(NOTE), NOTE);
     });
 }
@@ -275,10 +277,14 @@ fn thread_buttons_and_double_click_target_the_reply() {
             }
             let labels = frame(app, vec![]);
             let pos = *labels
-                .iter()
-                .find(|(t, _)| t.contains(target))
-                .unwrap_or_else(|| panic!("{target} {labels:?}"))
-                .1;
+                .get(target)
+                .or_else(|| {
+                    labels
+                        .iter()
+                        .find(|(t, _)| t.contains(target))
+                        .map(|(_, pos)| pos)
+                })
+                .unwrap_or_else(|| panic!("{target} {labels:?}"));
             for _ in 0..times {
                 for pressed in [true, false] {
                     frame(
@@ -300,6 +306,10 @@ fn thread_buttons_and_double_click_target_the_reply() {
         assert!(app.threads.folded.contains(&ROOT));
         click(app, "1 条回复", 1);
         assert!(!app.threads.folded.contains(&ROOT));
+        click(app, "回复", 1);
+        assert!(app.replying());
+        assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
+        app.editing_body = None;
         click(app, "链接", 1);
         click(app, "铅笔", 1);
         assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
@@ -307,8 +317,15 @@ fn thread_buttons_and_double_click_target_the_reply() {
         app.markdown_floats = false;
         // 上一组操作距双击需超过 egui 的连击判定时间。
         click(app, "External 05", 2);
-        assert_eq!(copied, [app.annotation_link_uri(NOTE).unwrap()]);
         assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
+        app.editing_body = None;
+        app.floats.clear();
+        let other = AnnotationId(ROOT.get() + 1);
+        app.open_annotation_note(other, egui::pos2(30., 40.));
+        click(app, "回复", 1);
+        assert!(app.replying());
+        assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(other)));
+        assert_eq!(copied, [app.annotation_link_uri(NOTE).unwrap()]);
         assert!(!app.is_dirty());
     });
 }
@@ -496,4 +513,119 @@ fn separated_and_sibling_replies_survive_an_independent_note_edit() {
             }
         });
     }
+}
+
+#[test]
+fn same_save_branches_survive_undo_save_redo_and_compaction() {
+    with_pdf(PDF, |app| {
+        assert!(app.add_note_annotation(PageIndex::FIRST, Rect::new(50., 50., 18., 18.), "root"));
+        let root = app.annotations.iter().last().unwrap().id;
+        app.open_annotation_note(root, egui::Pos2::ZERO);
+        let window = app.floats[0].id;
+        let first = app.commit_reply(root, "第一层").unwrap();
+        assert_eq!(app.floats[0].id, window);
+        assert!(app.floats[0].rect.height() > 150.);
+        let second = app.commit_reply(first, "第二层\n& <>").unwrap();
+        let sibling = app.commit_reply(root, "另一支").unwrap();
+        assert_eq!(app.floats.len(), 1);
+        assert!(!app.delete_annotation(first));
+        assert!(!app.delete_annotation(root));
+        let check = |app: &PdfReaderApp| {
+            for (child, parent) in [(first, root), (second, first), (sibling, root)] {
+                assert_eq!(app.threads.node(child).unwrap().parent, Some(parent));
+                assert_eq!(app.threads.root(child), root);
+            }
+            assert_eq!(
+                app.annotations.get(second).unwrap().body.as_deref(),
+                Some("第二层\n& <>")
+            );
+        };
+        check(app);
+        if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+            return;
+        }
+        let path = app.document_path.clone().unwrap();
+        let copy = path.with_file_name("copy.pdf");
+        app.save_as_to(copy.clone(), CopyOptions::default())
+            .unwrap();
+        assert_eq!(fs::read(path).unwrap(), PDF);
+        check(app);
+        app.undo_edit();
+        app.redo_edit();
+        check(app);
+        assert!(app.export_items().unwrap().is_empty());
+        for _ in 0..4 {
+            app.undo_edit();
+        }
+        assert!(app.annotations.get(root).is_none());
+        app.save_in_place_now().unwrap();
+        for _ in 0..4 {
+            app.redo_edit();
+        }
+        check(app);
+        app.save_in_place_now().unwrap();
+        check(app);
+        let compact = backend_pdfium::pdf_compact::compact(&fs::read(&copy).unwrap()).unwrap();
+        let file = copy.with_file_name("compact.pdf");
+        fs::write(&file, compact.bytes).unwrap();
+        let mut reopened = reader();
+        reopened.open(&file, None);
+        check(&reopened);
+    });
+}
+
+#[test]
+fn reply_to_external_reply_reopens_with_correct_parent() {
+    with_pdf(
+        include_bytes!("../../../tests/fixtures/roundtrip/mupdf.pdf"),
+        |app| {
+            let find = |app: &PdfReaderApp| {
+                app.annotations
+                    .iter()
+                    .find(|a| a.body.as_deref() == Some("Reply 01"))
+                    .unwrap()
+                    .id
+            };
+            let parent = find(app);
+            let child = app.commit_reply(parent, "新回复").unwrap();
+            assert_eq!(app.threads.root(child), ROOT);
+            if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+                return;
+            }
+            app.save_in_place_now().unwrap();
+            let mut reopened = reader();
+            reopened.open(app.document_path.as_ref().unwrap(), None);
+            assert_eq!(reopened.threads.parent(child), Some(find(&reopened)));
+            assert_eq!(reopened.threads.root(child), ROOT);
+            app.undo_edit();
+            app.save_in_place_now().unwrap();
+            app.redo_edit();
+            app.save_in_place_now().unwrap();
+            assert_eq!(app.threads.parent(child), Some(parent));
+        },
+    );
+}
+
+#[test]
+fn replies_require_nonempty_text_and_unlocked_parent_but_leave_rich_text_intact() {
+    with_pdf(
+        include_bytes!("../../../../../test_samples/annotation-permissions.pdf"),
+        |app| {
+            for i in 0..4 {
+                assert!(app
+                    .commit_reply(AnnotationId(ROOT.get() + i), "hi")
+                    .is_err());
+            }
+            assert!(app.commit_reply(NOTE, " \n ").is_err());
+            assert!(!app.is_dirty());
+            let old = app.annotations.get(NOTE).unwrap().body.clone();
+            let child = app.commit_reply(NOTE, "ok").unwrap();
+            assert_eq!(app.threads.root(child), NOTE);
+            if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_some() {
+                app.save_in_place_now().unwrap();
+                assert_eq!(app.annotations.get(NOTE).unwrap().body, old);
+                assert_eq!(app.threads.parent(child), Some(NOTE));
+            }
+        },
+    );
 }

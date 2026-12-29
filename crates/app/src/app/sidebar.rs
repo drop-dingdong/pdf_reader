@@ -387,6 +387,9 @@ impl PdfReaderApp {
             self.annotation_context_menu(ui, id);
             return;
         }
+        if self.reply_menu(ui, id) {
+            return;
+        }
         let uri = self.annotation_link_uri(id);
         let copy = ui.add_enabled(uri.is_some(), egui::Button::new("复制引用链接"));
         let copy = if uri.is_some() {

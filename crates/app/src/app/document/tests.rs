@@ -461,3 +461,40 @@ fn empty_page_losing_its_index_cannot_replace_the_session() {
 }
 
 mod transitions;
+
+#[test]
+fn candidate_with_broken_reply_is_rejected_even_when_both_bodies_match() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("thread.pdf");
+    fs::write(
+        &pdf,
+        include_bytes!("../../../../../test_samples/annotation-restyle-before.pdf"),
+    )
+    .unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    let mut candidate = PreparedDocument::read(
+        &pdf,
+        app.session.as_mut(),
+        &mut app.search,
+        LoadRequest::Open { password: None },
+    )
+    .unwrap();
+    assert!(app.verify_saved_annotations(&candidate).is_ok());
+    let entry = candidate.ref_pages.as_mut().unwrap()[0]
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e.reply_to.is_some())
+        .unwrap();
+    entry.reply_to = None;
+    assert!(app
+        .verify_saved_annotations(&candidate)
+        .unwrap_err()
+        .to_string()
+        .contains("回复关系"));
+}

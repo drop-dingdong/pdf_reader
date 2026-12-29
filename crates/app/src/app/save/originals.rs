@@ -25,6 +25,12 @@ impl PdfReaderApp {
                     None
                 }
                 AppEdit::DeleteAnnotation { annotation } => Some(annotation.id),
+                // 已写回的新增回复被撤销后，重做需要恢复原对象及其 /IRT，也包括同批父项。
+                AppEdit::AddAnnotation { annotation }
+                    if state.linked_ids.contains(&annotation.id) =>
+                {
+                    Some(annotation.id)
+                }
                 _ => None,
             })
             .collect();

@@ -150,3 +150,37 @@ fn preview_link_follows_edited_record_through_history_save_and_reopen() {
     );
     assert!(matches!(&app.floats[0].content, FloatContent::Text(text) if text == "B1"));
 }
+
+#[test]
+fn reply_draft_never_overwrites_its_parent_or_inserts_a_placeholder() {
+    let mut app = reader();
+    let ctx = egui::Context::default();
+    assert!(app.add_note_annotation(PageIndex::FIRST, Rect::new(0., 0., 18., 18.), "原文"));
+    let parent = app.annotations.iter().next().unwrap().id;
+    app.annotation_pdf.encrypted = true;
+    app.open_reply_editor(parent, &ctx);
+    assert!(!app.replying());
+    app.annotation_pdf.encrypted = false;
+    app.open_reply_editor(parent, &ctx);
+    assert!(!app.body_edit_dirty());
+    assert!(!app.save_body_draft());
+    assert_eq!(app.history.len(), 1);
+    app.editing_body.as_mut().unwrap().text = "原文".into();
+    assert!(app.body_edit_dirty());
+    assert!(!app.delete_annotation(parent));
+    app.annotation_pdf.page_index.insert(0, false);
+    app.request_open(PathBuf::from("other.pdf"));
+    app.resolve_edit_action(true, &ctx);
+    assert!(app.pending_open.is_none() && app.replying());
+    assert_eq!(app.editing_body.as_ref().unwrap().text, "原文");
+    app.annotation_pdf.page_index.insert(0, true);
+    assert!(app.save_body_draft());
+    assert_eq!(app.history.len(), 2);
+    assert_eq!(app.threads.group(parent).len(), 2);
+    app.undo_edit();
+    assert!(app.threads.group(parent).is_empty());
+    assert_eq!(
+        app.body_source(FloatOwner::Annotation(parent)),
+        Some("原文")
+    );
+}

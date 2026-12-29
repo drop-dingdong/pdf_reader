@@ -11,6 +11,8 @@ mod restyle_probe;
 mod style;
 pub(crate) use style::{append_styles, editable_style};
 pub use style::{verify_style_prefix, StyleUpdate};
+mod replies;
+pub use replies::ReplyTarget;
 mod verify;
 pub use verify::verify_incremental;
 
@@ -437,7 +439,18 @@ pub fn append_new_annotations(
     notes: &[NewNote],
     meta: &std::collections::HashMap<u64, AnnotationMeta>,
 ) -> Result<Vec<u8>, String> {
-    if markups.is_empty() && inks.is_empty() && notes.is_empty() {
+    append_with_replies(pdf, markups, inks, notes, meta, &Default::default())
+}
+
+pub(crate) fn append_with_replies(
+    pdf: &[u8],
+    markups: &[NewMarkup],
+    inks: &[NewInk],
+    notes: &[NewNote],
+    meta: &std::collections::HashMap<u64, AnnotationMeta>,
+    replies: &std::collections::HashMap<u64, ReplyTarget>,
+) -> Result<Vec<u8>, String> {
+    if markups.is_empty() && inks.is_empty() && notes.is_empty() && replies.is_empty() {
         return Ok(pdf.to_vec());
     }
     let index = ObjectIndex::new(pdf);
@@ -451,11 +464,26 @@ pub fn append_new_annotations(
     let mut by_page: std::collections::BTreeMap<usize, Vec<PdfObjectRef>> =
         std::collections::BTreeMap::new();
 
+    let mut created = std::collections::HashMap::new();
+    let mut remember = |id: Option<u64>, page: u32, number: u32| -> Result<(), String> {
+        let Some(id) = id.filter(|_| !replies.is_empty()) else {
+            return Ok(());
+        };
+        let reference = PdfObjectRef {
+            num: number,
+            gen: 0,
+        };
+        if created.insert(id, (page, reference)).is_some() {
+            return Err("回复任务中有重复的新注释标识".into());
+        }
+        Ok(())
+    };
     for markup in markups {
         let page = pages
             .get(markup.page as usize)
             .ok_or_else(|| format!("页号 {} 越界", markup.page))?;
         let annotation_number = trailer.allocate()?;
+        remember(markup.id, markup.page, annotation_number)?;
         let ap_number = if matches!(markup.kind, MarkupKind::Highlight) {
             None
         } else {
@@ -577,6 +605,7 @@ pub fn append_new_annotations(
             .get(ink.page as usize)
             .ok_or_else(|| format!("页号 {} 越界", ink.page))?;
         let annotation_number = trailer.allocate()?;
+        remember(ink.id, ink.page, annotation_number)?;
         let ap_number = trailer.allocate()?;
         let alpha = ink.opacity.clamp(0.0, 1.0);
         let content = crate::appearance::ink(&ink.points, ink.width, ink.color);
@@ -650,11 +679,18 @@ pub fn append_new_annotations(
             .push(reference);
     }
 
+    // 一次分配完所有便签，父项可以是同批任何位置的注释。
+    let mut numbers = Vec::with_capacity(notes.len());
     for note in notes {
+        let num = trailer.allocate()?;
+        remember(note.id, note.page, num)?;
+        numbers.push(num);
+    }
+    let parents = replies::resolve(&pages, notes, &created, replies)?;
+    for (note, annotation_number) in notes.iter().zip(numbers) {
         let page = pages
             .get(note.page as usize)
             .ok_or_else(|| format!("页号 {} 越界", note.page))?;
-        let annotation_number = trailer.allocate()?;
         let info = note
             .id
             .and_then(|id| meta.get(&id))
@@ -680,6 +716,9 @@ pub fn append_new_annotations(
         );
         if let Some(id) = note.id {
             dict.push_str(&format!("/NM(pd-fr:{id})"));
+        }
+        if let Some(parent) = note.id.and_then(|id| parents.get(&id)) {
+            dict.push_str(&format!("/IRT {} {} R/RT/R", parent.num, parent.gen));
         }
         if let Some(body) = &note.body {
             dict.push_str(&format!("/Contents <{}>", utf16_hex(body)));

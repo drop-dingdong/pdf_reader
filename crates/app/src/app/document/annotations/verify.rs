@@ -184,6 +184,45 @@ impl PdfReaderApp {
         if expected.next().is_some() {
             return Err(mismatch());
         }
+        // 外部父项可能没有 /NM，同批新增父项在保存前也没有对象号。
+        // 使用上面已核对的身份表，在候选文件中逐条验证直接引用（含 generation）。
+        let mut external = ids.iter().copied();
+        let mut entries = std::collections::HashMap::new();
+        for (page, items) in by_page(&document.readback) {
+            for item in items {
+                let id = item
+                    .id
+                    .map(AnnotationId)
+                    .or_else(|| external.next())
+                    .ok_or_else(mismatch)?;
+                if let Some(e) =
+                    checked_page(&document.ref_pages, page).and_then(|p| p.get(item.array_index))
+                {
+                    entries.insert(id, e);
+                }
+            }
+        }
+        for a in self.annotations.iter() {
+            if let Some(parent) = self.threads.node(a.id).and_then(|n| n.parent) {
+                let target = entries.get(&parent).and_then(|e| e.reference);
+                if target.is_none()
+                    || !entries
+                        .get(&a.id)
+                        .is_some_and(|e| e.ordinary_reply && e.reply_to == target)
+                {
+                    return Err(CoreError::CorruptDocument(format!(
+                        "保存后注释 #{} 的回复关系不一致，已中止提交",
+                        a.id.get()
+                    )));
+                }
+            } else if self.needs_new_pdf_object(a)
+                && entries.get(&a.id).is_some_and(|e| e.reply_to.is_some())
+            {
+                return Err(CoreError::CorruptDocument(
+                    "新注释出现未经请求的回复关系".into(),
+                ));
+            }
+        }
         Ok(ids)
     }
 }

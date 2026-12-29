@@ -1,6 +1,9 @@
 """用临时 PDF 验证讨论串返存检查。运行 python3 scripts/test_annotation_threads.py。"""
+import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 
@@ -38,6 +41,57 @@ class ThreadChecks(unittest.TestCase):
             self.assertFalse(errors)
             self.assertTrue(notes)
         self.assertIn("上级", compare(b, read(self.dest))[0][0])
+
+    def test_app_written_branches(self):
+        source = read(self.samples["D"])
+        self.assertEqual(set(source), set(ids))
+        self.assertEqual([source[key].parent for key in ids],
+                         ["", ids[0], ids[1], ids[2], ids[0], ids[4], ""])
+        self.write("D")
+        self.assertEqual(compare(source, read(self.dest))[0], [])
+
+    @unittest.skipUnless(os.environ.get("PDF_READER_WRITEBACK_EXE"), "需要指定写回程序")
+    def test_batch_and_compact(self):
+        """从 D 出发，混合五类同批新父项、已有对象和多级回复。"""
+        app = os.environ["PDF_READER_WRITEBACK_EXE"]
+        base = self.samples["D"]
+        with mu.open(base) as doc:
+            refs = {name: ref for ref, _, name in doc[0].annot_xrefs() if name}
+        items = []
+        expected = {key: entry.parent for key, entry in read(base).items()}
+
+        def add(i, kind, parent=None):
+            item = dict(kind=kind, id=i, author="Reviewer", body=f"comment {i}",
+                        color=[50, 150, 100], opacity=0.6)
+            if kind == "ink":
+                item.update(points=[[50, 60], [213, 61], [200, 83]], width=3)
+            elif kind == "note":
+                item.update(rect=[50, 65, 18, 18])
+            else:
+                item.update(quads=[[50, 70, 200, 15]])
+            if isinstance(parent, str):
+                # D 中的原件由一次追加生成，代号均为 0。
+                item["reply_to"] = {"num": refs[parent], "gen": 0}
+            elif parent is not None:
+                item["reply_to"] = {"new": parent}
+                parent = f"pd-fr:{parent}"
+            expected[f"pd-fr:{i}"] = parent or ""
+            items.append(item)
+
+        for i, kind in enumerate(["highlight", "underline", "strike_out", "ink", "note"], 10):
+            add(i, kind)
+            add(i + 100, "note", i)
+            add(i + 200, "note", i + 100)
+        for i, name in enumerate(ids, 301):
+            add(i, "note", name)
+        job = self.dest.with_name("job.json")
+        compact = self.dest.with_name("compact.pdf")
+        job.write_text(json.dumps(dict(pdf=str(base), output=str(self.dest), incremental=True,
+                                       pages=[dict(page=0, annotations=items[::-1])])), encoding="utf-8")
+        subprocess.run([app, "--writeback", job], check=True)
+        subprocess.run([app, "--compact", self.dest, compact], check=True)
+        for file in (self.dest, compact):
+            self.assertEqual({key: entry.parent for key, entry in read(file).items()}, expected)
 
     def test_changes_are_reported(self):
         source = read(self.samples["C"])

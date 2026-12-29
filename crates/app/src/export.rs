@@ -22,6 +22,8 @@ use pdfcore::prelude::{PageIndex, PdfBackend, Point, RenderRequest, Rotation, Sc
 /// 一条要导出的标注（已从 overlay 与正文表里取好）。
 #[derive(Debug, Clone)]
 pub struct ExportItem {
+    /// 仅文字回复携带直接上级。
+    pub reply_to: Option<backend_pdfium::pdf_patch::ReplyTarget>,
     /// 标注 id（写回时用作 `/NM` 标记，保证重复写回幂等）。
     pub id: Option<u64>,
     /// 页号。
@@ -289,6 +291,15 @@ fn annotation_json(item: &ExportItem) -> String {
     let mut fields: Vec<String> = Vec::new();
     if let Some(id) = item.id {
         fields.push(format!("\"id\": {id}"));
+    }
+    if let Some(target) = item.reply_to {
+        use backend_pdfium::pdf_patch::ReplyTarget;
+        fields.push(match target {
+            ReplyTarget::Existing(r) => {
+                format!(r#""reply_to": {{"num": {}, "gen": {}}}"#, r.num, r.gen)
+            }
+            ReplyTarget::New(id) => format!(r#""reply_to": {{"new": {id}}}"#),
+        });
     }
     match &item.kind {
         AnnotationKind::Highlight { quads } => {
@@ -723,6 +734,7 @@ mod tests {
 
     fn highlight() -> ExportItem {
         ExportItem {
+            reply_to: None,
             origin: Point::ORIGIN,
             id: Some(1),
             page: PageIndex::FIRST,
@@ -837,6 +849,7 @@ mod tests {
     #[test]
     fn job_json_groups_multiple_annotations_by_page() {
         let ink = ExportItem {
+            reply_to: None,
             origin: Point::ORIGIN,
             id: Some(2),
             page: PageIndex::new(2),
@@ -934,6 +947,7 @@ mod tests {
         backend_pdfium::writeback::write(&spec).expect("先写一份真实 PDF");
 
         let items = [ExportItem {
+            reply_to: None,
             origin: Point::ORIGIN,
             id: Some(1),
             page: PageIndex::FIRST,

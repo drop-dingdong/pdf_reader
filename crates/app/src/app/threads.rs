@@ -1,4 +1,4 @@
-//! 普通回复的会话视图。PDF 对象引用只在核验过的读回索引里配对；不改原件或保存差分。
+//! 普通回复的会话视图。PDF 对象引用只在核验过的读回索引里配对；新建回复也按直接父项 ID 记录，写回时解析实际引用。
 use super::*;
 use backend_pdfium::readback::CheckedIndex;
 use pdfcore::annotation::{AnnotationKind, PdfObjectRef};
@@ -18,6 +18,8 @@ pub(super) struct Node {
 pub(super) struct Threads {
     // 删除后保留边以支持跨保存撤销；没有对应活跃对象时不折叠任何内容。
     parents: HashMap<AnnotationId, AnnotationId>,
+    // 无法确认上级的条目及分组关系不能作为回复入口。
+    blocked: HashSet<AnnotationId>,
     nodes: HashMap<AnnotationId, Node>,
     members: HashMap<AnnotationId, Vec<AnnotationId>>,
     pub expanded: HashSet<AnnotationId>,
@@ -35,13 +37,17 @@ impl Threads {
                 .filter_map(|p| p.as_ref().ok())
                 .flatten()
         };
-        if self.parents.is_empty() && !entries().any(|e| e.ordinary_reply) {
+        if self.parents.is_empty()
+            && self.blocked.is_empty()
+            && !entries().any(|e| e.reply_to.is_some())
+        {
             return;
         }
         // CheckedIndex 已将引用重复的页置为 Err，不从未配对页猜测归属。
         let mut ids = HashMap::new();
         for a in store.iter() {
             self.parents.remove(&a.id);
+            self.blocked.remove(&a.id);
             if let Some(r) = a.pdf_ref {
                 ids.insert(r, a.id);
             }
@@ -53,14 +59,28 @@ impl Threads {
             })
             .copied()
         };
-        for e in entries().filter(|e| e.ordinary_reply && e.visible_supported()) {
-            if let (Some(child), Some(parent)) =
-                (e.reference.and_then(resolve), e.reply_to.and_then(resolve))
-            {
-                self.parents.insert(child, parent);
+        for e in entries().filter(|e| e.reply_to.is_some()) {
+            let child = e.reference.and_then(resolve);
+            let parent = e.reply_to.and_then(resolve);
+            if e.ordinary_reply && e.visible_supported() {
+                if let (Some(child), Some(parent)) = (child, parent) {
+                    self.parents.insert(child, parent);
+                    continue;
+                }
+            }
+            self.blocked.extend(child);
+            if !e.ordinary_reply {
+                self.blocked.extend(parent);
             }
         }
         self.rebuild(store);
+    }
+
+    pub fn parent(&self, id: AnnotationId) -> Option<AnnotationId> {
+        self.parents.get(&id).copied()
+    }
+    pub fn has_children(&self, id: AnnotationId) -> bool {
+        self.node(id).is_some_and(|n| n.descendants > 0)
     }
 
     pub fn involved(&self, id: AnnotationId) -> bool {
@@ -101,6 +121,13 @@ impl Threads {
                 } else {
                     id
                 };
+                if self
+                    .parents
+                    .get(&id)
+                    .is_some_and(|p| self.blocked.contains(p))
+                {
+                    self.blocked.insert(id);
+                }
                 self.nodes.insert(
                     id,
                     Node {
@@ -241,5 +268,6 @@ impl Threads {
     }
 }
 
+mod create;
 #[cfg(test)]
 mod tests;

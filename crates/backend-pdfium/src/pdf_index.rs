@@ -451,7 +451,10 @@ fn annotation_entry(
     } else {
         None
     };
-    let reply_to = value(b"IRT")?.and_then(|v| parse_ref_at(v, &mut 0));
+    let reply_to = match value(b"IRT")? {
+        None | Some(b"null") => None,
+        Some(v) => Some(parse_ref_at(v, &mut 0).ok_or("注释 /IRT 不是对象引用")?),
+    };
     let mut entry = PageAnnot {
         editable_style: false,
         rich_stream_start,
@@ -1111,6 +1114,21 @@ mod tests {
         ] {
             assert_eq!(width(bs), None, "{bs}");
         }
+    }
+
+    #[test]
+    fn invalid_reply_target_cannot_masquerade_as_a_root() {
+        let index = ObjectIndex::new(b"");
+        let entry = |dict: &[u8]| annotation_entry(None, dict, &index);
+        assert!(entry(b"<< /Subtype /Text /IRT (bad) >>").is_err());
+        assert_eq!(
+            entry(b"<< /Subtype /Text /IRT null >>").unwrap().reply_to,
+            None
+        );
+        assert_eq!(
+            entry(b"<< /Subtype /Text /IRT 42 3 R >>").unwrap().reply_to,
+            Some(PdfObjectRef { num: 42, gen: 3 })
+        );
     }
 
     #[test]

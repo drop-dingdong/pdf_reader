@@ -66,6 +66,12 @@ impl PdfReaderApp {
             )
         } else if access.body_error.is_some() {
             ("正文锁定", Icon::NoEdit, "正文已锁定，允许删除整条注释。")
+        } else if self.threads.has_children(annotation.id) {
+            (
+                "禁止删除",
+                Icon::NoDelete,
+                "请先删除下级回复，才能删除此注释。",
+            )
         } else if access.delete_error.is_some() {
             (
                 "禁止删除",
@@ -134,7 +140,11 @@ impl PdfReaderApp {
         let page_error =
             (!self.annotation_page_writable(annotation.page)).then_some("该页注释只读");
         let body_error = page_error.or(protection.check_body().err());
-        let delete_error = page_error.or(protection.check_delete().err());
+        let delete_error = page_error.or(protection.check_delete().err()).or_else(|| {
+            self.threads
+                .has_children(annotation.id)
+                .then_some("该注释还有回复，请先删除下级回复")
+        });
         let readonly = body_error.is_some() && delete_error.is_some();
         let restyle = page_error.is_none()
             && protection.can_rebuild()
@@ -158,6 +168,7 @@ impl PdfReaderApp {
             restyle,
             // 移动会重建对象，不能沿用仅修改顶层样式字段的授权。
             move_ink: restyle
+                && !self.threads.has_children(annotation.id)
                 && !state.linked_ids.contains(&annotation.id)
                 && !state.rich_text.contains(&annotation.id)
                 && !state.removed.contains_key(&annotation.id)
@@ -320,7 +331,7 @@ impl PdfReaderApp {
     ///
     /// **必须小于 2^53**：写回 job 用 JSON number 传 id，f64 只能精确表示 2^53 以内的整数；
     /// 超过就会在保存/重开后变成另一个 id，`pd-float://` 链接随之断开。
-    fn next_internal_annotation_id(&self) -> u64 {
+    pub(super) fn next_internal_annotation_id(&self) -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
         static LAST: AtomicU64 = AtomicU64::new(0);
         static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -336,6 +347,10 @@ impl PdfReaderApp {
             .annotations
             .iter()
             .map(|annotation| annotation.id.get())
+            // 已删除的原件和讨论串仍可通过历史恢复，不能复用这些标识。
+            .chain(self.annotation_pdf.originals.values().map(|id| id.get()))
+            .chain(self.annotation_pdf.removed.keys().map(|id| id.get()))
+            .chain(self.annotation_pdf.linked_ids.iter().map(|id| id.get()))
             .max()
             .unwrap_or(0)
             .saturating_add(1);
@@ -533,6 +548,9 @@ impl PdfReaderApp {
             ui.close();
             return;
         }
+        if self.reply_menu(ui, id) {
+            return;
+        }
         if let Some(reason) = access.body_error {
             ui.label(reason);
             if let Some(reason) = access
@@ -546,7 +564,8 @@ impl PdfReaderApp {
             ui.label("仍可编辑正文");
         } else if !access.restyle {
             ui.label("此注释支持编辑正文和删除，暂不支持改样式");
-        } else {
+        }
+        if access.restyle {
             ui.menu_button("颜色", |ui| {
                 for (name, rgb) in MARKUP_COLORS.into_iter().flatten() {
                     if color_swatch(ui, name, rgb, current == rgb).clicked()
@@ -726,22 +745,29 @@ impl PdfReaderApp {
         };
         let content = self.annotation_float_content(annotation);
         let title = annotation_title(annotation);
+        let standalone_size = EVec2::new(280., 150.);
+        let thread_size = EVec2::new(360., 280.);
+        let in_thread = self.threads.node(id).is_some();
         if let Some(position) = self
             .floats
             .iter()
             .position(|window| window.owner == FloatOwner::Annotation(id))
         {
-            let window = self.floats.remove(position);
+            let mut window = self.floats.remove(position);
+            if in_thread && window.rect.size() == standalone_size {
+                window.rect = egui::Rect::from_min_size(window.rect.min, thread_size);
+                window.body = body_size_of(window.rect, FLOAT_TITLE_HEIGHT);
+            }
             let float_id = window.id;
             self.floats.push(window);
             self.highlight_float = Some(float_id);
             self.click_highlight = Some((float_id, self.runtime.clock.now() + CLICK_HIGHLIGHT));
             return;
         }
-        let size = if self.threads.node(id).is_some() {
-            EVec2::new(360., 280.)
+        let size = if in_thread {
+            thread_size
         } else {
-            EVec2::new(280., 150.)
+            standalone_size
         };
         let rect = egui::Rect::from_min_size(at, size);
         let float_id = self.next_float_id;

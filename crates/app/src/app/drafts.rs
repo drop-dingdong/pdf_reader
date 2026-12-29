@@ -42,6 +42,7 @@ impl PdfReaderApp {
 
     pub(super) fn draft_save_blocker(&self) -> Option<&'static str> {
         self.uncommitted_draft().map(|draft| match draft {
+            Draft::Body if self.replying() => "回复尚未提交，请先用 Ctrl+Enter 添加回复",
             Draft::Body => "正文仍有未提交的改动，请先用 Ctrl+Enter 保存正文",
             _ => "请先完成或取消当前输入，再保存文档",
         })
@@ -89,6 +90,7 @@ impl PdfReaderApp {
             Draft::TextPreview => "新建文字预览",
             Draft::ImageTitle => "新建图片预览",
             Draft::PreviewTitle => "预览标题",
+            Draft::Body if self.replying() => "新回复",
             Draft::Body => match self.body_edit_owner() {
                 Some(FloatOwner::Annotation(_)) => "注释正文",
                 _ => "文字预览正文",

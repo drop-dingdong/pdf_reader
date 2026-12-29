@@ -57,26 +57,38 @@ impl PdfReaderApp {
         }) {
             return Err("无法无损重建带关联或富文本的注释，已停止保存".into());
         }
-        Ok(self
-            .new_pdf_annotations()
-            .map(|annotation| crate::export::ExportItem {
-                id: Some(annotation.id.get()),
-                page: annotation.page,
-                origin: self
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.page_geometry(annotation.page))
-                    .map(|geometry| geometry.origin)
-                    .unwrap_or(Point::ORIGIN),
-                kind: annotation.kind.clone(),
-                color: annotation.color,
-                opacity: annotation.opacity,
-                body: annotation.body.clone().filter(|text| !text.is_empty()),
-                author: annotation.author.clone(),
-                created: annotation.created,
-                modified: annotation.modified,
+        self.new_pdf_annotations()
+            .map(|annotation| {
+                let reply_to = self
+                    .threads
+                    .parent(annotation.id)
+                    .map(|parent| {
+                        if self.threads.node(annotation.id).and_then(|n| n.parent) != Some(parent) {
+                            return Err("回复的上级缺失或跨页，已中止保存");
+                        }
+                        self.reply_target(parent)
+                    })
+                    .transpose()?;
+                Ok(crate::export::ExportItem {
+                    reply_to,
+                    id: Some(annotation.id.get()),
+                    page: annotation.page,
+                    origin: self
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.page_geometry(annotation.page))
+                        .map(|geometry| geometry.origin)
+                        .unwrap_or(Point::ORIGIN),
+                    kind: annotation.kind.clone(),
+                    color: annotation.color,
+                    opacity: annotation.opacity,
+                    body: annotation.body.clone().filter(|text| !text.is_empty()),
+                    author: annotation.author.clone(),
+                    created: annotation.created,
+                    modified: annotation.modified,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// 自定义数据保存点包含几何和引用身份，不能只比较标题与尺寸。

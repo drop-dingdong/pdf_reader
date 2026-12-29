@@ -29,6 +29,15 @@ impl AnnotationProtection {
         self
     }
 
+    /// 回复是独立的文字注释，不会重写父项的富文本。对有权限标志的原件保守处理。
+    pub fn check_reply(self) -> Result<(), &'static str> {
+        if self.flags != 0 {
+            Err("此注释只读或已锁定，不能添加回复")
+        } else {
+            Ok(())
+        }
+    }
+
     /// 能否修改或清空正文。
     pub fn check_body(self) -> Result<(), &'static str> {
         if self.rich_only {

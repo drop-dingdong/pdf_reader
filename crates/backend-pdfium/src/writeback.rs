@@ -96,6 +96,8 @@ pub struct WritebackAnnotation {
 /// 与 [`crate::pdf_patch::InlineChanges`] 一样，属于"旁路"补充数据。
 #[derive(Debug, Clone, Default)]
 pub struct AnnotationMetadata {
+    /// 仅增量保存支持新增文字回复。键是子项的自有标识。
+    pub replies: HashMap<u64, crate::pdf_patch::ReplyTarget>,
     /// 仅增量写回使用。与正文变更分别授权。
     pub styles: Vec<crate::pdf_patch::StyleUpdate>,
     /// 新注释：按 `/NM` 里的 id。
@@ -271,6 +273,9 @@ fn write_with_mode(
         )));
     }
     validate(spec)?;
+    if !meta.replies.is_empty() && (!incremental || !only_objectified(spec)) {
+        return Err(WritebackError::Invalid("回复仅支持增量追加文字注释".into()));
+    }
     if spec.pages.is_empty()
         && spec.updates.is_empty()
         && spec.deletes.is_empty()
@@ -575,13 +580,18 @@ fn write_with_mode(
                 bytes = crate::pdf_patch::append_deletes(&bytes, &spec.deletes)
                     .map_err(WritebackError::Invalid)?;
             }
-            if !new_markups.is_empty() || !new_inks.is_empty() || !new_notes.is_empty() {
-                bytes = crate::pdf_patch::append_new_annotations(
+            if !new_markups.is_empty()
+                || !new_inks.is_empty()
+                || !new_notes.is_empty()
+                || !meta.replies.is_empty()
+            {
+                bytes = crate::pdf_patch::append_with_replies(
                     &bytes,
                     &new_markups,
                     &new_inks,
                     &new_notes,
                     &meta.by_id,
+                    &meta.replies,
                 )
                 .map_err(WritebackError::Invalid)?;
             }

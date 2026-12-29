@@ -782,7 +782,7 @@ impl PdfReaderApp {
                     .and_then(|a| self.annotation_status(a)),
                 _ => None,
             };
-            let header = header::Header::new(
+            let mut header = header::Header::new(
                 title_rect,
                 has_primary,
                 link_uri.is_some(),
@@ -790,6 +790,44 @@ impl PdfReaderApp {
                 matches!(owner, FloatOwner::Annotation(_)),
                 status.is_some(),
             );
+            // 独立注释也能发起讨论。极窄窗口仍可从侧栏或页面右键菜单进入。
+            if let (FloatOwner::Annotation(parent), None) = (owner, thread) {
+                if header.text.width() >= 78. {
+                    let center = header.text.right_center() - egui::vec2(19., 0.);
+                    header.text.max.x -= 39.;
+                    let area = egui::Rect::from_center_size(center, egui::vec2(36., 18.));
+                    let reason = self.reply_disabled(parent);
+                    let reply = ui.interact(
+                        area,
+                        Id::unique(("float-reply", id)),
+                        if reason.is_none() {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    let color = if reason.is_some() {
+                        palette.muted
+                    } else if highlighted {
+                        Color32::WHITE
+                    } else if reply.hovered() {
+                        palette.icon_hover
+                    } else {
+                        palette.link
+                    };
+                    ui.painter().text(
+                        center,
+                        egui::Align2::CENTER_CENTER,
+                        "回复",
+                        egui::FontId::proportional(12.),
+                        color,
+                    );
+                    if interactive && reply.float_hint(reason.unwrap_or("回复此注释")).clicked()
+                    {
+                        self.open_reply_editor(parent, ui.ctx());
+                    }
+                }
+            }
             header.paint(self, ui, index, title, status, highlighted);
             // 缩放手柄示意
             painter.rect_filled(handle_rect.shrink(5.0), CornerRadius::ZERO, palette.handle);

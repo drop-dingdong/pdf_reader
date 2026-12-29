@@ -347,6 +347,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-87 | 每串复用一个根浮窗，各条正文、权限、链接、编辑草稿和撤销保持各自的 ID。搜索与链接可展开祖先并定位，切换文档清空讨论串状态 | `nested_pdf_scrolls_to_linked_reply_and_keeps_other_marks_independent`、`thread_buttons_and_double_click_target_the_reply`、`reply_draft_and_undo_stay_bound_to_the_child` |
 | INV-88 | [讨论串浮窗](../crates/app/src/app/floats/thread.rs)每条从同一滚动视口宽度排版。最多三级缩进，标题操作区右对齐。回复铅笔和引用只使用本条 ID，仍受编辑权限和外部链接设置限制 | `thread_layout_stays_within_viewport`、`thread_buttons_and_double_click_target_the_reply`、`external_default_reply_uses_the_same_thread` |
 | INV-89 | [浮窗提示](../crates/app/src/app/floats.rs)仅为悬停说明设置局部背景和文字颜色。浅深两种主题下都应能与点击菜单及正文浮窗区分 | `float_hint_contrasts_with_clicked_menu_in_both_themes` |
+| INV-90 | [新建回复](../crates/app/src/app/threads/create.rs)草稿绑定直接父项，提交前不插入占位，提交须重新检查目标与权限。有下级的父项不能删除或移动重建，撤销重做保留父链 | `reply_draft_never_overwrites_its_parent_or_inserts_a_placeholder`、`same_save_branches_survive_undo_save_redo_and_compaction` |
+| INV-91 | [增量写回](../crates/backend-pdfium/src/pdf_patch/replies.rs)按已有对象引用或同批标识解析同页直接上级，拒绝断链、分组与环。候选 PDF 须核对普通回复的直接上级和代号，失败不能替换原件 | `verify_parent_before_emitting_reply_including_forward_references`、`candidate_with_broken_reply_is_rejected_even_when_both_bodies_match`、`reply_to_external_reply_reopens_with_correct_parent` |
 
 ## 9. 架构层面的已知限制
 

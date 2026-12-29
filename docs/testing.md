@@ -597,6 +597,24 @@ python3 scripts/test_annotation_threads.py
 
 Acrobat、Foxit、Okular 分别在 A、B、C 上仅修改独立便签 07。人工验收使用小写 `checked`，本地脚本同步调整了 07 的预期正文。9 份返存件均通过 7 条标识、预期正文及 5 条父子关系的检查。Acrobat 的 3 份返存件均提示 07 作者变化。此结果只覆盖修改独立便签的情形，未验证这些客户端新增、删除或重排讨论串成员后的保存行为。
 
+## 26. 新建多级回复
+
+以下两项独立，分别使用[样本 D](../test_samples/annotation-replies.pdf)的新副本。该样本使用本程序 `--writeback` 一次写入全部七条。01 是高亮，02 至 06 均为文字回复。两支分别为 01 → 02 → 03 → 04 和 01 → 05 → 06。07 是独立便签。
+
+1. **创建、分支和保存**。打开 07，在浮窗或侧栏点「回复」，输入内容后取消并放弃草稿，应无空回复和未保存标记。再回复 07 为 A，回复 A 为 B，再回复 07 为 C。每次用 Ctrl+Enter 提交，最后统一 Ctrl+S。07 应显示 `+3`，A 与 C 同级，B 的直接上级为 A。A 不可删除。撤销 C、保存、重做 C、再保存，重开后仍为这两支。命中 B 的侧栏搜索应能展开并定位到 B。
+2. **外部返存**。用 Acrobat、Foxit 或 Okular 打开未经修改的 D。观察两支的显示与阅读器有无报错。在每份独立副本中只把 07 正文替换为 `Checked`（大写 C），另存后执行下列命令，参数只填实际返存件。预期保留 7 个标识、5 条关系和约定正文。07 作者变化只提示。检查器不验证阅读器界面是否展示全部层级。
+
+```bash
+python3 scripts/check-annotation-threads.py D acrobat.pdf foxit.pdf okular.pdf
+```
+
+PyMuPDF、Poppler 和 libqpdf 分别修改 07 并重存后已通过检查。PDFium 读回、另存为、整理副本、权限和拒绝异常引用由工作区测试覆盖。以下命令还会倒序写入五类新父项和多级回复，比较写回和整理副本前后的全部 29 个标识与 22 条关系。未指定写回程序时仅运行检查器自测。
+
+```bash
+cargo build -p app
+PDF_READER_WRITEBACK_EXE=target/debug/app python3 scripts/test_annotation_threads.py
+```
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

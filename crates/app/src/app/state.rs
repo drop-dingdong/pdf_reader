@@ -175,6 +175,8 @@ impl Default for MarkdownState {
 /// `merge_readback`、`pdf_ref_changes` 和重开逻辑的输入边界更清楚。
 #[derive(Default)]
 pub(super) struct AnnotationPdfState {
+    /// 绘制菜单时文档会话临时借出，回复入口也必须遵守加密限制。
+    pub(super) encrypted: bool,
     /// 本会话里“来自 PDF、但不属于 overlay”的注释 id。
     pub(super) external_ids: std::collections::HashSet<AnnotationId>,
     /// 按会话 ID 绑定单条原件的限制，删除后从 RemovedAnnotation 恢复。

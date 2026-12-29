@@ -114,6 +114,7 @@ impl PdfReaderApp {
             Default::default()
         };
         self.annotation_pdf = AnnotationPdfState {
+            encrypted: session.opened().document.info().encrypted,
             linked_ids,
             version,
             annotations_disabled: version.is_some_and(|version| version.below_annotation_support()),

@@ -213,10 +213,11 @@ fn body_edits_preserve_linked_objects_and_retire_only_edited_rich_text() {
     app.save_in_place_now().unwrap();
     assert!(!entries()[3].rich_text);
     let saved = fs::read(&pdf).unwrap();
-    assert!(app.delete_annotation(parent));
-    assert!(app.save_in_place_now().is_err());
+    assert!(!app.delete_annotation(parent));
+    assert!(!app.is_dirty());
     assert_eq!(saved, fs::read(&pdf).unwrap());
     assert!(app.delete_annotation(reply));
+    assert!(app.delete_annotation(parent));
     app.save_in_place_now().unwrap();
     assert_eq!(entries().len(), 1);
     app.undo_edit();
