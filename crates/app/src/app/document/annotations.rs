@@ -244,8 +244,6 @@ impl PdfReaderApp {
                 restored += 1;
             }
             if entry.is_some_and(|e| e.editable_style && e.marker == Some(raw_id))
-                && !linked
-                && !rich
                 && protection.can_rebuild()
                 && item.ink_strokes.len() <= 1
             {

@@ -362,7 +362,7 @@ fn edit_after_external_roundtrip() {
                 assert_eq!(old.author, Some(format!("Editor {i:02}")));
             }
             if i == 1 {
-                assert!(!app.annotation_access(old).restyle);
+                assert_eq!(app.annotation_access(old).restyle, engine == "poppler");
                 assert_eq!(
                     app.annotation_pdf.rich_text.contains(&id),
                     engine == "mupdf"
@@ -380,10 +380,11 @@ fn edit_after_external_roundtrip() {
         assert!(reopened.error.is_none());
         assert_eq!(reopened.annotations.len(), count);
         assert!(reopened.annotation_pdf.rich_text.is_empty());
-        assert!(
-            !reopened
+        assert_eq!(
+            reopened
                 .annotation_access(reopened.annotations.get(expected[0].id).unwrap())
-                .restyle
+                .restyle,
+            engine == "poppler"
         );
         for a in &expected {
             assert_eq!(reopened.annotations.get(a.id), Some(a), "{engine}");
@@ -475,6 +476,20 @@ fn reopen_restyle_probe() {
             assert_eq!(a.kind, kind);
         }
     }
+    // 与同色、同透明度的实验行逐像素对比，且只更新父项和普通回复。
+    let linked = dir.join("linked.pdf");
+    assert!(!linked.exists());
+    fs::copy(dir.join("source.pdf"), &linked).unwrap();
+    let mut thread = open("linked");
+    assert!(thread.restyle_annotation(id(1), Some([255, 0, 255]), Some(0.25), None));
+    assert!(thread.recolor_annotation(id(5), [255, 0, 255]));
+    thread.save_in_place_now().unwrap();
+    assert!(thread.annotation_pdf.rich_text.contains(&id(1)));
+    assert_eq!(
+        thread.annotation_pdf.linked_ids,
+        source.annotation_pdf.linked_ids
+    );
+    drop(thread);
     let control = dir.join("current.pdf");
     assert!(!control.exists());
     fs::copy(dir.join("source.pdf"), &control).unwrap();

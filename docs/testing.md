@@ -526,7 +526,7 @@ python3 -B scripts/check-annotation-roundtrip.py --poppler-python /usr/bin/pytho
 python3 -B scripts/check-annotation-restyle.py --export restyle-results
 ```
 
-[脚本](../scripts/check-annotation-restyle.py)单独触发 `reopen_restyle_probe`，调用应用读回与正式保存，检查外部引擎渲染和原对象字段。导出目录含原样本、改色、不透明度、细笔、粗笔、连续改动，以及正式保存 11 次的 `current.pdf` 和整理后的 `compact.pdf`，共八份。[实验结论和限制](annotation-restyle.md)适用于这些样本。
+[脚本](../scripts/check-annotation-restyle.py)单独触发 `reopen_restyle_probe`，调用应用读回与正式保存，检查外部引擎渲染和原对象字段。导出目录含原样本、改色、不透明度、细笔、粗笔、连续改动，以及正式保存 11 次的 `current.pdf`、整理后的 `compact.pdf` 和正式修改父项与回复的 `linked.pdf`，共九份。[实验结论和限制](annotation-restyle.md)适用于这些样本。
 
 可选真机核对。用 Acrobat 或 Okular 打开[改动前](../test_samples/annotation-restyle-before.pdf)和[改动后](../test_samples/annotation-restyle-after.pdf)。忽略原页面印刷的编辑指引，无需修改文件。两份文件都应正常打开。改动后 01–05 为品红、25% 不透明度，04 墨迹明显加粗。05 作为 01 的回复，部分阅读器会将它收在回复列表。页脚右侧额外的蓝色下划线与 02 原来共用外观，必须保持蓝色。核对 01 的正文、作者和回复仍在。
 
@@ -536,6 +536,13 @@ python3 -B scripts/check-annotation-restyle.py --export restyle-results
 
 1. 右键把 02 下划线改为红色，修改其正文并提交，Ctrl+S。连续撤销两次，保存，再连续重做两次，保存并重开。颜色与正文应一起恢复，页脚共用旧外观的蓝色下划线始终不变。用 Acrobat 或 Okular 打开最终文件，核对 02 的颜色和正文。Okular 没有显示 01 的回复时可用 Acrobat 复核。
 2. 将 04 墨迹线宽改为 6 pt，保存。改为 1 pt，再保存。执行「文件 → 整理副本…」。当前窗口应仍为原文档。手动打开整理结果，04 应保持细线，其他注释不变。再修改 04 的颜色，保存并重开，核对颜色、线宽和正文。
+
+## 23. 关联注释的样式
+
+复制[样本](../test_samples/annotation-restyle-before.pdf)，用本程序打开副本。编号按页面行号。全程只改注释样式，保留普通正文。
+
+1. 右键把 01 高亮改为红色，透明度选 50%，Ctrl+S。05 便签仍为原色。再将 05 改为蓝色，保存。撤销一次应只恢复 05 原色，重做并保存，重开后两项颜色及 01 的透明度保持。页脚锁定下划线仍不能改色。
+2. 使用 Acrobat 对照打开原件和保存的副本，核对 01 的正文、作者、05 回复归属以及原件中可见的富文本格式。原件未显示粗体时无需凭外观推断格式是否丢失，自动化测试单独比对原始富文本。Okular 可以核对高亮，回复可见性以 Acrobat 为准。
 
 ## 数据保存的连续操作验收
 

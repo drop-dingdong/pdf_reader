@@ -27,9 +27,7 @@ fn style_and_body_share_identity_through_undo_restore_and_compact() {
     fs::write(&pdf, SOURCE).unwrap();
     let mut app = reader();
     app.open(&pdf, None);
-    for n in [1, 5, 6] {
-        assert!(!app.recolor_annotation(id(n), [0; 3]));
-    }
+    assert!(!app.recolor_annotation(id(6), [0; 3]));
     assert!(!app.is_dirty());
     let line = id(2);
     let initial = app.annotations.get(line).unwrap().clone();
@@ -181,4 +179,115 @@ fn undo_deletion_of_moved_ink_keeps_the_new_geometry() {
     app.save_in_place_now().unwrap();
     app.open(&pdf, None);
     assert_eq!(app.annotations.get(id(4)).unwrap().kind, moved);
+}
+
+#[test]
+fn parent_and_reply_restyle_independently_across_saves() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("thread.pdf");
+    fs::write(&pdf, SOURCE).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    let parent = id(1);
+    let reply = id(5);
+    let old = app.annotations.get(parent).unwrap().clone();
+    let note = app.annotations.get(reply).unwrap().clone();
+    let verify = |app: &PdfReaderApp| {
+        let bytes = fs::read(&pdf).unwrap();
+        let pages = backend_pdfium::pdf_index::page_annotations(&bytes).unwrap();
+        let entries = &pages[0];
+        assert_eq!(refs(&bytes), refs(SOURCE));
+        assert!(entries[0].rich_text && entries[0].editable_style && entries[4].editable_style);
+        assert_eq!(entries[0].popup, entries[5].reference);
+        assert_eq!(entries[4].reply_to, entries[0].reference);
+        assert!(app.annotation_pdf.rich_text.contains(&parent));
+        assert_eq!(app.annotations.get(parent).unwrap().body, old.body);
+        assert_eq!(app.annotations.get(reply).unwrap().body, note.body);
+        assert!(!app.is_dirty());
+    };
+    assert!(app.restyle_annotation(parent, Some([255, 0, 0]), Some(0.5), None));
+    app.save_in_place_now().unwrap();
+    verify(&app);
+    assert_eq!(app.annotations.get(reply).unwrap().color, note.color);
+    assert!(app.recolor_annotation(reply, [0, 0, 255]));
+    app.save_in_place_now().unwrap();
+    verify(&app);
+    app.undo_edit();
+    app.undo_edit();
+    app.save_in_place_now().unwrap();
+    verify(&app);
+    assert_eq!(app.annotations.get(parent).unwrap().color, old.color);
+    assert_eq!(app.annotations.get(parent).unwrap().opacity, old.opacity);
+    assert_eq!(app.annotations.get(reply).unwrap().color, note.color);
+    app.redo_edit();
+    app.redo_edit();
+    app.save_in_place_now().unwrap();
+    verify(&app);
+    assert_eq!(app.annotations.get(reply).unwrap().color, [0, 0, 255]);
+    assert_eq!(app.annotations.get(parent).unwrap().opacity, 0.5);
+    // 单独删除父项仍会产生孤立回复，拒绝保存且保留待写样式。
+    let saved = fs::read(&pdf).unwrap();
+    assert!(app.recolor_annotation(reply, [0, 255, 0]));
+    assert!(app.delete_annotation(parent));
+    assert!(app.save_in_place_now().is_err());
+    assert_eq!(fs::read(&pdf).unwrap(), saved);
+    app.undo_edit();
+    app.save_in_place_now().unwrap();
+    app.open(&pdf, None);
+    verify(&app);
+    assert_eq!(app.annotations.get(reply).unwrap().color, [0, 255, 0]);
+}
+
+#[test]
+fn rich_ink_style_never_authorizes_move_or_triggers_body_cleanup() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("rich-ink.pdf");
+    // 为 04 墨迹加入等长的富文本字段，保持交叉引用表偏移不变。
+    let mut bytes = SOURCE.to_vec();
+    let key = b"/Subj(Review)";
+    let offset = bytes
+        .windows(key.len())
+        .enumerate()
+        .filter(|(_, s)| *s == key)
+        .nth(3)
+        .unwrap()
+        .0;
+    bytes[offset..offset + key.len()].copy_from_slice(b"/RC(<b>x</b>)");
+    fs::write(&pdf, &bytes).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    let ink = id(4);
+    let old = app.annotations.get(ink).unwrap().clone();
+    assert!(app.annotation_pdf.rich_text.contains(&ink));
+    let access = app.annotation_access(&old);
+    assert!(access.restyle && !access.move_ink);
+    assert!(app.restyle_annotation(ink, Some([3, 5, 7]), None, Some(6.)));
+    assert!(app.delete_annotation(ink));
+    app.save_in_place_now().unwrap();
+    app.undo_edit();
+    app.save_in_place_now().unwrap();
+    assert!(app.annotation_pdf.rich_text.contains(&ink));
+    let saved = app.annotations.get(ink).unwrap();
+    assert_eq!(saved.pdf_ref, old.pdf_ref);
+    assert_eq!(saved.body, old.body);
+    assert_eq!(saved.kind.ink().unwrap().1, 6.);
+    assert!(!app.annotation_access(saved).move_ink);
+    // 同批明确修改正文时，只有该条富文本退为普通正文。
+    assert!(app.recolor_annotation(ink, [1, 2, 3]));
+    assert!(app.commit_body_edit(FloatOwner::Annotation(ink), "新普通正文"));
+    app.save_in_place_now().unwrap();
+    assert!(!app.annotation_pdf.rich_text.contains(&ink));
+    assert!(app.annotation_pdf.rich_text.contains(&id(1)));
+    let saved = app.annotations.get(ink).unwrap();
+    assert_eq!(saved.pdf_ref, old.pdf_ref);
+    assert_eq!(saved.color, [1, 2, 3]);
+    assert_eq!(saved.body.as_deref(), Some("新普通正文"));
 }

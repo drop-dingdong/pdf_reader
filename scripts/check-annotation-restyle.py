@@ -53,6 +53,19 @@ def inspect(folder):
                     changed = {k for k in keys if source.xref_get_key(ref, k) != out.xref_get_key(ref, k)}
                     expected = set() if name in ("thin", "thick") and ref != ink else allowed
                     check(changed == expected, f"{name} 对象 {ref} 实际改变了 {changed}")
+        with mu.open(folder / "linked.pdf") as doc:
+            check(not doc.is_repaired and doc[0].annot_xrefs() == refs, "关联样式保存改变了顺序或引用")
+            check(doc.xref_length() == source.xref_length(), "改色时不应重建弹窗、父项或回复")
+            for ref in range(1, source.xref_length()):
+                if ref in (parent, note):
+                    keys = set(source.xref_get_keys(ref)) | set(doc.xref_get_keys(ref))
+                    changed = {k for k in keys if source.xref_get_key(ref, k) != doc.xref_get_key(ref, k)}
+                    expected = {"C", "M", "CA"} if ref == parent else {"C", "M"}
+                    check(changed == expected, f"父项或回复 {ref} 修改了错误的字段 {changed}")
+                else:
+                    check(source.xref_object(ref) == doc.xref_object(ref)
+                          and source.xref_stream_raw(ref) == doc.xref_stream_raw(ref),
+                          f"改父项和回复样式时其他对象 {ref} 变化")
         with mu.open(folder / "current.pdf") as current, mu.open(folder / "compact.pdf") as compact:
             for doc in (current, compact):
                 check(not doc.is_repaired and doc[0].annot_xrefs() == refs, "改样式或整理改变了对象或顺序")
@@ -108,6 +121,10 @@ def pixels(folder, engine):
     own = changed(old, rows(load("dictionary")))
     foreign = changed(rows(render(engine, FOREIGN)), rows(load("foreign-dictionary")))
     check(own == [1, 5] and not foreign, f"{engine} 只改 /C 的对照结果变化 {own} {foreign}")
+    linked = rows(load("linked"))
+    check(changed(old, linked) == [1, 5], f"{engine} 正式关联样式保存的影响区域错误")
+    check(linked[0] == rows(load("combined"))[0] and linked[4] == rows(load("color"))[4],
+          f"{engine} 父项透明度或回复颜色错误")
     current = load("current")
     check(current == load("compact"), f"{engine} 整理副本后渲染不同")
     check(changed(old, rows(current)) == [2, 4], f"{engine} 正式保存的影响区域错误")
@@ -157,7 +174,7 @@ def main():
             pixels(folder, engine)
         if args.export:
             args.export.mkdir(parents=True, exist_ok=False)
-            for name in ("source", *CASES, "current", "compact"):
+            for name in ("source", *CASES, "current", "compact", "linked"):
                 shutil.copyfile(folder / f"{name}.pdf", args.export / f"{name}.pdf")
         print("样式实验通过")
 

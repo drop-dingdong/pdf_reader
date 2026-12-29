@@ -342,6 +342,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-82 | 图片预览按来源区分等待和失败。缓存未命中、排队和取消均不算失败。区域无效、对应瓦片重试耗尽或合成失败才在预览内提示。重新等待或就绪时清除旧提示 | `snapshot_waiting_is_quiet_and_failures_clear_on_retry`、`persistent_preview_failure_stops_retrying_and_can_recover` |
 | INV-83 | [样式更新](annotation-restyle.md)保留原注释对象号、代号、页内顺序和未改字段。外观必须可核验，新外观另分配对象，保留共享原件 | `scripts/check-annotation-restyle.py`、`foreign_appearance_with_own_id_cannot_be_rebuilt` |
 | INV-84 | 主进程从原件及样式差分复算完整样式修订，逐字节比对后才核对后续正文、增删。样式历史仅覆盖样式值 | `verify_binds_metadata_and_fresh_form_to_the_style_request`、`style_and_body_share_identity_through_undo_restore_and_compact` |
+| INV-85 | 仅改样式时保留富文本原始值、流及弹窗与普通回复引用，禁止借此移动关联墨迹。界面与写回共用[关联检查](../crates/backend-pdfium/src/pdf_index/style_links.rs)，分组和歧义关系不开放 | `preserve_rich_text_bytes_popup_and_ordinary_reply`、`ambiguous_links_and_rich_only_do_not_authorize_restyle`、`rich_ink_style_never_authorizes_move_or_triggers_body_cleanup` |
 
 ## 9. 架构层面的已知限制
 

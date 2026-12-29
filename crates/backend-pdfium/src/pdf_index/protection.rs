@@ -53,7 +53,7 @@ impl AnnotationProtection {
         }
     }
 
-    /// 改色或移动目前会重建对象，不能让重建把 LockedContents 等标志清掉。
+    /// 样式修改和对象重建都要求无锁定且未受富文本保护。
     pub fn can_rebuild(self) -> bool {
         self == Self::default()
     }

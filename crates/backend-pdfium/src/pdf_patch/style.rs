@@ -135,25 +135,39 @@ fn accepts(
     dict: &[u8],
     entries: &[Field<'_>],
 ) -> Option<()> {
-    if !a.protection.can_rebuild() || a.rich_text || a.popup.is_some() || a.reply_to.is_some() {
+    if !a.protection.can_rebuild() {
         return None;
     }
     let range = |key: &[u8]| unique_range(entries, key).ok();
     let get = |key: &[u8]| Some(&dict[range(key)??]);
-    for key in [
-        b"AS".as_slice(),
-        b"BS",
-        b"BE",
-        b"Popup",
-        b"IRT",
-        b"RT",
-        b"RC",
-    ] {
+    for key in [b"AS".as_slice(), b"BS", b"BE"] {
         if range(key)?.is_some() {
             return None;
         }
     }
     range(b"M")?;
+    // 有效引用之间的关联在建立整份索引后检查。歧义字段不视为“没有关联”。
+    if range(b"Popup")?.is_some() != a.popup.is_some()
+        || range(b"IRT")?.is_some() != a.reply_to.is_some()
+        || (range(b"RT")?.is_some() && a.reply_to.is_none())
+    {
+        return None;
+    }
+    if let Some(rc) = range(b"RC")? {
+        // 样式补丁只保留原始值，不解码或改写富文本。仅支持直接字符串或间接流。
+        let raw = &dict[rc];
+        let string = raw.starts_with(b"(") || (raw.starts_with(b"<") && !raw.starts_with(b"<<"));
+        if !string {
+            let r = entry_ref(raw)?;
+            let stream = index
+                .object_body(r)?
+                .get(index.dict(r)?.len()..)?
+                .trim_ascii_start();
+            if !stream.starts_with(b"stream\n") && !stream.starts_with(b"stream\r\n") {
+                return None;
+            }
+        }
+    }
     let color = a.color?;
     let alpha = number(get(b"CA")?)?;
     let bbox = bounds(dict)?;
@@ -198,15 +212,11 @@ pub(crate) fn append_styles(
 ) -> Result<Vec<u8>, String> {
     let wanted: HashSet<_> = updates.iter().map(|u| u.reference).collect();
     let mut targets = HashMap::new();
-    let mut parents = HashSet::new();
     let mut ids = HashSet::new();
     let mut duplicates = HashSet::new();
     for (p, page) in pages.iter().enumerate() {
         let Ok(entries) = page else { continue };
         for a in entries {
-            if let Some(parent) = a.reply_to {
-                parents.insert(parent);
-            }
             if let Some(id) = a.marker {
                 if !ids.insert(id) {
                     duplicates.insert(id);
@@ -231,7 +241,6 @@ pub(crate) fn append_styles(
         if page != change.page as usize
             || a.marker != Some(change.id)
             || duplicates.contains(&change.id)
-            || parents.contains(&r)
             || !a.editable_style
         {
             return Err("原注释身份、权限或外观不支持修改样式".into());
@@ -374,8 +383,6 @@ mod tests {
         let entries = pages[0].as_ref().unwrap();
         let ok = change(entries[1]);
         for invalid in [
-            change(entries[0]),
-            change(entries[4]),
             change(
                 *entries
                     .iter()
@@ -427,5 +434,101 @@ mod tests {
         let a = *pages[0].as_ref().unwrap().last().unwrap();
         assert_eq!(a.marker, Some(1234));
         append_styles(&index, &pages, &[change(a)]).unwrap();
+    }
+
+    fn revise(num: u32, key: &[u8], value: &str) -> Vec<u8> {
+        let index = ObjectIndex::new(SOURCE);
+        let mut trailer = index.trailer().unwrap();
+        let mut out = SOURCE.to_vec();
+        let mut entries = vec![];
+        let r = PdfObjectRef { num, gen: 0 };
+        let mut dict = index.dict(r).unwrap().to_vec();
+        let raw = if value == "stream" {
+            let stream = PdfObjectRef {
+                num: trailer.allocate().unwrap(),
+                gen: 0,
+            };
+            let text = "<p><b>Original</b></p>";
+            entries.push((stream, out.len()));
+            out.extend_from_slice(
+                format!(
+                    "{} 0 obj\n<</Length {}>>\nstream\n{text}\nendstream\nendobj\n",
+                    stream.num,
+                    text.len()
+                )
+                .as_bytes(),
+            );
+            format!("{} 0 R", stream.num)
+        } else {
+            value.to_string()
+        };
+        replace(&mut dict, key, raw).unwrap();
+        entries.push((r, out.len()));
+        out.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+        out.extend_from_slice(&dict);
+        out.extend_from_slice(b"\nendobj\n");
+        append_xref(trailer, out, entries).unwrap()
+    }
+
+    #[test]
+    fn ambiguous_links_and_rich_only_do_not_authorize_restyle() {
+        for (num, key, value, affected) in [
+            (44, b"RT".as_slice(), "/Group", &[0, 4][..]),
+            (44, b"RT", "/R /R#54 /Group", &[0, 4]),
+            (44, b"IRT", "44 0 R", &[4]),
+            (44, b"IRT", "999 0 R", &[4]),
+            (45, b"Parent", "38 0 R", &[0, 4]),
+            (37, b"Contents", "(   )", &[0]),
+            (37, b"RC", "(old) /R#43 (duplicate)", &[0]),
+            (37, b"RC", "38 0 R", &[0]),
+        ] {
+            let pdf = revise(num, key, value);
+            let index = ObjectIndex::new(&pdf);
+            let pages = index.annotation_index().unwrap();
+            let entries = pages[0].as_ref().unwrap();
+            for &i in affected {
+                let item: PageAnnot = entries[i];
+                assert!(!item.editable_style, "{num} {value} #{i}");
+                assert!(append_styles(&index, &pages, &[change(item)]).is_err());
+            }
+            assert!(entries[1].editable_style);
+        }
+    }
+
+    #[test]
+    fn preserve_rich_text_bytes_popup_and_ordinary_reply() {
+        for pdf in [
+            SOURCE.to_vec(),
+            revise(37, b"RC", "stream"),
+            revise(44, b"RT", "/#52"),
+        ] {
+            let index = ObjectIndex::new(&pdf);
+            let pages = index.annotation_index().unwrap();
+            let entries = pages[0].as_ref().unwrap();
+            let bytes =
+                append_styles(&index, &pages, &[change(entries[0]), change(entries[4])]).unwrap();
+            let updated = ObjectIndex::new(&bytes);
+            for (i, key) in [
+                (0, b"RC".as_slice()),
+                (0, b"Popup"),
+                (0, b"Contents"),
+                (4, b"IRT"),
+                (4, b"RT"),
+                (5, b"Parent"),
+            ] {
+                let r = entries[i].reference.unwrap();
+                let original = value(index.dict(r).unwrap(), key).unwrap();
+                assert_eq!(value(updated.dict(r).unwrap(), key), Some(original));
+                if key == b"RC" {
+                    if let Some(stream) = entry_ref(original) {
+                        // 仍指向同一段流字节，不能给原流追加另一版内容。
+                        assert_eq!(
+                            bytes.len() - updated.object_body(stream).unwrap().len(),
+                            pdf.len() - index.object_body(stream).unwrap().len()
+                        );
+                    }
+                }
+            }
+        }
     }
 }

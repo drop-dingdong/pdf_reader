@@ -140,12 +140,15 @@ impl PdfReaderApp {
             && protection.can_rebuild()
             && !inline
             && !state.external_ids.contains(&annotation.id)
-            && !state.linked_ids.contains(&annotation.id)
-            && !state.rich_text.contains(&annotation.id)
             && annotation.extra_ink_strokes.is_empty()
             && match state.removed.get(&annotation.id) {
                 Some(removed) => removed.style.is_some(),
-                None => annotation.pdf_ref.is_none() || state.styles.contains_key(&annotation.id),
+                None => {
+                    state.styles.contains_key(&annotation.id)
+                        || (annotation.pdf_ref.is_none()
+                            && !state.linked_ids.contains(&annotation.id)
+                            && !state.rich_text.contains(&annotation.id))
+                }
             };
         AnnotationAccess {
             inline,
@@ -153,7 +156,10 @@ impl PdfReaderApp {
             body_error,
             delete_error,
             restyle,
+            // 移动会重建对象，不能沿用仅修改顶层样式字段的授权。
             move_ink: restyle
+                && !state.linked_ids.contains(&annotation.id)
+                && !state.rich_text.contains(&annotation.id)
                 && !state.removed.contains_key(&annotation.id)
                 && annotation.kind.ink().is_some(),
         }
@@ -422,10 +428,7 @@ impl PdfReaderApp {
         true
     }
 
-    /// 修改自有标注的颜色。
-    ///
-    /// 已写入 PDF 的注释通过“旧对象 deletes + 新对象 pages”重建，避免依赖
-    /// 各阅读器不同的 AP 颜色字段；外部注释暂不改色，避免把别人的注释变成自有对象。
+    /// 仅记录自有注释的样式差分。已有对象保存时保留引用、正文和关联。
     pub(super) fn restyle_annotation(
         &mut self,
         id: AnnotationId,

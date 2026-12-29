@@ -8,6 +8,7 @@
 //! 不依赖 PDFium；解析失败返回错误，调用方决定是否退回“无对象号”。
 
 mod protection;
+mod style_links;
 pub use protection::AnnotationProtection;
 
 use crate::pdf_compact::{Entry, Parsed};
@@ -247,11 +248,13 @@ impl<'a> ObjectIndex<'a> {
     }
 
     pub(crate) fn annotation_index(&self) -> Result<Vec<PageAnnotations>, String> {
-        Ok(self
+        let mut pages: Vec<_> = self
             .page_objects()?
             .into_iter()
             .map(|page| page.annots)
-            .collect())
+            .collect();
+        style_links::restrict(self, &mut pages);
+        Ok(pages)
     }
 
     pub(crate) fn page_objects(&self) -> Result<Vec<PageObject<'_>>, String> {
