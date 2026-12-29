@@ -308,6 +308,7 @@ impl PdfReaderApp {
             self.remember_rich_preview(id, item);
             self.annotation_pdf.external_ids.insert(id);
         }
+        self.threads.bind(ref_pages, &self.annotations);
         restored
     }
 

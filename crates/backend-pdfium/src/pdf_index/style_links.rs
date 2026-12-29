@@ -6,7 +6,7 @@ fn reference(dict: &[u8], key: &[u8]) -> Option<PdfObjectRef> {
     parse_ref_at(&dict[field_range(dict, key).ok()??], &mut 0)
 }
 
-fn ordinary_reply(dict: &[u8]) -> bool {
+pub(super) fn ordinary_reply(dict: &[u8]) -> bool {
     match field_range(dict, b"RT") {
         Ok(None) => true, // PDF 缺省值是 /R
         Ok(Some(range)) => dict[range]
@@ -70,7 +70,7 @@ pub(super) fn restrict(index: &ObjectIndex<'_>, pages: &mut [PageAnnotations]) {
             .is_some_and(|p| p.visible_supported() && p.reply_to.is_none())
             && unique(child, page).is_some()
             && a.visible_supported()
-            && index.dict(child).is_some_and(ordinary_reply);
+            && a.ordinary_reply;
         if !valid {
             blocked.extend([child, parent]);
         }

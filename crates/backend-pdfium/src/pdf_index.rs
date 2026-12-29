@@ -125,6 +125,8 @@ pub struct PageAnnot {
     pub protection: AnnotationProtection,
     /// 回复或分组指向的原注释。
     pub reply_to: Option<PdfObjectRef>,
+    /// 有 /IRT 且 /RT 是普通回复或缺省。分组及歧义类型不能折叠到讨论串。
+    pub ordinary_reply: bool,
     /// 样式字段和外观能否按本程序的格式更新。仍需核对权限、身份及关联。
     pub editable_style: bool,
     /// Hidden/NoView 等不显示标志。
@@ -449,13 +451,15 @@ fn annotation_entry(
     } else {
         None
     };
+    let reply_to = value(b"IRT")?.and_then(|v| parse_ref_at(v, &mut 0));
     let mut entry = PageAnnot {
         editable_style: false,
         rich_stream_start,
         ink_width,
         rich_text,
         protection: AnnotationProtection::new(flags, rich_text, contents),
-        reply_to: value(b"IRT")?.and_then(|v| parse_ref_at(v, &mut 0)),
+        reply_to,
+        ordinary_reply: reply_to.is_some() && style_links::ordinary_reply(dict),
         color,
         reference,
         subtype,

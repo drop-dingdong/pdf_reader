@@ -1,0 +1,357 @@
+use super::*;
+use crate::app::test_support::{reader, Scratch};
+use std::fs;
+
+const PDF: &[u8] = include_bytes!("../../../../../test_samples/annotation-restyle-before.pdf");
+const ROOT: AnnotationId = AnnotationId(1_700_000_000_000_001);
+const NOTE: AnnotationId = AnnotationId(1_700_000_000_000_005);
+
+fn with_pdf(bytes: &[u8], run: impl FnOnce(&mut PdfReaderApp)) {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let path = dir.0.join("thread.pdf");
+    fs::write(&path, bytes).unwrap();
+    let mut app = reader();
+    app.open(&path, None);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    app.render.visible = vec![PageIndex::FIRST];
+    run(&mut app);
+}
+
+fn check_hit(app: &PdfReaderApp, reply: AnnotationId, expected: Option<AnnotationId>) {
+    let session = app.session.as_ref().unwrap();
+    let placement = session.placement(PageIndex::FIRST).unwrap();
+    let bounds = |id| app.annotations.get(id).unwrap().bounds().unwrap();
+    let point = placement.page_to_content(bounds(reply).center());
+    assert_eq!(app.annotation_at(session, point), expected);
+    assert_eq!(
+        app.annotation_at(session, badge(placement, bounds(ROOT), 1).center()),
+        Some(ROOT)
+    );
+}
+
+fn texts(app: &mut PdfReaderApp, sidebar: bool) -> Vec<String> {
+    let ctx = egui::Context::default();
+    let mut labels = Vec::new();
+    for _ in 0..3 {
+        let out = ctx.run_ui(Default::default(), |ui| {
+            if sidebar {
+                ui.set_width(350.);
+                let mut session = app.session.take().unwrap();
+                app.draw_annotation_list(ui, &mut session);
+                app.session = Some(session);
+            } else {
+                app.draw_floats(
+                    ui,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850., 600.)),
+                );
+            }
+        });
+        labels.clear();
+        for s in &out.shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                labels.push(t.galley.text().to_owned());
+            }
+        }
+        out.drop_without_applying_deltas();
+    }
+    labels
+}
+
+#[test]
+fn separated_reply_hidden_on_page_searchable_and_linked_in_one_window() {
+    with_pdf(PDF, |app| {
+        assert_eq!(app.threads.group(ROOT), [ROOT, NOTE]);
+        check_hit(app, NOTE, None);
+        assert!(!texts(app, true).iter().any(|t| t.contains("External 05")));
+        app.annotation_search = "External 05".into();
+        app.collapsed_annotation_pages.insert(0);
+        let labels = texts(app, true);
+        for term in ["External 01", "External 05", "匹配 1 条"] {
+            assert!(labels.iter().any(|t| t.contains(term)), "{labels:?}");
+        }
+        assert!(!labels.iter().any(|t| t.contains("External 02")));
+        app.open_annotation_note(ROOT, egui::pos2(20., 20.));
+        app.threads.folded.insert(ROOT);
+        let link = app.annotation_link_uri(NOTE).unwrap();
+        app.follow_float_link(&link);
+        assert_eq!(app.floats.len(), 1);
+        assert_eq!(app.floats[0].owner, FloatOwner::Annotation(ROOT));
+        assert_eq!(app.threads.scroll_to, Some(NOTE));
+        assert!(app.threads.expanded.contains(&ROOT));
+        for md in [true, false] {
+            app.markdown_floats = md;
+            let labels = texts(app, false);
+            assert!(
+                labels.iter().any(|t| t.contains("External 05")),
+                "{labels:?}"
+            );
+            assert!(
+                labels.iter().any(|t| t.contains("External 01")),
+                "{labels:?}"
+            );
+            assert!(app.threads.scroll_to.is_none());
+        }
+        assert!(!app.is_dirty());
+        assert_eq!(fs::read(app.document_path.as_ref().unwrap()).unwrap(), PDF);
+    });
+}
+
+#[test]
+fn reply_draft_and_undo_stay_bound_to_the_child() {
+    with_pdf(PDF, |app| {
+        let owner = FloatOwner::Annotation(NOTE);
+        app.open_annotation_note(NOTE, egui::Pos2::ZERO);
+        let window = app.floats[0].id;
+        app.open_body_editor(owner, "回复草稿".into(), None, &egui::Context::default());
+        app.close_float(window);
+        assert_eq!(app.floats.len(), 1);
+        assert!(matches!(
+            app.save_flow.pending_edit_action,
+            Some(EditDiscardAction::CloseFloat(_))
+        ));
+        app.save_flow.pending_edit_action = None;
+        assert!(app.save_body_draft());
+        assert_eq!(app.body_source(owner), Some("回复草稿"));
+        assert_eq!(
+            app.body_source(FloatOwner::Annotation(ROOT)),
+            Some("External 01 中文")
+        );
+        app.undo_edit();
+        assert_eq!(app.body_source(owner), Some("External 05 中文"));
+        assert!(app.delete_annotation(NOTE));
+        assert!(app.threads.group(ROOT).is_empty());
+        assert_eq!(app.floats.len(), 1);
+        if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_some() {
+            app.save_in_place_now().unwrap();
+        }
+        app.undo_edit();
+        assert_eq!(app.threads.group(ROOT), [ROOT, NOTE]);
+        if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_some() {
+            app.save_in_place_now().unwrap();
+        }
+        assert_eq!(app.threads.root(NOTE), ROOT);
+        assert_eq!(app.floats[0].id, window);
+    });
+}
+
+#[test]
+fn nested_geometry_stays_visible_and_cycles_or_missing_parents_fall_back() {
+    with_pdf(PDF, |app| {
+        let ink = AnnotationId(ROOT.get() + 3);
+        app.threads.parents.insert(ink, ROOT);
+        app.threads.parents.insert(NOTE, ink);
+        app.threads.rebuild(&app.annotations);
+        assert_eq!(app.threads.group(ROOT), [ROOT, ink, NOTE]);
+        assert_eq!(app.threads.node(NOTE).unwrap().depth, 2);
+        assert_eq!(app.threads.anchor(ink), ink);
+        assert_eq!(app.threads.anchor(NOTE), ink);
+        app.threads.folded.extend([ROOT, ink]);
+        app.open_annotation_note(NOTE, egui::Pos2::ZERO);
+        assert!(app.threads.folded.is_empty());
+        for parent in [NOTE, AnnotationId(999)] {
+            app.threads.parents.insert(ROOT, parent);
+            app.threads.rebuild(&app.annotations);
+            assert!(app.threads.group(ROOT).is_empty());
+            assert_eq!(app.threads.anchor(NOTE), NOTE);
+        }
+    });
+}
+
+#[test]
+fn grouped_notes_are_not_replies() {
+    let mut bytes = PDF.to_vec();
+    let key = b"/Subj(Review) /IRT 37 0 R /RT /R";
+    let at = bytes.windows(key.len()).rposition(|v| v == key).unwrap();
+    bytes[at..at + key.len()].copy_from_slice(b"/Subj(Ok) /IRT 37 0 R /RT /Group");
+    with_pdf(&bytes, |app| {
+        assert!(app.threads.group(ROOT).is_empty());
+        assert_eq!(app.threads.anchor(NOTE), NOTE);
+    });
+}
+
+#[test]
+fn external_default_reply_uses_the_same_thread() {
+    let bytes = include_bytes!("../../../tests/fixtures/roundtrip/mupdf.pdf");
+    with_pdf(bytes, |app| {
+        let id = app
+            .annotations
+            .iter()
+            .find(|a| a.body.as_deref() == Some("Reply 01"))
+            .unwrap()
+            .id;
+        assert_eq!(app.threads.group(ROOT), [ROOT, id]);
+        assert_eq!(app.threads.anchor(NOTE), NOTE);
+        assert!(app.annotation_link_uri(id).is_none());
+        app.allow_external_annotation_links = true;
+        app.follow_float_link(&app.annotation_link_uri(id).unwrap());
+        assert_eq!(app.threads.scroll_to, Some(id));
+        assert_eq!(app.thread_owner(0), Some(ROOT));
+    });
+}
+
+// 可选本地 Acrobat 返存件。只在临时副本上读取，不随仓库分发。
+#[test]
+#[ignore = "需要 PDF_READER_ACROBAT_THREAD 指向带有「保留回复」的往返样本"]
+fn overlapping_acrobat_reply() {
+    let bytes = fs::read(std::env::var_os("PDF_READER_ACROBAT_THREAD").unwrap()).unwrap();
+    with_pdf(&bytes, |app| {
+        let reply = app
+            .annotations
+            .iter()
+            .find(|a| a.body.as_deref() == Some("保留回复"))
+            .unwrap()
+            .id;
+        assert_eq!(app.threads.group(ROOT), [ROOT, reply]);
+        check_hit(app, reply, Some(ROOT));
+        assert_eq!(app.threads.anchor(NOTE), NOTE);
+        app.open_annotation_note(reply, egui::pos2(20., 20.));
+        let labels = texts(app, false);
+        for term in ["保留回复", "本地01"] {
+            assert!(labels.iter().any(|t| t.contains(term)), "{labels:?}");
+        }
+        assert_eq!(
+            fs::read(app.document_path.as_ref().unwrap()).unwrap(),
+            bytes
+        );
+    });
+}
+
+#[test]
+fn thread_buttons_and_double_click_target_the_reply() {
+    with_pdf(PDF, |app| {
+        let ctx = egui::Context::default();
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850., 600.));
+        app.open_annotation_note(ROOT, egui::pos2(30., 40.));
+        let mut time = 0.;
+        let mut frame = |app: &mut PdfReaderApp, events| {
+            time += 0.04;
+            let input = egui::RawInput {
+                screen_rect: Some(canvas),
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                app.canvas_layer = ui.layer_id();
+                app.draw_floats(ui, canvas);
+                app.detect_body_double_click(ui);
+            });
+            let mut labels = HashMap::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    let p = t.pos + t.galley.size() * 0.5;
+                    if s.clip_rect.contains(p) {
+                        labels.insert(t.galley.text().to_owned(), p);
+                    }
+                }
+            }
+            out.drop_without_applying_deltas();
+            labels
+        };
+        let mut click = |app: &mut PdfReaderApp, target: &str, times| {
+            for _ in 0..9 {
+                frame(app, vec![]);
+            }
+            let labels = frame(app, vec![]);
+            let pos = *labels
+                .iter()
+                .find(|(t, _)| t.contains(target))
+                .unwrap_or_else(|| panic!("{target} {labels:?}"))
+                .1;
+            for _ in 0..times {
+                for pressed in [true, false] {
+                    frame(
+                        app,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                    );
+                }
+            }
+        };
+        click(app, "1 条回复", 1);
+        assert!(app.threads.folded.contains(&ROOT));
+        click(app, "1 条回复", 1);
+        assert!(!app.threads.folded.contains(&ROOT));
+        click(app, "编辑", 1);
+        assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
+        app.editing_body = None;
+        app.markdown_floats = false;
+        // 上一组操作距双击需超过 egui 的连击判定时间。
+        click(app, "External 05", 2);
+        assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
+        assert!(!app.is_dirty());
+    });
+}
+
+#[test]
+fn nested_pdf_scrolls_to_linked_reply_and_keeps_other_marks_independent() {
+    let bytes = include_bytes!("../../../../../test_samples/annotation-threads.pdf");
+    with_pdf(bytes, |app| {
+        let [root, first, second, third, last, line, note] =
+            [1, 2, 3, 4, 5, 6, 7].map(|i| AnnotationId(1_700_000_000_000_100 + i));
+        assert_eq!(
+            app.threads.group(root),
+            [root, first, second, third, last, line]
+        );
+        assert_eq!(app.threads.node(last).unwrap().depth, 4);
+        assert_eq!(app.threads.anchor(last), root);
+        assert_eq!(app.threads.anchor(line), line);
+        assert_eq!(app.threads.root(note), note);
+        app.annotation_search = "Boundary check".into();
+        let sidebar = texts(app, true);
+        assert!(
+            sidebar.iter().any(|t| t.contains("Boundary check")),
+            "{sidebar:?}"
+        );
+        assert!(!sidebar.iter().any(|t| t.contains("Independent note")));
+        app.markdown_floats = true;
+        app.open_annotation_note(root, egui::pos2(40., 40.));
+        app.threads.folded.insert(first);
+        assert_eq!(
+            app.threads.displayed(root).collect::<Vec<_>>(),
+            [root, first, line]
+        );
+        let uri = app.annotation_link_uri(last).unwrap();
+        assert!(app
+            .body_source(FloatOwner::Annotation(root))
+            .unwrap()
+            .contains(&uri));
+        app.follow_float_link(&uri);
+        assert!(app.threads.folded.is_empty());
+        assert_eq!(app.floats.len(), 1);
+        let ctx = egui::Context::default();
+        let mut visible = false;
+        for i in 0..15 {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(i as f64 * 0.05),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.draw_floats(
+                        ui,
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850., 600.)),
+                    );
+                },
+            );
+            visible=out.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t)
+                if t.galley.text().contains("Boundary check") && shape.clip_rect.contains(t.pos+t.galley.size()*0.5)));
+            out.drop_without_applying_deltas();
+        }
+        assert!(visible, "链接应把深层回复滚动到可视范围");
+        app.open_annotation_note(note, egui::pos2(50., 50.));
+        assert_eq!(app.floats.len(), 2);
+        assert!(!app.is_dirty());
+    });
+}

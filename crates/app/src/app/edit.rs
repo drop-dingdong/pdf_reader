@@ -258,6 +258,29 @@ impl PdfReaderApp {
                 }
             }
         }
+        if let AppEdit::AddAnnotation { annotation } | AppEdit::DeleteAnnotation { annotation } =
+            &edit
+        {
+            if self.threads.involved(annotation.id) {
+                self.threads.rebuild(&self.annotations);
+                // 恢复父项后，原先独立打开的回复重新并入父项浮窗。
+                let mut seen = std::collections::HashSet::new();
+                for window in &mut self.floats {
+                    if let FloatOwner::Annotation(id) = window.owner {
+                        window.owner = FloatOwner::Annotation(self.threads.root(id));
+                    }
+                }
+                self.floats.retain(|window| {
+                    if let FloatOwner::Annotation(id) = window.owner {
+                        if !seen.insert(id) {
+                            self.markdown.forget_float(window.id);
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
+        }
         let affects_pdf = edit.affects_pdf();
         if record {
             let description = edit.describe();

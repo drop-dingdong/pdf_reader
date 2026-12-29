@@ -2,6 +2,7 @@
 
 use super::*;
 mod header;
+mod thread;
 
 use crate::view::{
     body_size_of, clamp_float_rect, drag_float_rect, fit_inside, float_rect_at_row, move_to_last,
@@ -61,6 +62,21 @@ impl PdfReaderApp {
         let mut active = std::collections::HashSet::new();
         if self.markdown_floats {
             for window in &self.floats {
+                if let FloatOwner::Annotation(root) = window.owner {
+                    for reply in self.threads.displayed(root).skip(1) {
+                        if self.rich_preview(reply).is_none() {
+                            if let Some(text) =
+                                self.annotations.get(reply).and_then(|a| a.body.as_deref())
+                            {
+                                active.extend(
+                                    crate::image_store::markdown_refs(text)
+                                        .into_iter()
+                                        .map(|r| r.record_id),
+                                );
+                            }
+                        }
+                    }
+                }
                 if let FloatContent::Text(text) = &window.content {
                     if let Some(prepared) = self
                         .markdown
@@ -491,13 +507,20 @@ impl PdfReaderApp {
             .iter()
             .find(|window| window.id == id)
             .map(|w| w.owner);
-        if self.body_edit_owner() == owner && self.body_edit_dirty() {
+        let editing_here = match (self.body_edit_owner(), owner) {
+            (Some(FloatOwner::Annotation(target)), Some(FloatOwner::Annotation(root))) => {
+                self.threads.root(target) == root
+            }
+            (Some(editing), Some(window)) => editing == window,
+            _ => false,
+        };
+        if editing_here && self.body_edit_dirty() {
             self.save_flow.pending_edit_action = Some(EditDiscardAction::CloseFloat(id));
             return;
         }
         self.floats.retain(|window| window.id != id);
         self.markdown.forget_float(id);
-        if owner.is_some() && self.body_edit_owner() == owner {
+        if editing_here {
             self.editing_body = None;
         }
         self.message = format!("已关闭浮窗 #{id}");
@@ -556,7 +579,9 @@ impl PdfReaderApp {
             // 空正文也要保留“可编辑”语义：标题栏 ✎ / 双击进入编辑器，不能因为
             // 文本为空就把命中区域或入口一起省掉。
             let has_text = matches!(&self.floats[index].content, FloatContent::Text(_));
-            let scrollable = (self.markdown_floats && has_text)
+            let thread = self.thread_owner(index);
+            let scrollable = thread.is_some()
+                || (self.markdown_floats && has_text)
                 || matches!(self.floats[index].content, FloatContent::Rich(_));
             let wheel_owner = topmost_under_pointer == Some(id);
             // 指针在编辑窗口/弹层上时，浮窗不应收到任何点击/拖动动作（否则窗口背景下的
@@ -779,7 +804,15 @@ impl PdfReaderApp {
                     palette.icon
                 };
                 self.paint_icon(ui, icons::Icon::Edit, edit_center, 13.0, edit_color);
-                if interactive && edit_response.on_hover_text("编辑正文").clicked() {
+                if interactive
+                    && edit_response
+                        .on_hover_text(if thread.is_some() {
+                            "编辑父注释正文"
+                        } else {
+                            "编辑正文"
+                        })
+                        .clicked()
+                {
                     if let FloatContent::Text(text) = &self.floats[index].content {
                         let owner = self.floats[index].owner;
                         let text = text.clone();
@@ -881,7 +914,11 @@ impl PdfReaderApp {
                     }
                 }
             }
-            self.draw_float_content(ui, canvas, rect, index, &body, wheel_owner);
+            if let Some(root) = thread {
+                self.draw_thread(ui, root, id, rect.intersect(canvas), wheel_owner);
+            } else {
+                self.draw_float_content(ui, canvas, rect, index, &body, wheel_owner);
+            }
         }
         if let Some(id) = close {
             self.close_float(id);

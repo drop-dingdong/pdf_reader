@@ -159,6 +159,15 @@ impl PdfReaderApp {
 
         let query = self.annotation_search.trim().to_lowercase();
         let mut rows: Vec<AnnotationRow> = Vec::new();
+        let filtering = !query.is_empty()
+            || self.annotation_only_external
+            || self.annotation_only_readonly
+            || !(self.annotation_show_highlight
+                && self.annotation_show_underline
+                && self.annotation_show_strike
+                && self.annotation_show_ink
+                && self.annotation_show_note);
+        let mut matches = std::collections::HashSet::new();
         for annotation in self.annotations.iter() {
             let (label, visible) = annotation_kind_label(&annotation.kind);
             if !visible {
@@ -181,8 +190,8 @@ impl PdfReaderApp {
             if self.annotation_only_readonly && !self.annotation_access(annotation).readonly {
                 continue;
             }
-            if !query.is_empty() && !self.annotation_matches_query(annotation, &query) {
-                continue;
+            if !query.is_empty() && self.annotation_matches_query(annotation, &query) {
+                matches.insert(annotation.id);
             }
             rows.push(AnnotationRow {
                 page: annotation.page,
@@ -191,6 +200,19 @@ impl PdfReaderApp {
                 modified: annotation.modified,
                 bounds: annotation.bounds(),
             });
+        }
+        if !query.is_empty() {
+            let mut shown = matches.clone();
+            for &id in &matches {
+                let mut next = self.threads.node(id).and_then(|n| n.parent);
+                while let Some(p) = next {
+                    if !shown.insert(p) {
+                        break;
+                    }
+                    next = self.threads.node(p).and_then(|n| n.parent);
+                }
+            }
+            rows.retain(|row| shown.contains(&row.id));
         }
         if rows.is_empty() {
             ui.label(if self.annotations.is_empty() {
@@ -210,7 +232,10 @@ impl PdfReaderApp {
         for row in &rows {
             *counts.entry(row.page.get()).or_default() += 1;
         }
-        ui.label(if recent {
+        self.threads.arrange(&mut rows, recent, filtering);
+        ui.label(if !query.is_empty() {
+            format!("匹配 {} 条", matches.len())
+        } else if recent {
             format!("{total} 条 · 按修改时间")
         } else {
             format!("{total} 条")
@@ -228,7 +253,8 @@ impl PdfReaderApp {
                         if last_page.is_some() {
                             ui.add_space(6.0);
                         }
-                        let collapsed = self.collapsed_annotation_pages.contains(&page.get());
+                        let collapsed = query.is_empty()
+                            && self.collapsed_annotation_pages.contains(&page.get());
                         let count = counts.get(&page.get()).copied().unwrap_or(0);
                         let arrow = if collapsed { "▸" } else { "▾" };
                         let text = RichText::new(format!(
@@ -237,7 +263,7 @@ impl PdfReaderApp {
                         ))
                         .strong()
                         .color(ui.visuals().weak_text_color());
-                        if ui.selectable_label(false, text).clicked() {
+                        if ui.selectable_label(false, text).clicked() && query.is_empty() {
                             if collapsed {
                                 self.collapsed_annotation_pages.remove(&page.get());
                             } else {
@@ -246,7 +272,10 @@ impl PdfReaderApp {
                         }
                         last_page = Some(page);
                     }
-                    if !recent && self.collapsed_annotation_pages.contains(&page.get()) {
+                    if !recent
+                        && query.is_empty()
+                        && self.collapsed_annotation_pages.contains(&page.get())
+                    {
                         continue;
                     }
                     // 与 preview 行一致：先按整行宽度占位，再在行内做交互；
@@ -259,8 +288,51 @@ impl PdfReaderApp {
                     if !ui.is_rect_visible(row_rect) {
                         continue;
                     }
-                    let rect =
+                    let mut rect =
                         egui::Rect::from_min_max(row_rect.min + EVec2::new(4.0, 0.0), row_rect.max);
+                    if let Some(node) = self.threads.node(id) {
+                        let shift =
+                            (node.depth.min(3) as f32 * 12.).min((row_width - 165.).max(0.));
+                        rect.min.x += shift;
+                        let toggle =
+                            egui::Rect::from_min_size(rect.min, egui::vec2(17., rect.height()));
+                        let arrow = if node.descendants == 0 {
+                            "↳"
+                        } else if filtering || self.threads.expanded.contains(&id) {
+                            "▾"
+                        } else {
+                            "▸"
+                        };
+                        ui.painter().text(
+                            toggle.center(),
+                            Align2::CENTER_CENTER,
+                            arrow,
+                            egui::FontId::proportional(13.),
+                            ui.visuals().weak_text_color(),
+                        );
+                        if node.descendants > 0 && !filtering {
+                            let res = ui.interact(
+                                toggle,
+                                Id::unique(("thread-expand", id.get())),
+                                Sense::click(),
+                            );
+                            if res
+                                .on_hover_text(format!("展开或收起 {} 条回复", node.descendants))
+                                .clicked()
+                                && !self.threads.expanded.remove(&id)
+                            {
+                                self.threads.expanded.insert(id);
+                            }
+                        }
+                        rect.min.x += 17.;
+                    }
+                    if !query.is_empty() && matches.contains(&id) {
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(2),
+                            ui.visuals().selection.bg_fill.gamma_multiply(0.35),
+                        );
+                    }
                     let response = ui.interact(
                         rect,
                         Id::unique(("annotation-row", id.get())),
@@ -307,6 +379,14 @@ impl PdfReaderApp {
 
     /// 注释行的 ⋯ / 右键菜单。
     fn annotation_row_menu(&mut self, ui: &mut egui::Ui, id: AnnotationId) {
+        if self.threads.node(id).is_some() {
+            if ui.button("跳到位置").clicked() {
+                self.jump_to_annotation(id);
+                ui.close();
+            }
+            self.annotation_context_menu(ui, id);
+            return;
+        }
         let uri = self.annotation_link_uri(id);
         let copy = ui.add_enabled(uri.is_some(), egui::Button::new("复制引用链接"));
         let copy = if uri.is_some() {

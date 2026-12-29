@@ -343,6 +343,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-83 | [样式更新](annotation-restyle.md)保留原注释对象号、代号、页内顺序和未改字段。外观必须可核验，新外观另分配对象，保留共享原件 | `scripts/check-annotation-restyle.py`、`foreign_appearance_with_own_id_cannot_be_rebuilt` |
 | INV-84 | 主进程从原件及样式差分复算完整样式修订，逐字节比对后才核对后续正文、增删。样式历史仅覆盖样式值 | `verify_binds_metadata_and_fresh_form_to_the_style_request`、`style_and_body_share_identity_through_undo_restore_and_compact` |
 | INV-85 | 仅改样式时保留富文本原始值、流及弹窗与普通回复引用，禁止借此移动关联墨迹。界面与写回共用[关联检查](../crates/backend-pdfium/src/pdf_index/style_links.rs)，分组和歧义关系不开放 | `preserve_rich_text_bytes_popup_and_ordinary_reply`、`ambiguous_links_and_rich_only_do_not_authorize_restyle`、`rich_ink_style_never_authorizes_move_or_triggers_body_cleanup` |
+| INV-86 | [讨论串](../crates/app/src/app/threads.rs)只用核验后的对象引用绑定同页普通回复。按根展开，环、断链、分组和不明关系不隐藏。仅文字回复用上级标记定位，绘制和命中一致，PDF 几何不变 | `grouped_notes_are_not_replies`、`nested_geometry_stays_visible_and_cycles_or_missing_parents_fall_back`、`separated_reply_hidden_on_page_searchable_and_linked_in_one_window` |
+| INV-87 | 每串复用一个根浮窗，各条正文、权限、链接、编辑草稿和撤销保持各自的 ID。搜索与链接可展开祖先并定位，切换文档清空讨论串状态 | `nested_pdf_scrolls_to_linked_reply_and_keeps_other_marks_independent`、`thread_buttons_and_double_click_target_the_reply`、`reply_draft_and_undo_stay_bound_to_the_child` |
 
 ## 9. 架构层面的已知限制
 

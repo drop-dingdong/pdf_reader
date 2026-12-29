@@ -485,6 +485,7 @@ impl PdfReaderApp {
 
     /// 只跳到注释位置（不打开正文浮窗）；侧栏菜单/浮窗 goto 用。
     pub(super) fn jump_to_annotation(&mut self, id: AnnotationId) {
+        let id = self.threads.anchor(id);
         let Some(annotation) = self.annotations.get(id) else {
             return;
         };
@@ -646,21 +647,41 @@ impl PdfReaderApp {
                 continue;
             }
             let page_point = placement.content_to_page(content);
-            if let Some(hit) = self
-                .annotations
-                .on_page(page)
-                .filter(|annotation| annotation.contains(page_point, tolerance))
-                // 与绘制顺序一致，墨迹等在高亮之上，同层最后绘制的优先。
-                .max_by_key(|a| !matches!(a.kind, AnnotationKind::Highlight { .. }))
-            {
-                return Some(hit.id);
+            // 徽标在最上层。与绘制共用相同的位置和可见性，不额外扫描一遍页面。
+            let mut badge_hit = None;
+            let mut foreground = None;
+            let mut highlight = None;
+            for a in self.annotations.on_page(page) {
+                if let Some(node) = self.threads.node(a.id) {
+                    if node.anchor != a.id {
+                        continue;
+                    }
+                    if node.parent.is_none()
+                        && a.bounds().is_some_and(|b| {
+                            threads::badge(placement, b, node.descendants).contains(content)
+                        })
+                    {
+                        badge_hit = Some(a.id);
+                    }
+                }
+                if a.contains(page_point, tolerance) {
+                    if matches!(a.kind, AnnotationKind::Highlight { .. }) {
+                        highlight = Some(a.id);
+                    } else {
+                        foreground = Some(a.id);
+                    }
+                }
+            }
+            if let Some(hit) = badge_hit.or(foreground).or(highlight) {
+                return Some(hit);
             }
         }
         None
     }
 
     /// 从注释列表定位：跳页、给中性轮廓、打开正文浮窗。
-    pub(super) fn focus_annotation(&mut self, id: AnnotationId, session: &DocumentSession) {
+    pub(super) fn focus_annotation(&mut self, target: AnnotationId, session: &DocumentSession) {
+        let id = self.threads.anchor(target);
         let Some(annotation) = self.annotations.get(id) else {
             return;
         };
@@ -692,11 +713,14 @@ impl PdfReaderApp {
             at.y = at.y.clamp(self.canvas_rect.top(), max_y);
         }
         self.annotation_focus = Some((id, self.runtime.clock.now() + ANNOTATION_FOCUS));
-        self.open_annotation_note(id, at);
+        self.open_annotation_note(target, at);
     }
 
     /// 点击标注：打开/置顶它的正文浮窗（正文直接属于注释，不再经过 preview）。
-    pub(super) fn open_annotation_note(&mut self, id: AnnotationId, at: egui::Pos2) {
+    pub(super) fn open_annotation_note(&mut self, target: AnnotationId, at: egui::Pos2) {
+        self.threads
+            .reveal(target, self.runtime.clock.now() + ANNOTATION_FOCUS);
+        let id = self.threads.root(target);
         let Some(annotation) = self.annotations.get(id) else {
             return;
         };
@@ -714,7 +738,12 @@ impl PdfReaderApp {
             self.click_highlight = Some((float_id, self.runtime.clock.now() + CLICK_HIGHLIGHT));
             return;
         }
-        let rect = egui::Rect::from_min_size(at, EVec2::new(280.0, 150.0));
+        let size = if self.threads.node(id).is_some() {
+            EVec2::new(360., 280.)
+        } else {
+            EVec2::new(280., 150.)
+        };
+        let rect = egui::Rect::from_min_size(at, size);
         let float_id = self.next_float_id;
         self.next_float_id += 1;
         self.floats.push(Float {

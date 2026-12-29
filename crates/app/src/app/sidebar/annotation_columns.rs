@@ -97,7 +97,11 @@ impl PdfReaderApp {
         painter.text(
             egui::pos2(x + 11.0, y),
             Align2::LEFT_CENTER,
-            row.label,
+            if self.threads.anchor(row.id) != row.id {
+                "回复"
+            } else {
+                row.label
+            },
             FontId::proportional(12.0),
             ui.visuals().text_color(),
         );
@@ -130,6 +134,15 @@ impl PdfReaderApp {
         } else {
             body_summary(self.annotation_list_body(annotation))
         };
+        let count = self.threads.node(row.id).map_or(0, |n| n.descendants);
+        if count > 0 && end - left > 58. {
+            let label = format!("+{count}");
+            let galley = painter.layout_no_wrap(label, FontId::proportional(11.), weak);
+            let size = galley.size();
+            end -= size.x;
+            painter.galley(egui::pos2(end, y - size.y / 2.), galley, weak);
+            end -= 6.;
+        }
         if end > left {
             let color = if failed {
                 float_palette(self.dark_mode).warning
@@ -171,6 +184,18 @@ impl PdfReaderApp {
             row.label,
             a.author.as_deref().unwrap_or("未署名")
         ));
+        if let Some(parent) = self
+            .threads
+            .node(row.id)
+            .and_then(|n| n.parent)
+            .and_then(|p| self.annotations.get(p))
+        {
+            ui.weak(format!(
+                "回复 {} · {}",
+                parent.author.as_deref().unwrap_or("未署名"),
+                body_summary(self.annotation_list_body(parent))
+            ));
+        }
         if let Some(line) = annotation_time_line(a.created, a.modified) {
             ui.weak(line);
         }

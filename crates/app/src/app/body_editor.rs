@@ -335,7 +335,10 @@ impl PdfReaderApp {
         let Some(index) = self.topmost_float_at(position) else {
             return;
         };
-        if matches!(self.floats[index].content, FloatContent::Rich(_)) {
+        // 讨论串按条目处理双击，不能把回复的双击交给父项。
+        if self.thread_owner(index).is_some()
+            || matches!(self.floats[index].content, FloatContent::Rich(_))
+        {
             return;
         }
         let rect = self.floats[index].rect;

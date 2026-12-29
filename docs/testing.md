@@ -541,8 +541,19 @@ python3 -B scripts/check-annotation-restyle.py --export restyle-results
 
 复制[样本](../test_samples/annotation-restyle-before.pdf)，用本程序打开副本。编号按页面行号。全程只改注释样式，保留普通正文。
 
-1. 右键把 01 高亮改为红色，透明度选 50%，Ctrl+S。05 便签仍为原色。再将 05 改为蓝色，保存。撤销一次应只恢复 05 原色，重做并保存，重开后两项颜色及 01 的透明度保持。页脚锁定下划线仍不能改色。
+1. 右键把 01 高亮改为红色，透明度选 50%，Ctrl+S。05 便签仍为原色。从讨论串浮窗的 05「⋯」菜单将其改为蓝色，保存。撤销一次应只恢复 05 原色，重做并保存，重开后两项颜色及 01 的透明度保持。页脚锁定下划线仍不能改色。
 2. 使用 Acrobat 对照打开原件和保存的副本，核对 01 的正文、作者、05 回复归属以及原件中可见的富文本格式。原件未显示粗体时无需凭外观推断格式是否丢失，自动化测试单独比对原始富文本。Okular 可以核对高亮，回复可见性以 Acrobat 为准。
+
+## 24. 已有回复的讨论串
+
+1. **多级讨论和链接**。打开[多级样本](../test_samples/annotation-threads.pdf)，开启 Markdown。首行高亮旁应显示 `+5`，点击后在一个浮窗中看到父项与回复。折叠 Alex 的第一条回复，点击父项的 `Jump to the final check`，分支应展开并滚动到 `Boundary check`，短暂突出该条。点击页面中段下划线应复用同一浮窗并定位 Sam 的回复。底部独立便签应另开一个浮窗。侧栏搜索 `Boundary check` 应仅计一次匹配，同时列出上级。
+2. **分离和重叠**。打开[分离样本](../test_samples/annotation-restyle-before.pdf)，05 原位置应无独立图标，01 的讨论串中能找到它。若有 Acrobat 返存件，点击 01 高亮与「保留回复」重合处，应打开同一讨论串，原来独立的 05 仍可单独打开。两种情况下都可双击回复或点「编辑」确认编辑对象，再取消。阅读、定位、折叠和取消均不产生未保存标记。
+
+自动测试覆盖实际鼠标事件、回复草稿、跨保存撤销、断链、分组和循环。Acrobat 返存件不随仓库提供，可另用本地文件执行附加测试。测试仅读取临时副本。
+
+```bash
+PDF_READER_ACROBAT_THREAD=/path/to/tmp_adobe_change-1.pdf cargo test -p app --lib overlapping_acrobat_reply -- --ignored
+```
 
 ## 数据保存的连续操作验收
 

@@ -31,6 +31,7 @@ impl PdfReaderApp {
                 self.search_open = false;
                 self.annotation_search.clear();
                 self.collapsed_annotation_pages.clear();
+                self.threads = Default::default();
 
                 let notes = DocumentNotes::restore(session, saved.map(|notes| *notes));
                 self.navigation = notes.navigation;

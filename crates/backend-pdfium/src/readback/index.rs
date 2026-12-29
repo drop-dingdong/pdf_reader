@@ -160,6 +160,7 @@ mod tests {
             rich_stream_start: None,
             protection: Default::default(),
             reply_to: None,
+            ordinary_reply: false,
             ink_width: None,
             editable_style: false,
             color: None,

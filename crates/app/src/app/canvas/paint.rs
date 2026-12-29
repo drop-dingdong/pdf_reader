@@ -357,6 +357,7 @@ impl PdfReaderApp {
         if self.show_annotations && !self.interaction.capturing() {
             let mut highlights = highlight::Layer::new(&painter, self.highlight_renderer.as_ref());
             let mut hovered_highlight = None;
+            let mut badges = Vec::new();
             // 画布注释不是 egui widget：命中判断自己裁剪到 canvas，并避开弹层/拖拽/浮窗。
             let using_pointer = ui.ctx().egui_is_using_pointer();
             let pointer = ui.ctx().pointer_hover_pos().filter(|position| {
@@ -373,6 +374,21 @@ impl PdfReaderApp {
                 )
                 .intersect(canvas);
                 for annotation in self.annotations.on_page(page) {
+                    if let Some(node) = self.threads.node(annotation.id) {
+                        if node.anchor != annotation.id {
+                            continue;
+                        }
+                        if node.parent.is_none() {
+                            if let Some(bounds) = annotation.bounds() {
+                                let b = threads::badge(&placement, bounds, node.descendants);
+                                let rect = egui::Rect::from_min_size(
+                                    canvas.min + EVec2::new(b.x - scroll.x, b.y - scroll.y),
+                                    EVec2::new(b.width, b.height),
+                                );
+                                badges.push((annotation.id, rect, node.descendants));
+                            }
+                        }
+                    }
                     let alpha = (annotation.clamped_opacity() * 255.0).round() as u8;
                     if let AnnotationKind::Highlight { quads } = &annotation.kind {
                         for quad in quads {
@@ -494,6 +510,33 @@ impl PdfReaderApp {
             }
 
             highlights.finish();
+            for (id, rect, count) in badges {
+                if !canvas.intersects(rect) {
+                    continue;
+                }
+                let hovered = pointer.is_some_and(|p| rect.contains(p));
+                if hovered {
+                    self.hovered_annotation = Some(id);
+                }
+                let color = if hovered {
+                    Color32::from_rgb(25, 92, 181)
+                } else {
+                    Color32::from_rgb(48, 73, 109)
+                };
+                painter.rect_filled(rect, CornerRadius::same(7), color);
+                let label = if count > 99 {
+                    "99+".to_string()
+                } else {
+                    format!("+{count}")
+                };
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(11.),
+                    Color32::WHITE,
+                );
+            }
             self.hovered_annotation = self.hovered_annotation.or(hovered_highlight);
 
             // 列表定位后的中性轮廓：不改注释颜色，只做短时定位反馈。

@@ -51,6 +51,7 @@ mod sidebar;
 mod snapshots;
 mod state;
 mod textures;
+mod threads;
 mod toolbar;
 
 use crate::view::{commands_for_destination, outline_node_count, KeyedStore};
@@ -81,6 +82,7 @@ pub struct PdfReaderApp {
     highlight_renderer: Option<Arc<highlight::Renderer>>,
     /// 页面标注（会话内；S2 才落盘）。
     annotations: AnnotationStore,
+    threads: threads::Threads,
     /// 新文本标记的颜色（样式栏）。
     markup_color: [u8; 3],
     /// 新高亮的透明度（下划线/删除线固定不透明）。
@@ -370,6 +372,7 @@ impl PdfReaderApp {
             show_annotations: ui_settings.show_annotations,
             highlight_renderer: None,
             annotations: AnnotationStore::new(),
+            threads: Default::default(),
             markup_color: style.markup_color,
             markup_opacity: style.highlight_opacity,
             ink_color: style.ink_color,
