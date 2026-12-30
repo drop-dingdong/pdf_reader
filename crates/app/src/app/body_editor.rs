@@ -31,7 +31,7 @@ impl PdfReaderApp {
             if let Some(reason) = self
                 .annotations
                 .get(id)
-                .and_then(|a| self.annotation_access(a).body_error)
+                .and_then(|a| self.annotation_access(a).body_error.map(|r| r.detail))
             {
                 self.message = reason.into();
                 return;

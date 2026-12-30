@@ -157,10 +157,9 @@ impl PdfReaderApp {
                             .min_size(egui::vec2(34., 18.))
                             .frame(false),
                     );
-                    if reply
-                        .on_disabled_hover_text(reason.unwrap_or_default())
-                        .clicked()
-                    {
+                    if let Some(reason) = reason {
+                        reply.float_hint(reason);
+                    } else if reply.clicked() {
                         self.open_reply_editor(id, ui.ctx());
                     }
                     if let Some(time) = time {

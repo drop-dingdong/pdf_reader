@@ -349,6 +349,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-89 | [浮窗提示](../crates/app/src/app/floats.rs)仅为悬停说明设置局部背景和文字颜色。浅深两种主题下都应能与点击菜单及正文浮窗区分 | `float_hint_contrasts_with_clicked_menu_in_both_themes` |
 | INV-90 | [新建回复](../crates/app/src/app/threads/create.rs)草稿绑定直接父项，提交前不插入占位，提交须重新检查目标与权限。有下级的父项不能删除或移动重建，撤销重做保留父链 | `reply_draft_never_overwrites_its_parent_or_inserts_a_placeholder`、`same_save_branches_survive_undo_save_redo_and_compaction` |
 | INV-91 | [增量写回](../crates/backend-pdfium/src/pdf_patch/replies.rs)按已有对象引用或同批标识解析同页直接上级，拒绝断链、分组与环。候选 PDF 须核对普通回复的直接上级和代号，失败不能替换原件 | `verify_parent_before_emitting_reply_including_forward_references`、`candidate_with_broken_reply_is_rejected_even_when_both_bodies_match`、`reply_to_external_reply_reopens_with_correct_parent` |
+| INV-92 | [注释菜单](../crates/app/src/app/annotate/menu.rs)共用操作与权限。禁用项显示简短原因，悬停显示完整说明，点击不得进入历史。锁定正文与禁止删除分别判断 | `annotation_menu_shows_the_reason_on_the_disabled_action_only`、`annotation_menu_distinguishes_body_lock_from_delete_lock` |
+| INV-93 | [讨论串返存检查](../scripts/check-annotation-threads.py)按直接父项与标识配对。文字标记按原始四边形、便签按左上角检查。单独的图标缩放和正常外观有无变化只提示 | `test_icon_resize_and_highlight_padding_are_not_moves`、`test_moves_and_changed_text_ranges_fail_even_if_rect_is_unchanged` |
 
 ## 9. 架构层面的已知限制
 

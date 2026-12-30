@@ -629,3 +629,120 @@ fn replies_require_nonempty_text_and_unlocked_parent_but_leave_rich_text_intact(
         },
     );
 }
+
+#[test]
+fn annotation_menu_shows_the_reason_on_the_disabled_action_only() {
+    with_pdf(PDF, |app| {
+        let ctx = egui::Context::default();
+        let mut frame = |id, frame, events| {
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.2),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| {
+                ui.set_width(240.);
+                app.annotation_context_menu(ui, id);
+            });
+            let mut labels = HashMap::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    labels.insert(t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5);
+                }
+            }
+            out.drop_without_applying_deltas();
+            labels
+        };
+        let row = frame(ROOT, 0, vec![]);
+        let pos = row["删除注释（存在下级回复）"];
+        assert!(row.contains_key("回复") && row.contains_key("编辑正文"));
+        let why = "该注释还有回复，请先删除下级回复";
+        assert!(!row.contains_key(why) && !row.contains_key("仍可编辑正文"));
+        for i in 1..10 {
+            let labels = frame(
+                ROOT,
+                i,
+                if i == 1 {
+                    vec![egui::Event::PointerMoved(pos)]
+                } else {
+                    vec![]
+                },
+            );
+            if i == 9 {
+                assert!(labels.contains_key(why), "{labels:?}");
+            }
+        }
+        for (i, pressed) in [(10, true), (11, false)] {
+            frame(
+                ROOT,
+                i,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        let row = frame(NOTE, 12, vec![egui::Event::PointerGone]);
+        assert!(row.contains_key("删除注释（可撤销）"));
+        let pos = row["编辑正文"];
+        frame(NOTE, 13, vec![egui::Event::PointerMoved(pos)]);
+        for (i, pressed) in [(14, true), (15, false)] {
+            frame(
+                NOTE,
+                i,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(NOTE)));
+        assert!(!app.replying());
+        assert!(!app.is_dirty());
+        assert_eq!(app.threads.group(ROOT), [ROOT, NOTE]);
+    });
+}
+
+#[test]
+fn annotation_menu_distinguishes_body_lock_from_delete_lock() {
+    with_pdf(
+        include_bytes!("../../../../../test_samples/annotation-permissions.pdf"),
+        |app| {
+            let ctx = egui::Context::default();
+            for (offset, body, delete) in [
+                (0, "编辑正文（只读）", "删除注释（只读）"),
+                (1, "编辑正文", "删除注释（已锁定）"),
+                (2, "编辑正文（正文锁定）", "删除注释（可撤销）"),
+                (4, "编辑正文（富文本）", "删除注释（可撤销）"),
+            ] {
+                let id = AnnotationId(ROOT.get() + offset);
+                let out = ctx.run_ui(Default::default(), |ui| app.annotation_context_menu(ui, id));
+                let labels: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some(t.galley.text()),
+                        _ => None,
+                    })
+                    .collect();
+                for label in [
+                    body,
+                    delete,
+                    if offset == 4 {
+                        "回复"
+                    } else {
+                        "回复（只读或锁定）"
+                    },
+                ] {
+                    assert!(labels.contains(&label), "{labels:?}");
+                }
+                out.drop_without_applying_deltas();
+            }
+            assert!(!app.is_dirty());
+        },
+    );
+}

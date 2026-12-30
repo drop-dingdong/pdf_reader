@@ -93,6 +93,41 @@ class ThreadChecks(unittest.TestCase):
         for file in (self.dest, compact):
             self.assertEqual({key: entry.parent for key, entry in read(file).items()}, expected)
 
+    def test_icon_resize_and_highlight_padding_are_not_moves(self):
+        source = read(self.samples["D"])
+        self.assertEqual(source[ids[0]].rect, (46, 445, 343, 463))
+        self.write("D", [(1, "Rect", "[45 444 344 464]"),
+                         (2, "Rect", "[46 439 70 463]"),
+                         (3, "Rect", "[46 439 70 463]")])
+        errors, notes = compare(source, read(self.dest))
+        self.assertFalse(errors)
+        self.assertEqual(len(notes), 2)
+        self.assertIn("外接矩形", notes[0])
+        self.assertIn("02、03", notes[1])
+        self.assertIn("24×24", notes[1])
+
+    def test_moves_and_changed_text_ranges_fail_even_if_rect_is_unchanged(self):
+        source = read(self.samples["D"])
+        for i, key, value, msg in [
+                (7, "Rect", "[66 120 84 138]", "左上角"),
+                (2, "Rect", "[46 446 64 464]", "左上角"),
+                (1, "QuadPoints", "[47 463 343 463 46 445 343 445]", "QuadPoints"),
+                (1, "QuadPoints", "[46 463 343 463 46 445 343 445 1 4 3 4 1 2 3 2]", "QuadPoints")]:
+            with self.subTest(value=value):
+                self.write("D", [(i, key, value)])
+                errors, _ = compare(source, read(self.dest))
+                self.assertIn(msg, " ".join(errors))
+        self.write("D", [(7, "Rect", "[65.5 120 83.5 138]")])
+        self.assertEqual(compare(source, read(self.dest)), ([], []))
+
+    def test_missing_or_incomplete_geometry_cannot_pass(self):
+        for key, value in [("QuadPoints", "null"), ("QuadPoints", "[1 2 3]"),
+                           ("Rect", "[1 2 3]"), ("Rect", "[0 0 0 0]")]:
+            with self.subTest(key=key, value=value):
+                self.write("D", [(1, key, value)])
+                with self.assertRaises(ValueError):
+                    read(self.dest)
+
     def test_changes_are_reported(self):
         source = read(self.samples["C"])
         for field, value, message in [("IRT", "null", "上级"), ("Contents", "(Changed)", "正文"),

@@ -200,13 +200,13 @@ impl PdfReaderApp {
             ui.weak(line);
         }
         if let Some(reason) = access.body_error {
-            ui.label(reason);
+            ui.label(reason.detail);
         }
         if let Some(reason) = access
             .delete_error
             .filter(|r| Some(*r) != access.body_error)
         {
-            ui.label(reason);
+            ui.label(reason.detail);
         }
         if matches!(self.rich_preview(row.id), Some(RichPreview::Plain(_))) {
             ui.weak("富文本 · 仅显示纯文字");

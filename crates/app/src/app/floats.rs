@@ -12,8 +12,8 @@ use crate::view::{
 use eframe::egui;
 use egui::{Color32, CornerRadius, Id, Sense, Stroke, StrokeKind, Vec2 as EVec2};
 
-/// 只给浮窗里的悬停说明换色。点击展开的菜单和编辑器仍用当前主题。
-trait FloatHint {
+/// 浮窗和注释菜单的悬停说明共用局部配色。
+pub(super) trait FloatHint {
     fn float_hint(self, text: impl AsRef<str>) -> Self;
 }
 
@@ -21,7 +21,11 @@ impl FloatHint for egui::Response {
     fn float_hint(self, text: impl AsRef<str>) -> Self {
         let text = text.as_ref();
         let response = self.accessible_name(text);
-        let mut hint = egui::Tooltip::for_enabled(&response);
+        let mut hint = if response.enabled() {
+            egui::Tooltip::for_enabled(&response)
+        } else {
+            egui::Tooltip::for_disabled(&response)
+        };
         if hint.popup.is_open() {
             let style = response.ctx.global_style();
             let (fill, ink) = if style.visuals.dark_mode {

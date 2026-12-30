@@ -7,6 +7,21 @@ use eframe::egui;
 use egui::Vec2 as EVec2;
 use pdfcore::annotation::{Annotation, AnnotationId, AnnotationKind, INK_OPACITY};
 
+mod menu;
+
+/// 用于菜单的短原因及其完整悬停说明。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Restriction {
+    short: &'static str,
+    pub(super) detail: &'static str,
+}
+
+impl Restriction {
+    pub(super) fn new(short: &'static str, detail: &'static str) -> Self {
+        Self { short, detail }
+    }
+}
+
 pub(super) fn annotation_title(annotation: &Annotation) -> String {
     let (kind, _) = annotation_kind_label(&annotation.kind);
     format!("{kind} · 第 {} 页", annotation.page.display_number())
@@ -23,8 +38,8 @@ pub(super) struct AnnotationStatus {
 pub(super) struct AnnotationAccess {
     pub(super) inline: bool,
     pub(super) readonly: bool,
-    pub(super) body_error: Option<&'static str>,
-    pub(super) delete_error: Option<&'static str>,
+    pub(super) body_error: Option<Restriction>,
+    pub(super) delete_error: Option<Restriction>,
     pub(super) restyle: bool,
     pub(super) move_ink: bool,
 }
@@ -137,14 +152,36 @@ impl PdfReaderApp {
                 .get(&annotation.id)
                 .is_some_and(|r| r.entry.reference().is_none());
         let protection = self.annotation_protection(annotation.id);
-        let page_error =
-            (!self.annotation_page_writable(annotation.page)).then_some("该页注释只读");
-        let body_error = page_error.or(protection.check_body().err());
-        let delete_error = page_error.or(protection.check_delete().err()).or_else(|| {
-            self.threads
-                .has_children(annotation.id)
-                .then_some("该注释还有回复，请先删除下级回复")
+        let page_error = (!self.annotation_page_writable(annotation.page))
+            .then_some(Restriction::new("只读", "该页注释只读"));
+        let body = protection.check_body();
+        let delete = protection.check_delete();
+        let body_error = page_error.or_else(|| {
+            body.err().map(|why| {
+                let short = if protection.rich_only() {
+                    "富文本"
+                } else if delete.is_err() {
+                    "只读"
+                } else {
+                    "正文锁定"
+                };
+                Restriction::new(short, why)
+            })
         });
+        let delete_error = page_error
+            .or_else(|| {
+                delete
+                    .err()
+                    .map(|why| Restriction::new(if body.is_err() { "只读" } else { "已锁定" }, why))
+            })
+            .or_else(|| {
+                self.threads
+                    .has_children(annotation.id)
+                    .then_some(Restriction::new(
+                        "存在下级回复",
+                        "该注释还有回复，请先删除下级回复",
+                    ))
+            });
         let readonly = body_error.is_some() && delete_error.is_some();
         let restyle = page_error.is_none()
             && protection.can_rebuild()
@@ -521,124 +558,6 @@ impl PdfReaderApp {
         );
     }
 
-    /// 注释右键菜单（画布与注释列表共用）：颜色、删除。
-    pub(super) fn annotation_context_menu(&mut self, ui: &mut egui::Ui, id: AnnotationId) {
-        let Some(annotation) = self.annotations.get(id) else {
-            return;
-        };
-        let access = self.annotation_access(annotation);
-        let current = annotation.color;
-        let current_opacity = annotation.opacity;
-        let current_width = annotation.kind.ink().map(|(_, width)| width);
-        let is_highlight = matches!(annotation.kind, AnnotationKind::Highlight { .. });
-        let uri = self.annotation_link_uri(id);
-        let copy = ui.add_enabled(uri.is_some(), egui::Button::new("复制引用链接"));
-        let copy = if uri.is_some() {
-            copy
-        } else {
-            copy.on_disabled_hover_text("外部注释默认不可引用（可在 ? 中开启跨会话外部注释链接）")
-        };
-        if copy.clicked() {
-            if let Some(uri) = uri {
-                ui.ctx().copy_text(uri);
-                self.message = "已复制注释引用链接，可粘到正文".to_string();
-            }
-            self.context_annotation = None;
-            self.context_menu_pos = None;
-            ui.close();
-            return;
-        }
-        if self.reply_menu(ui, id) {
-            return;
-        }
-        if let Some(reason) = access.body_error {
-            ui.label(reason);
-            if let Some(reason) = access
-                .delete_error
-                .filter(|r| Some(*r) != access.body_error)
-            {
-                ui.label(reason);
-            }
-        } else if let Some(reason) = access.delete_error {
-            ui.label(reason);
-            ui.label("仍可编辑正文");
-        } else if !access.restyle {
-            ui.label("此注释支持编辑正文和删除，暂不支持改样式");
-        }
-        if access.restyle {
-            ui.menu_button("颜色", |ui| {
-                for (name, rgb) in MARKUP_COLORS.into_iter().flatten() {
-                    if color_swatch(ui, name, rgb, current == rgb).clicked()
-                        && self.recolor_annotation(id, rgb)
-                    {
-                        self.context_annotation = None;
-                        self.context_menu_pos = None;
-                        ui.close();
-                    }
-                }
-            });
-            if is_highlight {
-                ui.menu_button("透明度", |ui| {
-                    for (label, value) in [
-                        ("20%", 0.2f32),
-                        ("35%", 0.35),
-                        ("50%", 0.5),
-                        ("75%", 0.75),
-                        ("100%", 1.0),
-                    ] {
-                        let selected = (current_opacity - value).abs() < 0.01;
-                        if ui.selectable_label(selected, label).clicked()
-                            && self.restyle_annotation(id, None, Some(value), None)
-                        {
-                            self.context_annotation = None;
-                            self.context_menu_pos = None;
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            if access.move_ink
-                && ui
-                    .button("移动（拖动）")
-                    .on_hover_text("选中后直接拖动这条墨迹；Esc 取消")
-                    .clicked()
-            {
-                self.arm_ink_move(id);
-                self.context_annotation = None;
-                self.context_menu_pos = None;
-                ui.close();
-            }
-            if let Some(width) = current_width {
-                ui.menu_button("线宽", |ui| {
-                    for value in [1.0f32, 1.5, 2.0, 3.0, 4.0, 6.0] {
-                        let selected = (width - value).abs() < 0.01;
-                        if ui
-                            .selectable_label(selected, format!("{value:.1} pt"))
-                            .clicked()
-                            && self.restyle_annotation(id, None, None, Some(value))
-                        {
-                            self.context_annotation = None;
-                            self.context_menu_pos = None;
-                            ui.close();
-                        }
-                    }
-                });
-            }
-        }
-        if ui
-            .add_enabled(
-                access.delete_error.is_none(),
-                egui::Button::new("删除注释（可撤销）"),
-            )
-            .clicked()
-        {
-            self.delete_annotation(id);
-            self.context_annotation = None;
-            self.context_menu_pos = None;
-            ui.close();
-        }
-    }
-
     /// 删除指针下的标注（`Delete` 键；Ctrl+Z 可撤销）。
     pub(super) fn delete_hovered_annotation(&mut self) -> bool {
         let Some(id) = self.hovered_annotation.take() else {
@@ -852,7 +771,6 @@ impl PdfReaderApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(150.0);
                     self.annotation_context_menu(ui, id);
                 });
             });

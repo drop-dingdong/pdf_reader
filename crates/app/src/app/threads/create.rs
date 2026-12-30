@@ -1,5 +1,6 @@
 //! 新回复只创建独立的文字注释。父项和已有的正文、外观、富文本均不改写。
 use super::*;
+use crate::app::annotate::Restriction;
 use backend_pdfium::pdf_patch::ReplyTarget;
 use pdfcore::annotation::Annotation;
 
@@ -8,19 +9,40 @@ impl PdfReaderApp {
         &self,
         id: AnnotationId,
     ) -> std::result::Result<ReplyTarget, &'static str> {
-        let parent = self.annotations.get(id).ok_or("回复的上级已不存在")?;
-        if !self.annotation_page_writable(parent.page) || self.annotation_pdf.repair_needed {
-            return Err("该页只读或注释标识待修复");
+        self.checked_reply_target(id).map_err(|r| r.detail)
+    }
+
+    fn checked_reply_target(
+        &self,
+        id: AnnotationId,
+    ) -> std::result::Result<ReplyTarget, Restriction> {
+        let parent = self
+            .annotations
+            .get(id)
+            .ok_or(Restriction::new("上级缺失", "回复的上级已不存在"))?;
+        if !self.annotation_page_writable(parent.page) {
+            return Err(Restriction::new("只读", "该页注释只读"));
+        }
+        if self.annotation_pdf.repair_needed {
+            return Err(Restriction::new(
+                "标识待修复",
+                "请先保存并核验重复的注释标识",
+            ));
         }
         if self.annotation_pdf.encrypted {
-            return Err("加密文档暂不支持写入");
+            return Err(Restriction::new("文档加密", "加密文档暂不支持写入"));
         }
-        self.annotation_protection(id).check_reply()?;
+        self.annotation_protection(id)
+            .check_reply()
+            .map_err(|why| Restriction::new("只读或锁定", why))?;
         if self.threads.blocked.contains(&id)
             || self.threads.blocked.contains(&self.threads.root(id))
             || (self.threads.parent(id).is_some() && self.threads.node(id).is_none())
         {
-            return Err("分组、跨页或无法核验的关系暂不支持回复");
+            return Err(Restriction::new(
+                "关联受限",
+                "分组、跨页或无法核验的关系暂不支持回复",
+            ));
         }
         if let Some(r) = parent.pdf_ref {
             return Ok(ReplyTarget::Existing(
@@ -41,31 +63,22 @@ impl PdfReaderApp {
         if self.needs_new_pdf_object(parent) {
             return Ok(ReplyTarget::New(id.get()));
         }
-        Err("内联注释没有可引用的独立 PDF 对象")
+        Err(Restriction::new(
+            "内联注释",
+            "内联注释没有可引用的独立 PDF 对象",
+        ))
     }
 
-    pub(in crate::app) fn reply_menu(&mut self, ui: &mut egui::Ui, id: AnnotationId) -> bool {
-        let error = self.reply_disabled(id);
-        if ui
-            .add_enabled(error.is_none(), egui::Button::new("回复"))
-            .on_disabled_hover_text(error.unwrap_or_default())
-            .clicked()
-        {
-            self.open_reply_editor(id, ui.ctx());
-            self.context_annotation = None;
-            self.context_menu_pos = None;
-            ui.close();
-            return true;
+    pub(in crate::app) fn reply_restriction(&self, id: AnnotationId) -> Option<Restriction> {
+        if self.editing_body.is_some() {
+            Some(Restriction::new("编辑中", "请先结束当前编辑"))
+        } else {
+            self.checked_reply_target(id).err()
         }
-        false
     }
 
     pub(in crate::app) fn reply_disabled(&self, id: AnnotationId) -> Option<&'static str> {
-        if self.editing_body.is_some() {
-            Some("请先结束当前编辑")
-        } else {
-            self.reply_target(id).err()
-        }
+        self.reply_restriction(id).map(|r| r.detail)
     }
 
     pub(in crate::app) fn commit_reply(

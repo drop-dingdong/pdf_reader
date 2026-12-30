@@ -47,9 +47,10 @@ impl PdfReaderApp {
         };
         if !allowed {
             let reason = match &edit {
-                AppEdit::DeleteAnnotation { annotation } => {
-                    self.annotation_access(annotation).delete_error
-                }
+                AppEdit::DeleteAnnotation { annotation } => self
+                    .annotation_access(annotation)
+                    .delete_error
+                    .map(|r| r.detail),
                 AppEdit::SetBody { id, .. } => self.annotation_protection(*id).check_body().err(),
                 _ => None,
             };

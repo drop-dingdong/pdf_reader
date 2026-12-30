@@ -363,61 +363,18 @@ impl PdfReaderApp {
                     self.paint_icon(ui, icons::Icon::More, menu_rect.center(), 16.0, color);
                     let menu_response = menu_response.on_hover_text("更多操作");
                     egui::Popup::menu(&menu_response).show(|ui| {
-                        self.annotation_row_menu(ui, id);
+                        self.annotation_context_menu(ui, id);
                     });
 
                     let response = response.on_hover_ui(|ui| self.annotation_tooltip(ui, &row));
                     response.context_menu(|ui| {
-                        self.annotation_row_menu(ui, id);
+                        self.annotation_context_menu(ui, id);
                     });
                     if response.clicked() {
                         self.focus_annotation(id, session);
                     }
                 }
             });
-    }
-
-    /// 注释行的 ⋯ / 右键菜单。
-    fn annotation_row_menu(&mut self, ui: &mut egui::Ui, id: AnnotationId) {
-        if self.threads.node(id).is_some() {
-            if ui.button("跳到位置").clicked() {
-                self.jump_to_annotation(id);
-                ui.close();
-            }
-            self.annotation_context_menu(ui, id);
-            return;
-        }
-        if self.reply_menu(ui, id) {
-            return;
-        }
-        let uri = self.annotation_link_uri(id);
-        let copy = ui.add_enabled(uri.is_some(), egui::Button::new("复制引用链接"));
-        let copy = if uri.is_some() {
-            copy
-        } else {
-            copy.on_disabled_hover_text("外部注释默认不可引用（可在 ? 中开启跨会话外部注释链接）")
-        };
-        if copy.clicked() {
-            if let Some(uri) = uri {
-                ui.ctx().copy_text(uri);
-                self.message = "已复制注释引用链接，可粘到正文".to_string();
-            }
-            ui.close();
-        }
-        if ui.button("跳到位置").clicked() {
-            self.jump_to_annotation(id);
-            ui.close();
-        }
-        if ui
-            .add_enabled(
-                self.annotation_deletable(id),
-                egui::Button::new("删除注释（可撤销）"),
-            )
-            .clicked()
-        {
-            self.delete_annotation(id);
-            ui.close();
-        }
     }
 
     /// preview 行的 ⋯ / 右键菜单。
