@@ -9,6 +9,28 @@ use pdfcore::annotation::{Annotation, AnnotationKind};
 
 mod annotation_columns;
 
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(PartialEq)]
+struct Filters {
+    view: AnnotationListView,
+    query: String,
+    kinds: [bool; 5],
+    external: bool,
+    readonly: bool,
+}
+
+/// 只保留上一种筛选的排序结果，不缓存正文、字体、实际行宽和菜单状态。
+pub(super) struct AnnotationList {
+    filters: Filters,
+    expanded: HashSet<AnnotationId>,
+    rows: Vec<AnnotationRow>,
+    matches: HashSet<AnnotationId>,
+    counts: BTreeMap<u32, usize>,
+    total: usize,
+    filtering: bool,
+}
+
 const ROW_INSET: f32 = 4.;
 const THREAD_TOGGLE: f32 = 17.;
 
@@ -164,27 +186,33 @@ impl PdfReaderApp {
     }
 
     /// 侧栏「注释」标签页：按页分组、类型/正文摘要、筛选与定位。
-    pub(super) fn draw_annotation_list(
-        &mut self,
-        ui: &mut egui::Ui,
-        session: &mut DocumentSession,
-    ) {
-        // 清空按钮出现时，控件的最小宽度可能撑大 Ui。列表始终以原可用宽度为上限。
-        let list_width = ui.available_width();
-        self.annotation_list_controls(ui);
-        ui.separator();
-
-        let query = self.annotation_search.trim().to_lowercase();
+    fn annotation_rows(&mut self) -> Arc<AnnotationList> {
+        let filters = Filters {
+            view: self.annotation_view,
+            query: self.annotation_search.trim().to_lowercase(),
+            kinds: [
+                self.annotation_show_highlight,
+                self.annotation_show_underline,
+                self.annotation_show_strike,
+                self.annotation_show_ink,
+                self.annotation_show_note,
+            ],
+            external: self.annotation_only_external,
+            readonly: self.annotation_only_readonly,
+        };
+        if let Some(list) = &self.annotation_list {
+            if list.filters == filters && (list.filtering || list.expanded == self.threads.expanded)
+            {
+                return list.clone();
+            }
+        }
+        let query = &filters.query;
         let mut rows: Vec<AnnotationRow> = Vec::new();
         let filtering = !query.is_empty()
-            || self.annotation_only_external
-            || self.annotation_only_readonly
-            || !(self.annotation_show_highlight
-                && self.annotation_show_underline
-                && self.annotation_show_strike
-                && self.annotation_show_ink
-                && self.annotation_show_note);
-        let mut matches = std::collections::HashSet::new();
+            || filters.external
+            || filters.readonly
+            || filters.kinds.contains(&false);
+        let mut matches = HashSet::new();
         // 借用已有遍历，在任何筛选、折叠之前统计整份文档。
         let mut collect = self
             .annotation_column_content
@@ -221,7 +249,7 @@ impl PdfReaderApp {
             if self.annotation_only_readonly && !self.annotation_access(annotation).readonly {
                 continue;
             }
-            if !query.is_empty() && self.annotation_matches_query(annotation, &query) {
+            if !query.is_empty() && self.annotation_matches_query(annotation, query) {
                 matches.insert(annotation.id);
             }
             rows.push(AnnotationRow {
@@ -248,6 +276,57 @@ impl PdfReaderApp {
             }
             rows.retain(|row| shown.contains(&row.id));
         }
+        match self.annotation_view {
+            AnnotationListView::ByPage => rows.sort_by(by_page_order),
+            AnnotationListView::Recent => rows.sort_by(recent_order),
+        }
+        let recent = self.annotation_view == AnnotationListView::Recent;
+        let total = rows.len();
+        let mut counts = BTreeMap::new();
+        for row in &rows {
+            *counts.entry(row.page.get()).or_default() += 1;
+        }
+        self.threads.arrange(&mut rows, recent, filtering);
+        let list = Arc::new(AnnotationList {
+            filters,
+            expanded: if filtering {
+                HashSet::new()
+            } else {
+                self.threads.expanded.clone()
+            },
+            rows,
+            matches,
+            counts,
+            total,
+            filtering,
+        });
+        self.annotation_list = Some(list.clone());
+        list
+    }
+
+    pub(super) fn draw_annotation_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &mut DocumentSession,
+    ) {
+        // 清空按钮出现时，控件的最小宽度可能撑大 Ui。列表始终以原可用宽度为上限。
+        let list_width = ui.available_width();
+        self.annotation_list_controls(ui);
+        ui.separator();
+
+        let list = self.annotation_rows();
+        let AnnotationList {
+            rows,
+            matches,
+            counts,
+            total,
+            filtering,
+            filters,
+            ..
+        } = list.as_ref();
+        let filtering = *filtering;
+        let query = &filters.query;
+        let recent = filters.view == AnnotationListView::Recent;
         if rows.is_empty() {
             ui.label(if self.annotations.is_empty() {
                 "（本文档还没有注释）"
@@ -256,17 +335,6 @@ impl PdfReaderApp {
             });
             return;
         }
-        match self.annotation_view {
-            AnnotationListView::ByPage => rows.sort_by(by_page_order),
-            AnnotationListView::Recent => rows.sort_by(recent_order),
-        }
-        let recent = self.annotation_view == AnnotationListView::Recent;
-        let total = rows.len();
-        let mut counts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
-        for row in &rows {
-            *counts.entry(row.page.get()).or_default() += 1;
-        }
-        self.threads.arrange(&mut rows, recent, filtering);
         ui.label(if !query.is_empty() {
             format!("匹配 {} 条", matches.len())
         } else if recent {
@@ -287,7 +355,7 @@ impl PdfReaderApp {
                     self.annotation_column_content.as_ref().unwrap(),
                 );
                 for row in rows {
-                    let AnnotationRow { page, id, .. } = row;
+                    let AnnotationRow { page, id, .. } = *row;
                     if !recent && last_page != Some(page) {
                         if last_page.is_some() {
                             ui.add_space(6.0);
@@ -320,6 +388,13 @@ impl PdfReaderApp {
                     // 与 preview 行一致：先按整行宽度占位，再在行内做交互；
                     // 不再嵌套 `ui.horizontal`，否则 available_width 会随文字宽度变化，
                     // 右侧 ⋯ 每行越挪越靠右。
+                    let y = ui.cursor().top();
+                    if y + OUTLINE_ROW_HEIGHT < ui.clip_rect().top() || y > ui.clip_rect().bottom()
+                    {
+                        ui.add_space(OUTLINE_ROW_HEIGHT + ui.spacing().item_spacing.y);
+                        ui.skip_ahead_auto_ids(1);
+                        continue;
+                    }
                     let (row_rect, _) = ui.allocate_exact_size(
                         EVec2::new(row_width, OUTLINE_ROW_HEIGHT),
                         Sense::hover(),
@@ -391,7 +466,7 @@ impl PdfReaderApp {
                         egui::pos2(rect.right() - 24.0, rect.top()),
                         rect.max,
                     );
-                    self.paint_annotation_columns(ui, &row, rect, &columns);
+                    self.paint_annotation_columns(ui, row, rect, &columns);
                     let menu_response = ui.interact(
                         menu_rect,
                         Id::unique(("annotation-more", id.get())),
@@ -408,7 +483,7 @@ impl PdfReaderApp {
                         self.annotation_context_menu(ui, id, annotate::MenuOrigin::Sidebar);
                     });
 
-                    let response = response.on_hover_ui(|ui| self.annotation_tooltip(ui, &row));
+                    let response = response.on_hover_ui(|ui| self.annotation_tooltip(ui, row));
                     response.context_menu(|ui| {
                         self.annotation_context_menu(ui, id, annotate::MenuOrigin::Sidebar);
                     });

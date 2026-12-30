@@ -448,3 +448,28 @@ pub fn linked_annotations_pdf() -> Vec<u8> {
         "<< /Type /Annot /Subtype /Text /Rect [120 720 140 740] /Contents (reply) /NM (pd-fr:43) /I#52T 4 0 R >>".into(),
     ])
 }
+
+/// 50 个同级分支，各有 20 层。不同正文长度用于测量换行、折叠和跨串内定位。
+pub fn long_thread_pdf() -> Vec<u8> {
+    let refs = (4..=1004)
+        .map(|i| format!("{i} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Annots [{refs}] >>"),
+    ];
+    for i in 0..=1000 {
+        let id = 1_700_000_000_000_000u64 + i;
+        let relation = if i == 0 {
+            String::new()
+        } else {
+            let parent = if i % 20 == 1 { 4 } else { i + 3 };
+            format!("/IRT {parent} 0 R /RT /R")
+        };
+        let details = " **Review** text for wrapping.".repeat((i % 5) as usize);
+        objects.push(format!("<< /Type /Annot /Subtype /Text /Rect [80 720 100 740] /T (Reader {}) /NM (pd-fr:{id}) /Contents (Post-{i:04}{details}) {relation} >>",i%7));
+    }
+    assemble_pdf(objects)
+}

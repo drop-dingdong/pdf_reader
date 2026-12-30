@@ -81,6 +81,7 @@ impl PdfReaderApp {
             }
             AppEdit::DeleteAnnotation { annotation } => {
                 self.annotations.remove(annotation.id);
+                self.threads.heights.remove(&annotation.id);
                 if self.interaction.armed() == Some(annotation.id) {
                     self.interaction.disarm();
                 }
@@ -283,11 +284,19 @@ impl PdfReaderApp {
             }
         }
         let affects_pdf = edit.affects_pdf();
+        if affects_pdf {
+            self.annotation_list = None;
+        }
         if record {
             let description = edit.describe();
             let weight = edit.weight(description.capacity());
+            let branching = self.history.can_redo();
+            let dropped = self.history.dropped();
             self.history
                 .push_tagged(description, edit, weight, affects_pdf);
+            if branching || self.history.dropped() != dropped {
+                self.threads.prune_history(&self.annotations, &self.history);
+            }
         }
         if !affects_pdf {
             self.refresh_data_fingerprint();

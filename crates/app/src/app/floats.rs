@@ -104,6 +104,10 @@ impl PdfReaderApp {
                             if let Some(text) =
                                 self.annotations.get(reply).and_then(|a| a.body.as_deref())
                             {
+                                // Markdown 图片语法必有 !，纯文字回复无需逐帧解析 Markdown。
+                                if !text.contains('!') {
+                                    continue;
+                                }
                                 active.extend(
                                     crate::image_store::markdown_refs(text)
                                         .into_iter()

@@ -35,14 +35,46 @@ impl PdfReaderApp {
                 mouse_wheel: wheel,
                 ..Default::default()
             };
+            // 菜单可以删除当前回复，先快照展开的 ID，下一帧再排版新的层级。
+            let ids: Vec<_> = self.threads.displayed(root).collect();
+            let virtualize = ids.len() > 24;
+            let target = self
+                .threads
+                .scroll_to
+                .and_then(|id| ids.iter().position(|&i| i == id));
             egui::ScrollArea::vertical()
+                .animated(!virtualize)
                 .id_salt("posts")
                 .auto_shrink([false, false])
                 .scroll_source(source)
                 .show_viewport(ui, |ui, viewport| {
-                    // 菜单可以删除当前回复，先快照可见 ID，下一帧再排版新的层级。
-                    let ids: Vec<_> = self.threads.displayed(root).collect();
-                    for id in ids {
+                    // 长串只排版视口和跳转目标。高度计入间距及根分隔线，未知时
+                    // 暂估一条短回复，进入视口即用真实的 Markdown/富文本高度修正。
+                    // 跳转帧同时测量目标前一屏，避免抵达末尾时较长的上级把目标挤出视口。
+                    let preceding = (viewport.height() / 48.).ceil() as usize;
+                    let destination = target.map(|i| i.saturating_sub(preceding)..=i);
+                    let top = ui.cursor().top();
+                    let mut skipped = 0.;
+                    for (index, id) in ids.into_iter().enumerate() {
+                        if virtualize
+                            && !destination
+                                .as_ref()
+                                .is_some_and(|range| range.contains(&index))
+                        {
+                            let y = ui.cursor().top() - top + skipped;
+                            let height = self.threads.heights.get(&id).copied().unwrap_or(112.);
+                            if y + height < viewport.top() || y > viewport.bottom() {
+                                skipped += height;
+                                // push_id 占一个自动 ID，根分隔线再占一个。
+                                ui.skip_ahead_auto_ids(1 + usize::from(id == root));
+                                continue;
+                            }
+                        }
+                        if skipped > 0. {
+                            ui.add_space(skipped);
+                            skipped = 0.;
+                        }
+                        let start = ui.cursor().top();
                         let Some(node) = self.threads.node(id) else {
                             continue;
                         };
@@ -54,6 +86,14 @@ impl PdfReaderApp {
                         if id == root {
                             ui.separator();
                         }
+                        if virtualize && self.threads.node(id).is_some() {
+                            self.threads.heights.insert(id, ui.cursor().top() - start);
+                        }
+                    }
+                    if skipped > 0. {
+                        ui.set_min_height(
+                            ui.cursor().top() - top + skipped - ui.spacing().item_spacing.y,
+                        );
                     }
                 });
         });

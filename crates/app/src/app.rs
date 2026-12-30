@@ -216,6 +216,7 @@ pub struct PdfReaderApp {
     /// 注释列表视图（按页 / 最近修改）。
     annotation_view: AnnotationListView,
     annotation_column_content: Option<sidebar::ColumnContent>,
+    annotation_list: Option<Arc<sidebar::AnnotationList>>,
     /// 注释列表搜索词（正文/作者，忽略大小写）。
     annotation_search: String,
     /// 按页视图里被折叠的页。
@@ -439,6 +440,7 @@ impl PdfReaderApp {
             annotation_only_readonly: false,
             annotation_view: AnnotationListView::default(),
             annotation_column_content: None,
+            annotation_list: None,
             annotation_search: String::new(),
             collapsed_annotation_pages: std::collections::HashSet::new(),
             annotation_focus: None,

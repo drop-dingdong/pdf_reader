@@ -665,6 +665,27 @@ PDF_READER_WRITEBACK_EXE=target/debug/app python3 scripts/test_annotation_thread
 
 自动测试另覆盖字段转义、目录替换和移除、压缩对象、重号便签的原样复制。两份样本已通过 libqpdf 语法检查。
 
+## 29. 长讨论串性能与定位
+
+生成可丢弃的单页样本，根便签位于页面左上方。50 个分支各含 20 层回复，共 1,001 条注释，正文从 `Post-0000` 到 `Post-1000`。
+
+```bash
+d=$(mktemp -d)
+cargo run -p app -- --sample long-thread "$d/thread.pdf"
+cargo run -p app -- "$d/thread.pdf"
+```
+
+1. **滚动和跳转**。打开根便签，滚动浮窗并折叠、再展开第一个分支。缩窄浮窗，在注释侧栏搜索 `Post-1000`，应仅匹配一条，并显示通往它的上级。点中末条后应在原浮窗看到它。点击「回复 Reader 5」应定位到 `Post-0999`。放宽浮窗再试。允许滚动条随实际高度微调。检查有无持续空白、正文重叠、无法抵达目标或长时间冻结。
+2. **侧栏刷新**。给 `Post-1000` 新增回复 `tail-check`。侧栏搜索 `tail-check` 应匹配一条。将焦点移回画布，撤销后应没有匹配项，重做后应恢复。清空搜索，核对它仍直接属于 `Post-1000`。无需保存或用第三方阅读器检查。
+
+命令行复测需要 PDFium，计时不包括生成及打开文件。建议固定单一可用 CPU，关闭其他高负载任务。
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=0 cargo test --offline --locked -p app --lib long_thread_costs -- --ignored --nocapture
+```
+
+[测量说明和结果](architecture-review.md#长讨论串性能)。`THREAD` 每项输出本进程内的中位数（微秒）和次数。独立的 `HISTORY` 使用 4 KiB 历史上限，记录连续添加并删除 200 条回复后剩余的注释数、父子关系数、关系表容量、历史条数、历史估算字节数和裁剪条数。正式版默认历史上限仍为 64 MiB。
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

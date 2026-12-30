@@ -23,6 +23,8 @@ pub(super) struct Threads {
     nodes: HashMap<AnnotationId, Node>,
     members: HashMap<AnnotationId, Vec<AnnotationId>>,
     pub expanded: HashSet<AnnotationId>,
+    // 上次量得的高度只用于屏幕外占位，不复用正文、控件或权限。
+    pub heights: HashMap<AnnotationId, f32>,
     pub folded: HashSet<AnnotationId>,
     pub focus: Option<(AnnotationId, Instant)>,
     pub scroll_to: Option<AnnotationId>,
@@ -74,6 +76,34 @@ impl Threads {
             }
         }
         self.rebuild(store);
+    }
+
+    /// 裁剪历史或放弃重做分支后，只有增删命令还能复活不在文档中的回复。
+    pub fn prune_history(
+        &mut self,
+        store: &AnnotationStore,
+        history: &crate::history::History<AppEdit>,
+    ) {
+        if self.parents.is_empty() && self.blocked.is_empty() {
+            return;
+        }
+        let recoverable: HashSet<_> = history
+            .commands()
+            .filter_map(|edit| match edit {
+                AppEdit::AddAnnotation { annotation }
+                | AppEdit::DeleteAnnotation { annotation } => Some(annotation.id),
+                _ => None,
+            })
+            .collect();
+        let keep = |id: &AnnotationId| store.get(*id).is_some() || recoverable.contains(id);
+        // 仅按子项筛选，不能把未配对的现存回复误判成根。
+        self.parents.retain(|child, _| keep(child));
+        self.blocked.retain(keep);
+        self.expanded.retain(keep);
+        self.folded.retain(keep);
+        if self.parents.capacity() > 64 && self.parents.len() < self.parents.capacity() / 4 {
+            self.parents.shrink_to(self.parents.len() * 2);
+        }
     }
 
     pub fn parent(&self, id: AnnotationId) -> Option<AnnotationId> {
@@ -271,3 +301,6 @@ impl Threads {
 mod create;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod benchmark;

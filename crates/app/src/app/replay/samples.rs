@@ -35,6 +35,8 @@ pub enum Sample {
     SearchLong,
     /// 100 页独立便签及间接注释数组。
     BatchNotes,
+    /// 一页含 1,000 条多层回复。
+    LongThread,
     /// 六个页码可辨的高分辨率图片预览，覆盖闲置纹理淘汰与重建。
     Snapshots,
 }
@@ -54,6 +56,7 @@ impl Sample {
             Self::Search => "search",
             Self::SearchLong => "search-long",
             Self::BatchNotes => "batch-notes",
+            Self::LongThread => "long-thread",
             Self::Snapshots => "snapshots",
         }
     }
@@ -72,6 +75,7 @@ impl Sample {
             "search" => Some(Self::Search),
             "search-long" => Some(Self::SearchLong),
             "batch-notes" => Some(Self::BatchNotes),
+            "long-thread" => Some(Self::LongThread),
             "snapshots" => Some(Self::Snapshots),
             _ => None,
         }
@@ -91,12 +95,13 @@ impl Sample {
             Self::Search => "search.pdf",
             Self::SearchLong => "search-long.pdf",
             Self::BatchNotes => "batch-notes.pdf",
+            Self::LongThread => "long-thread.pdf",
             Self::Snapshots => "snapshots.pdf",
         }
     }
 
     /// 全部样本（脚本自检用）。
-    pub fn all() -> [Self; 12] {
+    pub fn all() -> [Self; 13] {
         [
             Self::A4,
             Self::Rotated,
@@ -109,6 +114,7 @@ impl Sample {
             Self::Search,
             Self::SearchLong,
             Self::BatchNotes,
+            Self::LongThread,
             Self::Snapshots,
         ]
     }
@@ -122,6 +128,7 @@ impl Sample {
             Self::Search => backend_pdfium::fixtures::search_pdf(),
             Self::SearchLong => backend_pdfium::fixtures::long_search_pdf(),
             Self::BatchNotes => backend_pdfium::fixtures::batch_notes_pdf(),
+            Self::LongThread => backend_pdfium::fixtures::long_thread_pdf(),
             Self::Snapshots => backend_pdfium::fixtures::many_page_pdf(6, 595.28, 841.89),
             Self::Rotated => backend_pdfium::fixtures::two_page_pdf(),
             // A0：2384×3370 pt，100% 时 2384×3370 px ≈ 8MP > 4MP，必然分块

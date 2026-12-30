@@ -308,6 +308,8 @@ impl Annotation {
 #[derive(Debug, Clone, Default)]
 pub struct AnnotationStore {
     items: Vec<Annotation>,
+    // 保留添加顺序以及重复 ID 时旧版的“首次命中、删除全部”语义。
+    positions: std::collections::HashMap<AnnotationId, usize>,
     next_id: u64,
 }
 
@@ -343,31 +345,43 @@ impl AnnotationStore {
         self.next_id += 1;
         annotation.id = AnnotationId(self.next_id);
         let id = annotation.id;
-        self.items.push(annotation);
+        self.insert(annotation);
         Some(id)
     }
 
     /// 删除一个标注；返回是否真的删掉了。
     pub fn remove(&mut self, id: AnnotationId) -> bool {
-        let before = self.items.len();
-        self.items.retain(|item| item.id != id);
-        self.items.len() != before
+        let Some(first) = self.positions.remove(&id) else {
+            return false;
+        };
+        if first + 1 == self.items.len() {
+            self.items.pop();
+        } else {
+            self.items.retain(|item| item.id != id);
+            // 仅后缀位置可能变化。逆序写入，保留前缀内更早的同名项。
+            for (index, item) in self.items.iter().enumerate().skip(first).rev() {
+                let position = self.positions.get_mut(&item.id).unwrap();
+                if *position >= first {
+                    *position = index;
+                }
+            }
+        }
+        true
     }
 
-    /// 按 id 取（命中测试用）。
-    /// 按 id 取可变引用（加载时补 PDF 对象号用）。
+    /// 按 id 取可变引用（加载时补 PDF 对象号用）。入库后不得原地更改 id。
     pub fn get_mut(&mut self, id: AnnotationId) -> Option<&mut Annotation> {
-        self.items.iter_mut().find(|annotation| annotation.id == id)
+        self.items.get_mut(*self.positions.get(&id)?)
     }
 
     /// 按 id 取不可变引用。
     pub fn get(&self, id: AnnotationId) -> Option<&Annotation> {
-        self.items.iter().find(|item| item.id == id)
+        self.items.get(*self.positions.get(&id)?)
     }
 
     /// 改正文引用（提交时用；S3 的 `SetBody` 命令最终落到这里）。
     pub fn set_body(&mut self, id: AnnotationId, body: Option<String>) -> bool {
-        match self.items.iter_mut().find(|item| item.id == id) {
+        match self.get_mut(id) {
             Some(item) => {
                 item.body = body;
                 true
@@ -378,6 +392,7 @@ impl AnnotationStore {
 
     /// 清空（关闭文档时）。
     pub fn clear(&mut self) {
+        self.positions.clear();
         self.items.clear();
         self.next_id = 0;
     }
@@ -387,6 +402,9 @@ impl AnnotationStore {
     /// id 必须大于当前 `next_id` 时才会推进计数器，保证"删除后不复用"。
     pub fn insert(&mut self, annotation: Annotation) {
         self.next_id = self.next_id.max(annotation.id.get());
+        self.positions
+            .entry(annotation.id)
+            .or_insert(self.items.len());
         self.items.push(annotation);
     }
 }
@@ -647,6 +665,42 @@ mod tests {
         )
         .expect("有效下划线");
         assert_eq!(underline.opacity, 1.0, "下划线/删除线默认不透明");
+    }
+
+    #[test]
+    fn store_index_survives_shift_duplicate_restore_and_clear() {
+        let mut store = AnnotationStore::new();
+        let [a, b, c, d] = [(); 4].map(|_| {
+            store
+                .add(
+                    PageIndex::FIRST,
+                    AnnotationKind::Note {
+                        rect: quad(1., 2., 3., 4.),
+                    },
+                )
+                .unwrap()
+        });
+        let saved = store.get(b).unwrap().clone();
+        for id in [a, c, b] {
+            let mut item = store.get(id).unwrap().clone();
+            item.body = Some("later".into());
+            store.insert(item);
+        }
+        assert!(store.remove(b));
+        assert!(!store.remove(b));
+        assert!(store.get(b).is_none());
+        for id in [a, c, d] {
+            assert_eq!(store.get(id).unwrap().body, None);
+        }
+        store.insert(saved);
+        assert!(store.set_body(b, Some("restored".into())));
+        assert_eq!(
+            store.iter().last().unwrap().body.as_deref(),
+            Some("restored")
+        );
+        assert!(store.remove(b));
+        store.clear();
+        assert!(store.get(a).is_none());
     }
 
     #[test]

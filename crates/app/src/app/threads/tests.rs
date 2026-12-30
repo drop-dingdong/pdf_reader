@@ -852,3 +852,91 @@ fn annotation_status_switches_together_after_replies_and_undo() {
         },
     );
 }
+
+#[test]
+fn evicted_and_abandoned_replies_release_only_unreachable_edges() {
+    let mut app = reader();
+    app.seed_ink_strokes(PageIndex::FIRST, 1, 2.);
+    let root = app.annotations.iter().next().unwrap().id;
+    let parent = app.commit_reply(root, "permanent").unwrap();
+    app.history.set_cap(4096);
+    for _ in 0..100 {
+        let leaf = app.commit_reply(parent, "transient").unwrap();
+        assert!(app.delete_annotation(leaf));
+    }
+    assert!(app.history.dropped() > 100);
+    assert!(app.threads.parents.len() <= 1 + app.history.len());
+    assert_eq!(app.threads.parent(parent), Some(root));
+    app.undo_edit();
+    let restored = *app.threads.group(root).last().unwrap();
+    assert_eq!(app.threads.parent(restored), Some(parent));
+    app.redo_edit();
+    assert_eq!(app.threads.parent(restored), Some(parent));
+    app.undo_edit();
+    app.undo_edit();
+    assert!(app.annotations.get(restored).is_none());
+    let new = app.commit_reply(parent, "replacement").unwrap();
+    assert_eq!(app.threads.parent(restored), None);
+    assert_eq!(app.threads.group(root), [root, parent, new]);
+}
+
+#[test]
+fn long_thread_jumps_remeasure_the_destination_and_filter_tracks_undo() {
+    with_pdf(&backend_pdfium::fixtures::long_thread_pdf(), |app| {
+        let root = AnnotationId(1_700_000_000_000_000);
+        let last = AnnotationId(root.0 + 1000);
+        let prev = AnnotationId(last.0 - 1);
+        assert!(app.apply_edit(
+            AppEdit::SetBody {
+                id: prev,
+                page: PageIndex::FIRST,
+                before: app.annotations.get(prev).unwrap().body.clone(),
+                after: Some("long text ".repeat(150))
+            },
+            true
+        ));
+        let ctx = egui::Context::default();
+        let mut tick = 0;
+        let mut visible = |app: &mut PdfReaderApp, needle: &str| {
+            let mut found = false;
+            for _ in 0..4 {
+                tick += 1;
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(tick as f64 * 0.05),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.draw_floats(
+                            ui,
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850., 600.)),
+                        );
+                    },
+                );
+                found=output.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)
+                    if t.galley.text().contains(needle) && s.clip_rect.contains(t.pos+t.galley.size()*0.5)));
+                output.drop_without_applying_deltas();
+            }
+            found
+        };
+        app.open_annotation_note(root, egui::pos2(20., 20.));
+        assert!(visible(app, "Post-0000"));
+        assert!(app.threads.heights.len() < 15);
+        for (width, md) in [(180., false), (420., true)] {
+            app.floats[0].rect.set_width(width);
+            app.markdown_floats = md;
+            app.threads.folded.insert(AnnotationId(root.0 + 981));
+            app.open_annotation_note(last, egui::Pos2::ZERO);
+            assert!(visible(app, "Post-1000"), "width {width}");
+            app.open_annotation_note(root, egui::Pos2::ZERO);
+            assert!(visible(app, "Post-0000"));
+        }
+        assert!(app.threads.heights.len() < 50);
+        app.annotation_search = "Post-1000".into();
+        assert!(texts(app, true).iter().any(|s| s == "匹配 1 条"));
+        assert!(app.delete_annotation(last));
+        assert!(texts(app, true).iter().any(|s| s.contains("没有匹配")));
+        app.undo_edit();
+        assert!(texts(app, true).iter().any(|s| s == "匹配 1 条"));
+    });
+}

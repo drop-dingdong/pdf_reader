@@ -355,6 +355,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-95 | [注释侧栏](../crates/app/src/app/sidebar/annotation_columns.rs)按整份文档实际状态的最大文字宽度留列，整列同步切换图标。筛选、折叠和缩进不改变模式，无状态行不留位。读回及增删注释时清空列信息缓存 | `annotation_columns_align_in_both_views_and_keep_the_menu_clear`、`annotation_status_switches_together_after_replies_and_undo` |
 | INV-96 | [版本判断](../crates/backend-pdfium/src/pdf_index/version.rs)与注释索引共用同一快照和交叉引用链。只有当前根目录顶层的有效版本声明可以提升文件头版本。单页配对与读回保护独立生效 | `version_and_pages_use_one_current_directory`、`invalid_or_unrelated_version_cannot_raise_the_header`、`version_inside_a_flate_object_stream_follows_its_xref` |
 | INV-97 | [加载计时](../crates/app/src/app/load_benchmark.rs)仅在显式运行的测试中采集。两版各自调用配套写回程序，单独记录 Linux 父线程耗时与子进程 CPU，同轮先求差再统计 | `loading_cpu_counters_are_interval_deltas`、[对照脚本测试](../scripts/test_measure_loading.py) |
+| INV-98 | [注释集合](../crates/pdfcore/src/annotation.rs)的 ID 索引与添加顺序同步。侧栏只复用同一视图、筛选与展开状态下的行，编辑、撤销、重做和读回后失效 | `store_index_survives_shift_duplicate_restore_and_clear`、`long_thread_jumps_remeasure_the_destination_and_filter_tracks_undo` |
+| INV-99 | [长串浮窗](../crates/app/src/app/floats/thread.rs)屏幕外高度只作占位，实际正文、权限和交互按当前 ID 绘制。跳转前测量目标附近。历史裁剪不删除现存或可恢复的父子关系 | `scrolling_moves_the_visible_rows_in_both_lists`、`evicted_and_abandoned_replies_release_only_unreachable_edges`、`same_save_branches_survive_undo_save_redo_and_compaction` |
 
 ## 9. 架构层面的已知限制
 
