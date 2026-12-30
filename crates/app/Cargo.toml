@@ -64,3 +64,5 @@ ab_glyph = { version = "0.2", optional = true }
 # 仅用于离屏高亮性能对照，复用 eframe 已依赖的 EGL 实现。
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
+# 仅 Linux 加载计时测试读取线程及已退出子进程的 CPU 时间。
+libc = "0.2"

@@ -354,6 +354,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-94 | 画布注释菜单省略「跳到位置」，侧栏和讨论串保留定位。各入口的操作按钮左对齐并占满菜单行 | `canvas_annotation_menu_omits_jump_and_accepts_click_at_right_edge`、`annotation_menu_shows_the_reason_on_the_disabled_action_only` |
 | INV-95 | [注释侧栏](../crates/app/src/app/sidebar/annotation_columns.rs)按整份文档实际状态的最大文字宽度留列，整列同步切换图标。筛选、折叠和缩进不改变模式，无状态行不留位。读回及增删注释时清空列信息缓存 | `annotation_columns_align_in_both_views_and_keep_the_menu_clear`、`annotation_status_switches_together_after_replies_and_undo` |
 | INV-96 | [版本判断](../crates/backend-pdfium/src/pdf_index/version.rs)与注释索引共用同一快照和交叉引用链。只有当前根目录顶层的有效版本声明可以提升文件头版本。单页配对与读回保护独立生效 | `version_and_pages_use_one_current_directory`、`invalid_or_unrelated_version_cannot_raise_the_header`、`version_inside_a_flate_object_stream_follows_its_xref` |
+| INV-97 | [加载计时](../crates/app/src/app/load_benchmark.rs)仅在显式运行的测试中采集。两版各自调用配套写回程序，单独记录 Linux 父线程耗时与子进程 CPU，同轮先求差再统计 | `loading_cpu_counters_are_interval_deltas`、[对照脚本测试](../scripts/test_measure_loading.py) |
 
 ## 9. 架构层面的已知限制
 

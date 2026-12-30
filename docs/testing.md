@@ -434,6 +434,25 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 
 这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
 
+### 2,000 页同轮对照
+
+[复查结果](architecture-review.md#2000-页性能复查)比较 `e3dfcd9` 与 `6033644` 的生产路径。两边都使用本轮的测试探针。以下命令在本轮分支根目录执行，基准代码解包至独立临时目录。两次提交之间应用的依赖清单及锁文件相同，本轮只增加了 Linux 测试依赖 `libc`。比较其他提交前应核对依赖差异。
+
+```bash
+base=$(mktemp -d)
+git archive e3dfcd9 | tar -xf - -C "$base"
+cp --parents Cargo.lock crates/app/Cargo.toml crates/app/src/app/load_benchmark.rs "$base/"
+export CARGO_PROFILE_DEV_DEBUG=0
+python3 scripts/measure-loading.py --debug --cases lines2000 --runs 12 --baseline-dir "$base"
+```
+
+两版分别构建测试与写回程序，工作目录一致，使用同一份 PDFium。请使用独立的 Cargo 输出目录。每份样本在两边各预热一次，预热不计入统计。第 1 轮先基准后当前，第 2 轮顺序相反，依此类推。每次启动一个测试进程，依次完成首次打开、从另一份 500 页文档切换、添加一笔墨迹并保存。可在命令前加 `taskset -c 4` 绑定允许使用的逻辑 CPU，也可加 `--pause-ms 1000` 在各次正式启动前空闲一秒。固定核心会改变可用并行度。
+
+- `LOAD` 按微秒给出单次数据，`MEDIAN_MS` 分别统计两版，`PAIRED` 先求每轮当前值减基准值再取中位数（毫秒）。`lower` 为当前值较小的轮数。跨版本的 `version_index` 合并同一轮的版本判断和索引耗时。
+- Linux 的 `*_cpu` 来自同步调用线程的 CPU 时钟。`*_offcpu` 为该段实际耗时减去线程 CPU 时间，最小为零，包含调度、等待其他线程、进程或 I/O 等开销。两个时钟有采样误差。其他平台保留原始耗时。
+- `writer_child_cpu` 使用 Linux 已回收子进程的用户态和内核态 CPU 增量。该段只启动一个写回进程。其工作发生在父线程的 `writer_offcpu` 等待期间，两项不能直接相加。主线程时间也不代表整个应用进程的 CPU 时间。
+- 自动检查通过 `loading_cpu_counters_are_interval_deltas` 和 [Python 测试](../scripts/test_measure_loading.py)验证计时差、合并规则、预热、轮次、写回程序配对和统计。完整性能对照需单独执行，不用固定毫秒数判断发布是否合格。
+
 ## 16. 五类注释的保存与重开
 
 `./scripts/check.sh` 会运行 [roundtrip](../crates/app/src/app/save/tests/roundtrip.rs)。单独复测时在仓库根目录执行以下命令。

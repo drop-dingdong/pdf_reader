@@ -5,38 +5,95 @@ use crate::app::test_support::{reader, Scratch};
 use std::cell::RefCell;
 use std::time::Instant;
 
+#[derive(Clone, Copy)]
+struct Stamp {
+    wall: Instant,
+    #[cfg(target_os = "linux")]
+    thread_ns: u64,
+    #[cfg(target_os = "linux")]
+    children_us: u64,
+}
+
+impl Stamp {
+    fn now() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: 两个系统调用都写入对应的本地结构，成功返回后才读取。
+            let (thread, children) = unsafe {
+                let mut thread = std::mem::MaybeUninit::uninit();
+                let mut children = std::mem::MaybeUninit::uninit();
+                assert_eq!(
+                    libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, thread.as_mut_ptr()),
+                    0
+                );
+                assert_eq!(
+                    libc::getrusage(libc::RUSAGE_CHILDREN, children.as_mut_ptr()),
+                    0
+                );
+                (thread.assume_init(), children.assume_init())
+            };
+            let micros = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
+            Self {
+                wall: Instant::now(),
+                thread_ns: thread.tv_sec as u64 * 1_000_000_000 + thread.tv_nsec as u64,
+                children_us: micros(children.ru_utime) + micros(children.ru_stime),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self {
+            wall: Instant::now(),
+        }
+    }
+
+    fn append(self, line: &mut String, name: &str, start: Self) {
+        use std::fmt::Write;
+        let wall = (self.wall - start.wall).as_micros();
+        write!(line, " {name}={wall}").unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let cpu = (self.thread_ns - start.thread_ns) / 1000;
+            let offcpu = wall.saturating_sub(u128::from(cpu));
+            write!(line, " {name}_cpu={cpu} {name}_offcpu={offcpu}").unwrap();
+            if name == "writer" {
+                // 每个独立测试进程只有这一次同步写回，父线程的等待包含子进程工作。
+                let child = self.children_us - start.children_us;
+                assert!(child > 0);
+                write!(line, " writer_child_cpu={child}").unwrap();
+            }
+        }
+    }
+}
+
 thread_local! {
-    static TRACE: RefCell<Option<Vec<(&'static str, Instant)>>> = const { RefCell::new(None) };
+    static TRACE: RefCell<Option<Vec<(&'static str, Stamp)>>> = const { RefCell::new(None) };
 }
 
 /// 仅记录同步调用线程上的阶段终点，结束计时后再打印。普通测试不采集。
 pub(crate) fn mark(stage: &'static str) {
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
-            trace.push((stage, Instant::now()));
+            trace.push((stage, Stamp::now()));
         }
     });
 }
 
 fn measure(case: &str, action: &str, operation: impl FnOnce()) {
     TRACE.set(Some(Vec::with_capacity(24)));
-    let start = Instant::now();
+    let start = Stamp::now();
     operation();
-    let elapsed = start.elapsed();
+    let end = Stamp::now();
     let trace = TRACE.take().unwrap();
     let mut previous = start;
-    let mut line = format!(
-        "LOAD case={case} action={action} total={}",
-        elapsed.as_micros()
-    );
+    let mut line = format!("LOAD case={case} action={action}");
+    end.append(&mut line, "total", start);
     for &(name, end) in &trace {
-        line.push_str(&format!(" {name}={}", (end - previous).as_micros()));
+        end.append(&mut line, name, previous);
         previous = end;
     }
     assert_eq!(trace.last().unwrap().0, "install");
     if action == "save" {
         let reopen = trace.iter().find(|t| t.0 == "before_reopen").unwrap().1;
-        line.push_str(&format!(" reopen={}", (previous - reopen).as_micros()));
+        previous.append(&mut line, "reopen", reopen);
         assert!(trace.iter().any(|t| t.0 == "writer"));
         assert!(trace.iter().any(|t| t.0 == "smoke"));
     }
@@ -115,4 +172,33 @@ fn document_loading() {
     measure(&case, "save", || app.save_in_place_now().unwrap());
     assert_ne!(app.document_load_token, token);
     check(&app, annotations + 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn loading_cpu_counters_are_interval_deltas() {
+    let start = Stamp {
+        wall: Instant::now(),
+        thread_ns: 55_000,
+        children_us: 4_000,
+    };
+    let end = Stamp {
+        wall: start.wall + std::time::Duration::from_micros(110),
+        thread_ns: 65_000,
+        children_us: 4_080,
+    };
+    let mut line = String::new();
+    end.append(&mut line, "writer", start);
+    assert_eq!(
+        line,
+        " writer=110 writer_cpu=10 writer_offcpu=100 writer_child_cpu=80"
+    );
+    // 两种时钟的采样点有细小偏差，极短的阶段可能测到稍高的 CPU 时间。
+    let mut line = String::new();
+    Stamp {
+        wall: start.wall,
+        ..end
+    }
+    .append(&mut line, "backend", start);
+    assert_eq!(line, " backend=0 backend_cpu=10 backend_offcpu=0");
 }

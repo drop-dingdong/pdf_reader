@@ -104,6 +104,7 @@ dependencies = [
  "image",
  "indexmap",
  "latex-rust",
+ "libc",
  "pdfcore",
  "pulldown-cmark",
  "ratex-layout",

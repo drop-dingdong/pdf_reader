@@ -13,6 +13,7 @@ cargo clippy --workspace --all-targets --offline -- -D warnings
 
 echo "== 发布检查脚本自测 =="
 python3 -B scripts/test_release_checks.py
+python3 -B scripts/test_measure_loading.py
 
 echo "== PDFium、工作区测试、真实写回与回放基线 =="
 python3 -B scripts/release_checks.py
