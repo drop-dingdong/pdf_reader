@@ -261,6 +261,7 @@ impl PdfReaderApp {
         if let AppEdit::AddAnnotation { annotation } | AppEdit::DeleteAnnotation { annotation } =
             &edit
         {
+            self.annotation_column_content = None;
             if self.threads.involved(annotation.id) {
                 self.threads.rebuild(&self.annotations);
                 // 恢复父项后，原先独立打开的回复重新并入父项浮窗。

@@ -271,7 +271,8 @@ impl PdfReaderApp {
                 self.message = "已复制回复引用链接，可粘到正文".into();
             }
         }
-        egui::Popup::menu(&menu).show(|ui| self.annotation_context_menu(ui, id));
+        egui::Popup::menu(&menu)
+            .show(|ui| self.annotation_context_menu(ui, id, annotate::MenuOrigin::Thread));
         edit
     }
 

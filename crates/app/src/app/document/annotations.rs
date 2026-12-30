@@ -93,6 +93,7 @@ impl PdfReaderApp {
         ref_pages: &CheckedIndex,
         external_ids: Vec<AnnotationId>,
     ) -> usize {
+        self.annotation_column_content = None;
         let mut external_ids = external_ids.into_iter();
         self.annotation_pdf.originals.clear();
         self.annotation_pdf.rich_text.clear();

@@ -191,6 +191,8 @@ fn annotation_columns_align_in_both_views_and_keep_the_menu_clear() {
             };
             let output = ctx.run_ui(Default::default(), draw);
             let mut bodies = vec![];
+            let mut ends = vec![];
+            let mut untagged = vec![];
             let mut badges = vec![];
             for shape in &output.shapes {
                 let egui::Shape::Text(t) = &shape.shape else {
@@ -202,32 +204,53 @@ fn annotation_columns_align_in_both_views_and_keep_the_menu_clear() {
                     "Original 03",
                     "Original 04",
                     "Protected note & more",
-                    "A plain comment",
+                    "A long comment that should end with an ellipsis in a narrow sidebar.",
                     "Stream example",
                     "无法读取富文本",
                 ]
                 .contains(&text)
                 {
                     bodies.push(t.pos.x);
+                    ends.push(shape.clip_rect.max.x);
                     assert!(
                         shape.clip_rect.max.x <= width - 24.0,
                         "{text} {:?}",
                         shape.clip_rect
                     );
                 }
+                if matches!(text, "Use this plain text" | "A plain comment") {
+                    untagged.push(shape.clip_rect.max.x);
+                }
                 if ["禁止删除", "正文锁定", "只读", "富文本"].contains(&text) {
                     badges.push(t.pos.x + t.galley.size().x);
                 }
             }
+            output.drop_without_applying_deltas();
             assert_eq!(bodies.len(), 7, "{view:?} {width} {bodies:?}");
             assert!(bodies.iter().all(|x| (x - bodies[0]).abs() < 0.5));
+            assert!(ends.iter().all(|x| (x - ends[0]).abs() < 0.5), "{ends:?}");
+            assert_eq!(untagged.len(), 2);
+            assert!(untagged.iter().all(|x| *x > ends[0] + 12.));
             if width > 200.0 {
                 assert_eq!(badges.len(), 7, "{view:?} {width} {badges:?}");
                 assert!(badges.iter().all(|x| (x - badges[0]).abs() < 1.0));
             } else {
                 assert!(badges.is_empty());
             }
-            output.drop_without_applying_deltas();
+            // 只剩“只读”，仍按文档中存在的四字状态留位。
+            app.annotation_search = "original 04".into();
+            let filtered = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width);
+                app.draw_annotation_list(ui, &mut session);
+            });
+            // 搜索框也会绘制输入内容，使用小写查询区分两处文本。
+            let end = filtered.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Original 04" => Some(s.clip_rect.max.x),
+                _ => None,
+            });
+            filtered.drop_without_applying_deltas();
+            assert_eq!(end, Some(ends[0]), "{view:?} {width}");
+            app.annotation_search.clear();
         }
     }
 }

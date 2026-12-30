@@ -642,7 +642,7 @@ fn annotation_menu_shows_the_reason_on_the_disabled_action_only() {
             };
             let out = ctx.run_ui(input, |ui| {
                 ui.set_width(240.);
-                app.annotation_context_menu(ui, id);
+                app.annotation_context_menu(ui, id, annotate::MenuOrigin::Sidebar);
             });
             let mut labels = HashMap::new();
             for s in &out.shapes {
@@ -654,6 +654,7 @@ fn annotation_menu_shows_the_reason_on_the_disabled_action_only() {
             labels
         };
         let row = frame(ROOT, 0, vec![]);
+        assert!(row.contains_key("跳到位置"));
         let pos = row["删除注释（存在下级回复）"];
         assert!(row.contains_key("回复") && row.contains_key("编辑正文"));
         let why = "该注释还有回复，请先删除下级回复";
@@ -720,7 +721,9 @@ fn annotation_menu_distinguishes_body_lock_from_delete_lock() {
                 (4, "编辑正文（富文本）", "删除注释（可撤销）"),
             ] {
                 let id = AnnotationId(ROOT.get() + offset);
-                let out = ctx.run_ui(Default::default(), |ui| app.annotation_context_menu(ui, id));
+                let out = ctx.run_ui(Default::default(), |ui| {
+                    app.annotation_context_menu(ui, id, annotate::MenuOrigin::Sidebar)
+                });
                 let labels: Vec<_> = out
                     .shapes
                     .iter()
@@ -743,6 +746,109 @@ fn annotation_menu_distinguishes_body_lock_from_delete_lock() {
                 out.drop_without_applying_deltas();
             }
             assert!(!app.is_dirty());
+        },
+    );
+}
+
+#[test]
+fn canvas_annotation_menu_omits_jump_and_accepts_click_at_right_edge() {
+    with_pdf(PDF, |app| {
+        let ctx = egui::Context::default();
+        app.context_annotation = Some(ROOT);
+        app.context_menu_pos = Some(egui::pos2(32., 48.));
+        let mut frame = |i, events| {
+            let input = egui::RawInput {
+                time: Some(i as f64 * 0.1),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| app.draw_annotation_context_menu(ui.ctx()));
+            let mut labels = HashMap::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    labels.insert(
+                        t.galley.text().to_owned(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    );
+                }
+            }
+            out.drop_without_applying_deltas();
+            labels
+        };
+        frame(0, vec![]);
+        frame(1, vec![]);
+        let labels = frame(2, vec![]);
+        assert!(!labels.contains_key("跳到位置"));
+        let rect = egui::AreaState::load(&ctx, egui::Id::unique("annotation-context-menu"))
+            .unwrap()
+            .rect();
+        let reply = labels["回复"];
+        assert!((reply.left() - labels["编辑正文"].left()).abs() < 1.);
+        let pos = egui::pos2(rect.right() - 13., reply.center().y);
+        assert!(pos.x > reply.right() + 40.);
+        frame(3, vec![egui::Event::PointerMoved(pos)]);
+        for (i, pressed) in [(4, true), (5, false)] {
+            frame(
+                i,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        assert!(app.replying());
+        assert_eq!(app.body_edit_owner(), Some(FloatOwner::Annotation(ROOT)));
+        assert!(app.context_annotation.is_none());
+        assert!(!app.is_dirty());
+    });
+}
+
+#[test]
+fn annotation_status_switches_together_after_replies_and_undo() {
+    with_pdf(
+        include_bytes!("../../../../../test_samples/highlight-colors.pdf"),
+        |app| {
+            let ctx = egui::Context::default();
+            let count = |app: &mut PdfReaderApp, width| {
+                let mut session = app.session.take().unwrap();
+                let out = ctx.run_ui(Default::default(), |ui| {
+                    ui.set_width(width);
+                    app.draw_annotation_list(ui, &mut session);
+                });
+                let badges = out.shapes.iter().filter(|s| {
+                    matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "禁止删除")
+                }).count();
+                out.drop_without_applying_deltas();
+                app.session = Some(session);
+                badges
+            };
+            app.seed_ink_strokes(PageIndex::FIRST, 1, 2.);
+            let root = app.annotations.iter().last().unwrap().id;
+            assert_eq!(count(app, 320.), 0);
+            let first = app.commit_reply(root, "first").unwrap();
+            app.threads.expanded.insert(root);
+            assert_eq!(count(app, 320.), 1);
+            app.undo_edit();
+            assert_eq!(count(app, 320.), 0);
+            app.redo_edit();
+            let second = app.commit_reply(first, "second").unwrap();
+            app.commit_reply(second, "third").unwrap();
+            app.threads.expanded.extend([root, first, second]);
+            for view in [AnnotationListView::ByPage, AnnotationListView::Recent] {
+                app.annotation_view = view;
+                let mut switched = false;
+                for width in (140..=260).step_by(4) {
+                    let badges = count(app, width as f32);
+                    assert!(
+                        badges == 3 || (!switched && badges == 0),
+                        "{view:?} {width} {badges}"
+                    );
+                    switched |= badges == 3;
+                }
+                assert!(switched);
+            }
         },
     );
 }

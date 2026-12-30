@@ -19,7 +19,12 @@ impl PdfReaderApp {
         ui.close();
     }
 
-    pub(in crate::app) fn annotation_context_menu(&mut self, ui: &mut egui::Ui, id: AnnotationId) {
+    pub(in crate::app) fn annotation_context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: AnnotationId,
+        origin: MenuOrigin,
+    ) {
         let Some(annotation) = self.annotations.get(id) else {
             return;
         };
@@ -45,7 +50,7 @@ impl PdfReaderApp {
         ui.visuals_mut().widgets.inactive = style.visuals.widgets.inactive;
         ui.spacing_mut().button_padding = style.spacing.button_padding;
         ui.set_min_width(160.);
-        if ui.button("跳到位置").clicked() {
+        if !matches!(origin, MenuOrigin::Canvas) && ui.button("跳到位置").clicked() {
             self.jump_to_annotation(id);
             self.close_annotation_menu(ui);
             return;

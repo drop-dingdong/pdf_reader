@@ -3,44 +3,81 @@ use super::*;
 use egui::{Color32, FontId};
 use icons::Icon;
 
+const COLOR_WIDTH: f32 = 11.;
+const KIND_GAP: f32 = 6.;
+const MENU_WIDTH: f32 = 28.;
+const STATUS_FONT: f32 = 11.5;
+const STATUS_GAP: f32 = 7.;
+const ICON_WIDTH: f32 = 18.;
+
 pub(super) struct Columns {
     page: f32,
     kind: f32,
     status_width: f32,
+    compact: bool,
+    pub(super) max_indent: f32,
 }
 
 impl Columns {
-    pub(super) fn new(ui: &egui::Ui, width: f32, recent: bool, rows: &[AnnotationRow]) -> Self {
-        let measure = |text: &str| {
+    pub(super) fn new(ui: &egui::Ui, width: f32, recent: bool, content: &ColumnContent) -> Self {
+        let measure = |text: &str, size| {
             ui.painter()
-                .layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE)
+                .layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE)
                 .size()
                 .x
                 .ceil()
         };
-        let kind = measure("下划线").max(measure("删除线")).max(36.0);
-        let mut page = 0.0;
+        let kind = measure("下划线", 12.).max(measure("删除线", 12.)).max(36.);
+        let available = width
+            - ROW_INSET
+            - COLOR_WIDTH
+            - kind
+            - KIND_GAP
+            - MENU_WIDTH
+            - if content.has_threads {
+                THREAD_TOGGLE
+            } else {
+                0.
+            };
+        let widest = content
+            .labels
+            .iter()
+            .map(|s| measure(s, STATUS_FONT))
+            .fold(0., f32::max);
+        let text_width = if content.labels.is_empty() {
+            0.
+        } else {
+            widest + STATUS_GAP
+        };
+        // 给正文留至少 54 pt 再显示状态文字，最近视图再有余量才显示页号。
+        // 切换点不依赖单行缩进或回复数，也不会因收起页号而反复切换。
+        let compact = text_width > 0. && available < text_width + 54.;
+        let status_width = if compact { ICON_WIDTH } else { text_width };
+        let mut page = 0.;
         if recent {
-            let max_page = rows
-                .iter()
-                .map(|r| r.page.display_number())
-                .max()
-                .unwrap_or(1);
-            let needed = measure(&"8".repeat(max_page.to_string().len())) + 7.0;
-            // 很窄时保留类型和正文，页号仍可在悬停提示中查看。
-            if width >= needed + kind + 108.0 {
+            let needed = measure(&"8".repeat(content.max_page.to_string().len()), 12.) + 7.;
+            if available >= needed + text_width + 54. {
                 page = needed;
             }
         }
         Self {
             page,
             kind,
-            status_width: measure("正文锁定").max(measure("禁止删除")),
+            status_width,
+            compact,
+            max_indent: (available - page - status_width - 32.).max(0.),
         }
     }
 }
 
 impl PdfReaderApp {
+    pub(super) fn sidebar_status(&self, annotation: &Annotation) -> Option<(&'static str, Icon)> {
+        let access = self.annotation_access(annotation);
+        self.annotation_status_with_access(annotation, &access)
+            .map(|s| (s.label, s.icon))
+            .or_else(|| access.inline.then_some(("内联", Icon::Link)))
+    }
+
     fn annotation_list_body<'a>(&'a self, annotation: &'a Annotation) -> Option<&'a str> {
         match self.rich_preview(annotation.id) {
             Some(RichPreview::Plain(text)) => Some(text),
@@ -95,7 +132,7 @@ impl PdfReaderApp {
             egui::Stroke::new(0.7, weak),
         );
         painter.text(
-            egui::pos2(x + 11.0, y),
+            egui::pos2(x + COLOR_WIDTH, y),
             Align2::LEFT_CENTER,
             if self.threads.anchor(row.id) != row.id {
                 "回复"
@@ -105,27 +142,19 @@ impl PdfReaderApp {
             FontId::proportional(12.0),
             ui.visuals().text_color(),
         );
-        let left = x + 11.0 + columns.kind + 6.0;
-        let right = rect.right() - 28.0;
+        let left = x + COLOR_WIDTH + columns.kind + KIND_GAP;
+        let right = rect.right() - MENU_WIDTH;
         let mut end = right;
         let mut compact = None;
-        let status = self
-            .annotation_status(annotation)
-            .map(|s| (s.label, s.icon))
-            .or_else(|| {
-                self.annotation_access(annotation)
-                    .inline
-                    .then_some(("内联", Icon::Link))
-            });
-        if let Some((tag, icon)) = status {
-            let galley = painter.layout_no_wrap(tag.into(), FontId::proportional(11.5), weak);
-            let size = galley.size();
-            if right - left >= columns.status_width + 54.0 {
-                painter.galley(egui::pos2(right - size.x, y - size.y / 2.0), galley, weak);
-                end -= size.x + 7.0;
-            } else {
+        if let Some((tag, icon)) = self.sidebar_status(annotation) {
+            end -= columns.status_width;
+            if columns.compact {
                 compact = Some(icon);
-                end -= 18.0;
+            } else {
+                let galley =
+                    painter.layout_no_wrap(tag.into(), FontId::proportional(STATUS_FONT), weak);
+                let size = galley.size();
+                painter.galley(egui::pos2(right - size.x, y - size.y / 2.0), galley, weak);
             }
         }
         let failed = matches!(self.rich_preview(row.id), Some(RichPreview::Unavailable));
@@ -224,4 +253,32 @@ impl PdfReaderApp {
                 ui.add(egui::Label::new(body).wrap().selectable(true));
             });
     }
+}
+
+#[test]
+fn annotation_column_uses_only_statuses_present_in_the_document() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(Default::default(), |ui| {
+        let mut content = ColumnContent::default();
+        let wide = |content: &ColumnContent| Columns::new(ui, 320., false, content).status_width;
+        assert_eq!(wide(&content), 0.);
+        content.labels.push("只读");
+        let short = wide(&content);
+        content.labels.push("禁止删除");
+        let long = wide(&content);
+        assert!(short > 0. && long > short);
+        content.labels.reverse();
+        assert_eq!(wide(&content), long);
+        let width = ROW_INSET
+            + COLOR_WIDTH
+            + Columns::new(ui, 320., false, &content).kind
+            + KIND_GAP
+            + MENU_WIDTH
+            + 54.
+            + short;
+        assert!(Columns::new(ui, width, false, &content).compact);
+        content.labels.remove(0);
+        assert!(!Columns::new(ui, width, false, &content).compact);
+    })
+    .drop_without_applying_deltas();
 }

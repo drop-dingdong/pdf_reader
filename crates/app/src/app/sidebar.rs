@@ -9,6 +9,17 @@ use pdfcore::annotation::{Annotation, AnnotationKind};
 
 mod annotation_columns;
 
+const ROW_INSET: f32 = 4.;
+const THREAD_TOGGLE: f32 = 17.;
+
+/// 只缓存与字体、宽度无关的文档信息。读回或增删注释（含撤销/重做）时失效。
+#[derive(Default)]
+pub(super) struct ColumnContent {
+    labels: Vec<&'static str>,
+    max_page: u32,
+    has_threads: bool,
+}
+
 impl PdfReaderApp {
     pub(super) fn draw_sidebar(&mut self, ui: &mut egui::Ui, session: &mut DocumentSession) {
         if !self.show_outline {
@@ -129,7 +140,11 @@ impl PdfReaderApp {
             });
             // 输入首字符时，下一帧再为清空按钮分配空间并显示它。
             let show_clear = !self.annotation_search.is_empty();
-            let reserve = if show_clear { 30.0 } else { 0.0 };
+            let reserve = if show_clear {
+                24.0 + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
             let width = (ui.available_width() - reserve).max(40.0);
             ui.add_sized(
                 [width, ui.spacing().interact_size.y],
@@ -154,6 +169,8 @@ impl PdfReaderApp {
         ui: &mut egui::Ui,
         session: &mut DocumentSession,
     ) {
+        // 清空按钮出现时，控件的最小宽度可能撑大 Ui。列表始终以原可用宽度为上限。
+        let list_width = ui.available_width();
         self.annotation_list_controls(ui);
         ui.separator();
 
@@ -168,10 +185,24 @@ impl PdfReaderApp {
                 && self.annotation_show_ink
                 && self.annotation_show_note);
         let mut matches = std::collections::HashSet::new();
+        // 借用已有遍历，在任何筛选、折叠之前统计整份文档。
+        let mut collect = self
+            .annotation_column_content
+            .is_none()
+            .then(ColumnContent::default);
         for annotation in self.annotations.iter() {
             let (label, visible) = annotation_kind_label(&annotation.kind);
             if !visible {
                 continue;
+            }
+            if let Some(content) = &mut collect {
+                content.max_page = content.max_page.max(annotation.page.display_number());
+                content.has_threads |= self.threads.node(annotation.id).is_some();
+                if let Some((label, _)) = self.sidebar_status(annotation) {
+                    if !content.labels.contains(&label) {
+                        content.labels.push(label);
+                    }
+                }
             }
             let enabled = match &annotation.kind {
                 AnnotationKind::Highlight { .. } => self.annotation_show_highlight,
@@ -200,6 +231,9 @@ impl PdfReaderApp {
                 modified: annotation.modified,
                 bounds: annotation.bounds(),
             });
+        }
+        if let Some(content) = collect {
+            self.annotation_column_content = Some(content);
         }
         if !query.is_empty() {
             let mut shown = matches.clone();
@@ -245,8 +279,13 @@ impl PdfReaderApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // 行宽在整个列表里固定；否则行内容/光标变化会让右侧 ⋯ 逐行漂移。
-                let row_width = ui.available_width();
-                let columns = annotation_columns::Columns::new(ui, row_width, recent, &rows);
+                let row_width = ui.available_width().min(list_width);
+                let columns = annotation_columns::Columns::new(
+                    ui,
+                    row_width,
+                    recent,
+                    self.annotation_column_content.as_ref().unwrap(),
+                );
                 for row in rows {
                     let AnnotationRow { page, id, .. } = row;
                     if !recent && last_page != Some(page) {
@@ -288,14 +327,17 @@ impl PdfReaderApp {
                     if !ui.is_rect_visible(row_rect) {
                         continue;
                     }
-                    let mut rect =
-                        egui::Rect::from_min_max(row_rect.min + EVec2::new(4.0, 0.0), row_rect.max);
+                    let mut rect = egui::Rect::from_min_max(
+                        row_rect.min + EVec2::new(ROW_INSET, 0.0),
+                        row_rect.max,
+                    );
                     if let Some(node) = self.threads.node(id) {
-                        let shift =
-                            (node.depth.min(3) as f32 * 12.).min((row_width - 165.).max(0.));
+                        let shift = (node.depth.min(3) as f32 * 12.).min(columns.max_indent);
                         rect.min.x += shift;
-                        let toggle =
-                            egui::Rect::from_min_size(rect.min, egui::vec2(17., rect.height()));
+                        let toggle = egui::Rect::from_min_size(
+                            rect.min,
+                            egui::vec2(THREAD_TOGGLE, rect.height()),
+                        );
                         let arrow = if node.descendants == 0 {
                             "↳"
                         } else if filtering || self.threads.expanded.contains(&id) {
@@ -324,7 +366,7 @@ impl PdfReaderApp {
                                 self.threads.expanded.insert(id);
                             }
                         }
-                        rect.min.x += 17.;
+                        rect.min.x += THREAD_TOGGLE;
                     }
                     if !query.is_empty() && matches.contains(&id) {
                         ui.painter().rect_filled(
@@ -363,12 +405,12 @@ impl PdfReaderApp {
                     self.paint_icon(ui, icons::Icon::More, menu_rect.center(), 16.0, color);
                     let menu_response = menu_response.on_hover_text("更多操作");
                     egui::Popup::menu(&menu_response).show(|ui| {
-                        self.annotation_context_menu(ui, id);
+                        self.annotation_context_menu(ui, id, annotate::MenuOrigin::Sidebar);
                     });
 
                     let response = response.on_hover_ui(|ui| self.annotation_tooltip(ui, &row));
                     response.context_menu(|ui| {
-                        self.annotation_context_menu(ui, id);
+                        self.annotation_context_menu(ui, id, annotate::MenuOrigin::Sidebar);
                     });
                     if response.clicked() {
                         self.focus_annotation(id, session);

@@ -9,6 +9,12 @@ use pdfcore::annotation::{Annotation, AnnotationId, AnnotationKind, INK_OPACITY}
 
 mod menu;
 
+pub(super) enum MenuOrigin {
+    Canvas,
+    Sidebar,
+    Thread,
+}
+
 /// 用于菜单的短原因及其完整悬停说明。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Restriction {
@@ -46,8 +52,15 @@ pub(super) struct AnnotationAccess {
 
 impl PdfReaderApp {
     pub(super) fn annotation_status(&self, annotation: &Annotation) -> Option<AnnotationStatus> {
+        self.annotation_status_with_access(annotation, &self.annotation_access(annotation))
+    }
+
+    pub(super) fn annotation_status_with_access(
+        &self,
+        annotation: &Annotation,
+        access: &AnnotationAccess,
+    ) -> Option<AnnotationStatus> {
         use icons::Icon;
-        let access = self.annotation_access(annotation);
         let rich = self.rich_preview(annotation.id);
         let (label, icon, tooltip) = if matches!(rich, Some(RichPreview::Unavailable)) {
             (
@@ -768,10 +781,11 @@ impl PdfReaderApp {
         );
         let inner = egui::Area::new(egui::Id::unique("annotation-context-menu"))
             .fixed_pos(pos)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    self.annotation_context_menu(ui, id);
+                    self.annotation_context_menu(ui, id, MenuOrigin::Canvas);
                 });
             });
         let pointer = ctx.input(|i| i.pointer.interact_pos());
