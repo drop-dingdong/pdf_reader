@@ -327,6 +327,9 @@ impl PdfReaderApp {
                 return Err(format!("目标目录不存在：{}", parent.display()));
             }
         }
+        if self.annotation_pdf.annotations_disabled && self.changes().pdf {
+            return Err(self.annotation_pdf.version_warning());
+        }
         if self.annotation_pdf.index_error.is_some() && self.changes().pdf {
             return Err(
                 "注释对象索引不完整，PDF 注释写回已禁用；请修复原文件或重新导出 PDF".to_string(),

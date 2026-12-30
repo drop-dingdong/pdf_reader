@@ -117,7 +117,7 @@ impl PdfReaderApp {
             encrypted: session.opened().document.info().encrypted,
             linked_ids,
             version,
-            annotations_disabled: version.is_some_and(|version| version.below_annotation_support()),
+            annotations_disabled: prepare::version_read_only(version),
             ..Default::default()
         };
         self.annotations.clear();
@@ -164,15 +164,9 @@ impl PdfReaderApp {
         }
         if let Some(error) = &self.annotation_pdf.index_error {
             self.message.push_str(&format!("（{error}，全部注释只读）"));
-        } else if let Some(version) = self
-            .annotation_pdf
-            .version
-            .filter(|_| self.annotation_pdf.annotations_disabled)
-        {
-            self.message.push_str(&format!(
-                "（PDF {}：低于 1.5，注释功能不启用，文档仍可阅读）",
-                version.label()
-            ));
+        } else if self.annotation_pdf.annotations_disabled {
+            self.message
+                .push_str(&format!("（{}）", self.annotation_pdf.version_warning()));
         } else {
             let partial = self
                 .annotation_pdf

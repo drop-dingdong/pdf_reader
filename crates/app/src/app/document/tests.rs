@@ -498,3 +498,110 @@ fn candidate_with_broken_reply_is_rejected_even_when_both_bodies_match() {
         .to_string()
         .contains("回复关系"));
 }
+
+#[test]
+fn pdf_version_controls_edits_across_switch_and_real_save() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let low = dir.0.join("low.pdf");
+    let upgraded = dir.0.join("upgraded.pdf");
+    let original = include_bytes!("../../../../../test_samples/version-header.pdf");
+    let raised = include_bytes!("../../../../../test_samples/version-catalog.pdf");
+    assert!(raised.starts_with(original));
+    fs::write(&low, original).unwrap();
+    fs::write(&upgraded, raised).unwrap();
+    let mut app = reader();
+    app.open(&low, None);
+    assert_eq!(app.annotation_pdf.version.unwrap().label(), "1.4");
+    assert!(app.message.contains("低于 1.5"), "{}", app.message);
+    let id = app.annotations.iter().next().unwrap().id;
+    let note = |app: &mut PdfReaderApp| {
+        app.add_note_annotation(PageIndex::FIRST, Rect::new(72., 240., 18., 18.), "new")
+    };
+    assert!(!note(&mut app));
+    assert!(!app.delete_annotation(id));
+    assert!(app.commit_reply(id, "blocked").is_err());
+    assert!(!app.is_dirty());
+    add_text_preview(&mut app, "reader data");
+    app.save_in_place_now().unwrap();
+    assert_eq!(fs::read(&low).unwrap(), original);
+    app.open(&upgraded, None);
+    assert_eq!(app.annotation_pdf.version.unwrap().label(), "1.7");
+    assert!(note(&mut app));
+    if std::env::var_os("PDF_READER_WRITEBACK_EXE").is_some() {
+        app.save_in_place_now().unwrap();
+        assert!(fs::read(&upgraded).unwrap().starts_with(raised));
+        assert_eq!(app.annotation_pdf.version.unwrap().label(), "1.7");
+        assert!(app.annotation_page_writable(PageIndex::FIRST));
+        assert_eq!(app.annotations.len(), 2);
+        assert_eq!(
+            app.annotations.get(id).unwrap().body.as_deref(),
+            Some("Original note")
+        );
+    } else {
+        app.undo_edit();
+    }
+    app.open(&low, None);
+    assert_eq!(app.custom_previews.len(), 1);
+    assert!(!note(&mut app));
+    assert!(!app.is_dirty());
+}
+
+#[test]
+fn low_pdf_version_preserves_duplicate_markers_without_repairing_the_source() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let low = dir.0.join("duplicate.pdf");
+    let copy = dir.0.join("copy.pdf");
+    let bytes = String::from_utf8(backend_pdfium::fixtures::batch_notes_pdf())
+        .unwrap()
+        .replacen("%PDF-1.5", "%PDF-1.4", 1)
+        .replace("(external-1)", "(pd-fr:1234)")
+        .replace("(external-2)", "(pd-fr:1234)");
+    fs::write(&low, &bytes).unwrap();
+    let mut app = reader();
+    app.open(&low, None);
+    assert_eq!(app.annotations.len(), 100);
+    assert!(app.annotations.get(AnnotationId(1234)).is_some());
+    assert!(!app.annotation_pdf.repair_needed && !app.is_dirty());
+    assert!(app.pdf_ref_changes().1.is_empty());
+    app.save_as_to(copy.clone(), CopyOptions::default())
+        .unwrap();
+    assert_eq!(app.annotations.len(), 100);
+    assert!(!app.is_dirty());
+    assert_eq!(fs::read(low).unwrap(), bytes.as_bytes());
+    assert_eq!(fs::read(copy).unwrap(), bytes.as_bytes());
+}
+
+#[test]
+fn unknown_pdf_version_keeps_a_readable_document_read_only() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("unknown.pdf");
+    let mut bytes = include_bytes!("../../../../../test_samples/version-header.pdf").to_vec();
+    bytes[7] = b'9';
+    fs::write(&pdf, &bytes).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    assert_eq!(app.annotations.len(), 1);
+    assert!(app.annotation_pdf.version.is_none());
+    assert!(app.message.contains("无法确认 PDF 版本"), "{}", app.message);
+    assert!(!app.annotation_page_writable(PageIndex::FIRST));
+    assert!(!app.is_dirty());
+    // 即使其他入口设置了修复标记，提交前也必须拒绝写回。
+    app.annotation_pdf.repair_needed = true;
+    assert!(app
+        .save_in_place_now()
+        .unwrap_err()
+        .contains("无法确认 PDF 版本"));
+    assert_eq!(fs::read(pdf).unwrap(), bytes);
+}

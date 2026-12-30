@@ -284,7 +284,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-24 | 浮窗链接“要么正确、要么断链”：内部注释 id 不复用且除删除外的编辑保持 id；preview 用稳定记录 id；外部注释仅会话 token/校验后可用；不可验证时提示而不按 id 猜 | `float_link_tests`、`annot_roundtrip`、人工验收 |
 | INV-25 | 新注释 `/QuadPoints` 每个 quad 后必须有空白；否则数字粘连会让高亮/下划线位置错乱 | `multi_quad_highlight_keeps_quad_separators` |
 | INV-26 | 读回重复 `pd-fr:<id>` 时保留第一条，后续重编号并重建对象；不能静默覆盖/丢失 | `duplicate_annotation_markers_are_renumbered_and_saved` |
-| INV-27 | `<1.5` 只拒绝注释编辑，不拒绝打开/阅读；信息栏说明 | `below_1_5_disables_annotation_creation`、人工 |
+| INV-27 | 低于 1.5 或无法确认版本时仍可阅读、保存自定义数据。禁止注释编辑和自动重建重复编号，另存副本保留原始 PDF | `pdf_version_controls_edits_across_switch_and_real_save`、`low_pdf_version_preserves_duplicate_markers_without_repairing_the_source` |
 | INV-28 | `pdf_index` 配对失败时保留 readback 显示并禁用 PDF 注释写回，不能静默丢成 0 条 | `readback_without_refs_is_kept_and_blocks_pdf_writeback`、`annotation_loss` |
 | INV-29 | 注释索引按页判断：不完整页只读，完整页仍可新建/改注释；只有整份索引不可用才全局只读 | `incomplete_page_is_read_only_but_complete_page_allows_new_annotations`、`annotation_loss` |
 | INV-30 | 打开成功但 `page_count == 0` 时不建会话/不访问第 1 页，直接提示空文档或未启用过滤器 | `zero_page_pdf_is_rejected_before_layout`、`2.0_Brotli` 人工 |
@@ -353,6 +353,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-93 | [讨论串返存检查](../scripts/check-annotation-threads.py)按直接父项与标识配对。文字标记按原始四边形、便签按左上角检查。单独的图标缩放和正常外观有无变化只提示 | `test_icon_resize_and_highlight_padding_are_not_moves`、`test_moves_and_changed_text_ranges_fail_even_if_rect_is_unchanged` |
 | INV-94 | 画布注释菜单省略「跳到位置」，侧栏和讨论串保留定位。各入口的操作按钮左对齐并占满菜单行 | `canvas_annotation_menu_omits_jump_and_accepts_click_at_right_edge`、`annotation_menu_shows_the_reason_on_the_disabled_action_only` |
 | INV-95 | [注释侧栏](../crates/app/src/app/sidebar/annotation_columns.rs)按整份文档实际状态的最大文字宽度留列，整列同步切换图标。筛选、折叠和缩进不改变模式，无状态行不留位。读回及增删注释时清空列信息缓存 | `annotation_columns_align_in_both_views_and_keep_the_menu_clear`、`annotation_status_switches_together_after_replies_and_undo` |
+| INV-96 | [版本判断](../crates/backend-pdfium/src/pdf_index/version.rs)与注释索引共用同一快照和交叉引用链。只有当前根目录顶层的有效版本声明可以提升文件头版本。单页配对与读回保护独立生效 | `version_and_pages_use_one_current_directory`、`invalid_or_unrelated_version_cannot_raise_the_header`、`version_inside_a_flate_object_stream_follows_its_xref` |
 
 ## 9. 架构层面的已知限制
 

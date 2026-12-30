@@ -429,7 +429,7 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 - `first` 包含进程内首次加载 PDFium。样本已经写入临时目录，操作系统可能缓存文件。计时排除启动测试进程、生成样本、首帧绘制和 GPU 上传。
 - `idle` 从另一份 500 页正文切换到目标。仅 `text500` 再测三组，在旧文档中提交全文搜索 `fox`、提交第一页 400% 区域渲染、同时提交两者后立即切换，对应 `search`、`render`、`both`。任务可能在准备候选文档期间完成。显式等待只统计退出搜索线程和取消、等待渲染的调用，较早发生的 PDFium 锁竞争也可能计入 `backend`。
 - `source` 在打开时包含读取快照，重开时包含准备核验数据和复用快照。`backend` 包含打开 PDF、几何、元数据与导航。独立的 `document_page_passes` 测试对同样的几何和导航函数分段计时，跳过一轮预热后输出七轮微秒值。
-- `version` 为 PDF 版本判断，`session` 为创建会话及布局，`index` 为注释对象索引，`readback` 为原生读回及与索引核对，`verify` 为再次比较文件与快照。
+- `session` 为创建会话及布局，`index` 合并统计有效版本判断和注释对象索引，与旧记录比较时取同一轮的 `version` 加 `index`，`readback` 为原生读回及与索引核对，`verify` 为再次比较文件与快照。
 - `save` 计时前已在第一页添加一笔墨迹。`total` 覆盖整个原地保存，包含 `writer` 子进程写回、`smoke` 暂存文件打开与单页试渲染、`reopen` 最终重开核验和安装，以及文件操作等开销。重开中的各字段是 `reopen` 的组成部分。
 
 这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
@@ -636,6 +636,15 @@ PDF_READER_WRITEBACK_EXE=target/debug/app python3 scripts/test_annotation_thread
 | Okular | 侧栏可见 01、02、05、07，页面 05 弹窗还显示 01 和 02 的正文 | 依据人工返存检查，未用新版脚本复核该文件 |
 
 另有 Evince 48.4 在样本 A 的窗口操作中崩溃的报告，栈顶为 `gtk_window_get_size`，缺少稳定复现步骤及符号化的调用栈。尚未确定触发条件。
+
+## 28. PDF 有效版本与注释权限
+
+将两个样本复制到空目录，避免修改仓库样本。文件头均为 PDF 1.4，页面正文包含 `/Version /1.7`，标题包含 `/Version /2.0`。两份文件各有一条正文为 `Original note` 的便签。
+
+1. 打开[文件头样本](../test_samples/version-header.pdf)。信息栏应提示低于 1.5。便签可读，尝试画墨迹不会留下新注释或未保存标记。添加文字预览并保存，重开后预览仍在，PDF 字节不变。
+2. 切换到[目录升级样本](../test_samples/version-catalog.pdf)。它在第一份文件后追加了声明 1.7 的目录修订。应可画墨迹并原地保存。重开后原便签和新墨迹均在，切回第一份文件仍然只读。
+
+自动测试另覆盖字段转义、目录替换和移除、压缩对象、重号便签的原样复制。两份样本已通过 libqpdf 语法检查。
 
 ## 数据保存的连续操作验收
 

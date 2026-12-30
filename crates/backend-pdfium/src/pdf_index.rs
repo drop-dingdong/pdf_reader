@@ -9,7 +9,9 @@
 
 mod protection;
 mod style_links;
+mod version;
 pub use protection::AnnotationProtection;
+pub use version::PdfVersion;
 
 use crate::pdf_compact::{Entry, Parsed};
 use crate::pdf_dict::{field_range, fields, name_is, unique_range};
@@ -18,71 +20,6 @@ use std::collections::HashMap;
 
 use flate2::read::ZlibDecoder;
 use std::io::Read;
-
-/// PDF 版本（用于注释能力判断；只比较主/次版本）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PdfVersion {
-    /// 主版本，例如 1、2。
-    pub major: u8,
-    /// 次版本，例如 4、5、7。
-    pub minor: u8,
-}
-
-impl PdfVersion {
-    /// 1.5：本软件开始支持注释编辑的版本边界。
-    pub const ANNOTATION_MIN: Self = Self { major: 1, minor: 5 };
-
-    /// 从 `%PDF-1.x` 文件头读取版本。
-    pub fn from_header(pdf: &[u8]) -> Option<Self> {
-        let start = find_from(pdf, 0, b"%PDF-")? + b"%PDF-".len();
-        let end = pdf[start..]
-            .iter()
-            .position(|byte| !byte.is_ascii_digit() && *byte != b'.')
-            .map(|offset| start + offset)
-            .unwrap_or(pdf.len());
-        Self::parse(&pdf[start..end])
-    }
-
-    /// 从任意 `1.7` / `2.0` 文本解析。
-    pub fn parse(text: &[u8]) -> Option<Self> {
-        let text = std::str::from_utf8(text).ok()?;
-        let (major, minor) = text.split_once('.')?;
-        let minor = minor.split(|ch: char| !ch.is_ascii_digit()).next()?;
-        Some(Self {
-            major: major.parse().ok()?,
-            minor: minor.parse().ok()?,
-        })
-    }
-
-    /// 有效版本：文件头与 Catalog `/Version` 取较高者（Catalog 可覆盖文件头）。
-    pub fn document(pdf: &[u8]) -> Option<Self> {
-        let header = Self::from_header(pdf);
-        let catalog = find_from(pdf, 0, b"/Version").and_then(|index| {
-            let mut cursor = index + b"/Version".len();
-            skip_space(pdf, &mut cursor);
-            if pdf.get(cursor) == Some(&b'/') {
-                cursor += 1;
-            }
-            Self::parse(&pdf[cursor..])
-        });
-        match (header, catalog) {
-            (Some(header), Some(catalog)) => Some(header.max(catalog)),
-            (Some(header), None) => Some(header),
-            (None, Some(catalog)) => Some(catalog),
-            (None, None) => None,
-        }
-    }
-
-    /// 是否低于注释支持边界。
-    pub fn below_annotation_support(self) -> bool {
-        self < Self::ANNOTATION_MIN
-    }
-
-    /// 用于信息栏/诊断的文本。
-    pub fn label(self) -> String {
-        format!("{}.{}", self.major, self.minor)
-    }
-}
 
 /// 注释的对象号 + generation。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -166,6 +103,14 @@ pub type PageAnnotations = Result<Vec<PageAnnot>, String>;
 /// 外层错误为页树不可用，内层错误只影响对应的一页。
 pub fn annotation_index(pdf: &[u8]) -> Result<Vec<PageAnnotations>, String> {
     ObjectIndex::new(pdf).annotation_index()
+}
+
+/// 打开或保存后重开时共用同一份交叉引用目录。即使页树损坏仍可报告标头版本。
+pub fn annotation_index_with_version(
+    pdf: &[u8],
+) -> (Option<PdfVersion>, Result<Vec<PageAnnotations>, String>) {
+    let index = ObjectIndex::new(pdf);
+    (index.version(), index.annotation_index())
 }
 
 /// 索引只属于构造它的不可变 PDF 字节。增量追加后必须从新字节重新构建。
@@ -259,16 +204,19 @@ impl<'a> ObjectIndex<'a> {
         Ok(pages)
     }
 
-    pub(crate) fn page_objects(&self) -> Result<Vec<PageObject<'_>>, String> {
+    fn root_ref(&self) -> Result<PdfObjectRef, String> {
         let (num, gen) = self
             .directory
             .as_ref()
             .map_err(Clone::clone)?
             .root
             .ok_or("找不到 /Root")?;
-        let root = PdfObjectRef { num, gen };
-        let pages_ref =
-            get_ref(self, root, b"/Pages").ok_or_else(|| "找不到 /Pages".to_string())?;
+        Ok(PdfObjectRef { num, gen })
+    }
+
+    pub(crate) fn page_objects(&self) -> Result<Vec<PageObject<'_>>, String> {
+        let pages_ref = get_ref(self, self.root_ref()?, b"/Pages")
+            .ok_or_else(|| "找不到 /Pages".to_string())?;
         let mut out = Vec::new();
         walk_page_objects(self, pages_ref, 0, &mut out)?;
         Ok(out)
@@ -652,6 +600,22 @@ fn insert_object<'a>(
     body_start: usize,
 ) {
     let body = &pdf[body_start..];
+    if body.starts_with(b"/") {
+        // /Version 允许间接名称，不能把其后的其他对象也当作值。
+        let Some(end) = version::name_end(body) else {
+            return;
+        };
+        if version::ends_object(&body[end..]) {
+            objects.insert(
+                reference,
+                RawObject {
+                    bytes: Cow::Borrowed(&body[..end]),
+                    stream: None,
+                },
+            );
+        }
+        return;
+    }
     if !body.starts_with(b"[") && !body.starts_with(b"<<") {
         return;
     }
@@ -802,14 +766,15 @@ fn stream_offsets(header: &[u8], count: usize) -> Option<Vec<(u32, usize)>> {
     (cursor == header.len()).then_some(entries)
 }
 
-/// 对象流偏移之间可能有空白或注释。只接受一个完整的字典或数组。
+/// 对象流偏移之间可能有空白或注释。只接受一个完整的字典、数组或名称。
 fn object_stream_container(entry: &[u8]) -> Option<&[u8]> {
     let mut start = 0;
     skip_space(entry, &mut start);
-    if !entry[start..].starts_with(b"<<") && !entry[start..].starts_with(b"[") {
-        return None;
-    }
-    let end = balanced_end(entry, start)?;
+    let end = match &entry[start..] {
+        [b'/', ..] => start + version::name_end(&entry[start..])?,
+        [b'<', b'<', ..] | [b'[', ..] => balanced_end(entry, start)?,
+        _ => return None,
+    };
     let mut after = end;
     skip_space(entry, &mut after);
     (after == entry.len()).then(|| &entry[start..end])
@@ -1193,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_header_and_catalog_versions() {
+    fn reads_header_without_a_valid_directory() {
         assert_eq!(
             PdfVersion::document(b"%PDF-1.4\n..."),
             Some(PdfVersion { major: 1, minor: 4 })
@@ -1204,7 +1169,7 @@ mod tests {
         );
         assert_eq!(
             PdfVersion::document(b"%PDF-1.5\n... /Version /1.7 ..."),
-            Some(PdfVersion { major: 1, minor: 7 })
+            Some(PdfVersion { major: 1, minor: 5 })
         );
         assert_eq!(
             PdfVersion::document(b"%PDF-2.0\n..."),

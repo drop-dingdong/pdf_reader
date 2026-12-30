@@ -210,7 +210,7 @@ pub(super) struct AnnotationPdfState {
     pub(super) repair_needed: bool,
     /// 打开的 PDF 有效版本（文件头 + Catalog `/Version`）。
     pub(super) version: Option<backend_pdfium::pdf_index::PdfVersion>,
-    /// 版本低于 1.5：保留打开/阅读，但不启用注释编辑。
+    /// 版本低于 1.5 或无法确认：保留打开/阅读，但不启用注释编辑。
     pub(super) annotations_disabled: bool,
     /// `pdf_index` 无法把读回结果与对象 ref 对上：保留显示，但禁止 PDF 写回。
     pub(super) index_error: Option<String>,
@@ -251,5 +251,14 @@ impl MarkdownState {
         self.rendered = false;
         self.math_cache.borrow_mut().clear();
         self.math_recheck_pending = false;
+    }
+}
+
+impl AnnotationPdfState {
+    pub(super) fn version_warning(&self) -> String {
+        match self.version {
+            Some(v) => format!("PDF {} 低于 1.5，注释只读，文档仍可阅读", v.label()),
+            None => "无法确认 PDF 版本，注释只读，文档仍可阅读".into(),
+        }
     }
 }

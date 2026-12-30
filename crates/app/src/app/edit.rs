@@ -22,7 +22,7 @@ impl PdfReaderApp {
                     | AppEdit::SetBody { .. }
             )
         {
-            self.message = "当前 PDF 版本低于 1.5，注释功能不启用".to_string();
+            self.message = self.annotation_pdf.version_warning();
             return false;
         }
         let allowed = match &edit {

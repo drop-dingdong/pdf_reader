@@ -43,6 +43,10 @@ pub(super) fn check_annotations(
     }
 }
 
+pub(super) fn version_read_only(version: Option<PdfVersion>) -> bool {
+    version.is_none_or(PdfVersion::below_annotation_support)
+}
+
 impl PreparedDocument {
     pub fn read(
         path: &Path,
@@ -77,10 +81,6 @@ impl PreparedDocument {
             };
             return Err(CoreError::CorruptDocument(reason.to_string()));
         }
-        // 版本只用于注释能力提示；实际能否写回还看 pdf_index 的对象配对。
-        let version = PdfVersion::document(&source.bytes);
-        #[cfg(test)]
-        crate::app::load_benchmark::mark("version");
         let origins: Vec<Point> = opened
             .document
             .page_geometries()
@@ -101,7 +101,8 @@ impl PreparedDocument {
 
         #[cfg(test)]
         crate::app::load_benchmark::mark("session");
-        let index = backend_pdfium::pdf_index::annotation_index(&source.bytes);
+        let (version, index) =
+            backend_pdfium::pdf_index::annotation_index_with_version(&source.bytes);
         #[cfg(test)]
         crate::app::load_benchmark::mark("index");
         let sidecar = load_notes(path, session.opened(), &source, &request);
@@ -164,6 +165,16 @@ impl PreparedDocument {
             LoadRequest::Open { .. } => Transition::Open(saved.map(Box::new)),
             LoadRequest::AfterSave { plan, .. } => Transition::AfterSave(plan),
         };
+        if version_read_only(version) {
+            // 版本只读时不能触发 /NM 重建。核对原始索引后，重号的后续条目沿用外部
+            // 注释的会话 ID 和原件校验，另存副本也不会把它们误认成待删除的旧对象。
+            let mut seen = std::collections::HashSet::new();
+            for item in &mut readback.annotations {
+                if item.id.is_some_and(|id| !seen.insert(id)) {
+                    item.id = None;
+                }
+            }
+        }
         PdfReaderApp::normalize_readback_geometry(&mut readback, &origins);
         #[cfg(test)]
         crate::app::load_benchmark::mark("validate");

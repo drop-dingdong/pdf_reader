@@ -448,7 +448,7 @@ impl PdfReaderApp {
         style: Option<([u8; 3], f32)>,
     ) -> bool {
         if self.annotation_pdf.annotations_disabled {
-            self.message = "当前 PDF 版本低于 1.5，注释功能不启用；文档仍可阅读".to_string();
+            self.message = self.annotation_pdf.version_warning();
             return false;
         }
         if !self.annotation_page_writable(page) {

@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use backend_pdfium::pdf_index::{page_annotations, PdfVersion};
+use backend_pdfium::pdf_index::annotation_index_with_version;
 use backend_pdfium::pdf_patch::{append_new_annotations, MarkupKind, NewMarkup};
 use backend_pdfium::PdfiumBackend;
 use pdfcore::prelude::*;
@@ -73,7 +73,8 @@ fn main() {
                 continue;
             }
         };
-        let version = PdfVersion::document(&bytes)
+        let (version, pages_index) = annotation_index_with_version(&bytes);
+        let version = version
             .map(|version| version.label())
             .unwrap_or_else(|| "?".into());
         let opened = backend.open(Source::Bytes(&bytes), None);
@@ -97,7 +98,12 @@ fn main() {
                 (0, 0)
             }
         };
-        let (index_ok, mismatch) = match (&page_annotations(&bytes), &readback) {
+        let refs = pages_index.and_then(|pages| {
+            pages
+                .into_iter()
+                .collect::<std::result::Result<Vec<_>, _>>()
+        });
+        let (index_ok, mismatch) = match (&refs, &readback) {
             (Ok(refs), Ok(readback)) => {
                 let mut counts = std::collections::BTreeMap::<u32, usize>::new();
                 for item in &readback.annotations {
