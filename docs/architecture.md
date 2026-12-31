@@ -357,6 +357,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-97 | [加载计时](../crates/app/src/app/load_benchmark.rs)仅在显式运行的测试中采集。两版各自调用配套写回程序，单独记录 Linux 父线程耗时与子进程 CPU，同轮先求差再统计 | `loading_cpu_counters_are_interval_deltas`、[对照脚本测试](../scripts/test_measure_loading.py) |
 | INV-98 | [注释集合](../crates/pdfcore/src/annotation.rs)的 ID 索引与添加顺序同步。侧栏只复用同一视图、筛选与展开状态下的行，编辑、撤销、重做和读回后失效 | `store_index_survives_shift_duplicate_restore_and_clear`、`long_thread_jumps_remeasure_the_destination_and_filter_tracks_undo` |
 | INV-99 | [长串浮窗](../crates/app/src/app/floats/thread.rs)屏幕外高度只作占位，实际正文、权限和交互按当前 ID 绘制。跳转前测量目标附近。历史裁剪不删除现存或可恢复的父子关系 | `scrolling_moves_the_visible_rows_in_both_lists`、`evicted_and_abandoned_replies_release_only_unreachable_edges`、`same_save_branches_survive_undo_save_redo_and_compaction` |
+| INV-100 | [非高亮不透明度实验](annotation-restyle.md#非高亮注释的五档不透明度)使用现有权限和正式写回链路。外观字段、应用绘图指令和第三方渲染分别验证，实验不开放菜单 | `non_highlight_opacity_roundtrip`、`non_highlight_opacity_reaches_canvas_shapes`、[样式检查脚本](../scripts/check-annotation-restyle.py) |
 
 ## 9. 架构层面的已知限制
 

@@ -692,6 +692,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn non_highlight_opacity_reaches_canvas_shapes() {
+        use egui::{epaint::color::ColorMode, Shape};
+        let _guard = crate::pdfium_test_lock();
+        if backend_pdfium::pdfium().is_err() {
+            return;
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test_samples/annotation-roundtrip.pdf");
+        let mut app = crate::app::test_support::reader();
+        app.open(&path, None);
+        let session = app.session.take().unwrap();
+        app.render.visible = vec![PageIndex::FIRST];
+        app.show_annotations = true;
+        let ctx = egui::Context::default();
+        for opacity in [0.2, 0.35, 0.5, 0.75, 1.] {
+            let [underline, strike, ink, note] = [2, 3, 4, 5].map(|n| {
+                let id = AnnotationId(1_700_000_000_000_000 + n);
+                assert!(app.restyle_annotation(id, None, Some(opacity), None));
+                let [r, g, b] = app.annotations.get(id).unwrap().color;
+                Color32::from_rgba_unmultiplied(r, g, b, (opacity * 255.).round() as u8)
+            });
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let paint = CanvasPaint {
+                    painter: ui.painter().clone(),
+                    canvas: ui.max_rect(),
+                    scroll: Vec2::ZERO,
+                };
+                app.paint_annotations(ui, &session, &paint);
+            });
+            let shapes = || output.shapes.iter().map(|s| &s.shape);
+            let line = |color| {
+                shapes().any(
+                    |s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == color),
+                )
+            };
+            assert!(line(underline) && line(strike));
+            let path = shapes()
+                .find_map(|s| match s {
+                    Shape::Path(p) if p.stroke.color == ColorMode::Solid(ink) => Some(p),
+                    _ => None,
+                })
+                .expect("未找到预期不透明度的墨迹路径");
+            // 路径和接点圆重叠，半透明时局部可能偏深。
+            assert!(path.points.len() > 2);
+            for joint in &path.points[1..path.points.len() - 1] {
+                assert!(shapes()
+                    .any(|s| matches!(s, Shape::Circle(c) if c.center == *joint && c.fill == ink)));
+            }
+            assert!(shapes().any(|s| matches!(s, Shape::Rect(r) if r.fill == note)));
+            // 现有便签折角与边框固定为不透明灰色，记录实验边界。
+            let edge = Color32::from_gray(70);
+            assert!(line(edge));
+            assert!(shapes().any(|s| matches!(s, Shape::Rect(r) if r.stroke.color == edge)));
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn adobe_nested_highlights_match_white_paper_color() {
         let _guard = crate::pdfium_test_lock();
         if backend_pdfium::pdfium().is_err() {

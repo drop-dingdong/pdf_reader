@@ -549,6 +549,18 @@ python3 -B scripts/check-annotation-restyle.py --export restyle-results
 
 可选真机核对。用 Acrobat 或 Okular 打开[改动前](../test_samples/annotation-restyle-before.pdf)和[改动后](../test_samples/annotation-restyle-after.pdf)。忽略原页面印刷的编辑指引，无需修改文件。两份文件都应正常打开。改动后 01–05 为品红、25% 不透明度，04 墨迹明显加粗。05 作为 01 的回复，部分阅读器会将它收在回复列表。页脚右侧额外的蓝色下划线与 02 原来共用外观，必须保持蓝色。核对 01 的正文、作者和回复仍在。
 
+### 非高亮注释不透明度复测
+
+沿用第 21 节的构建和渲染依赖。常规检查覆盖画布绘图指令和应用的保存、重新打开及撤销重做。以下独立实验还会检查对象、外观、墨迹折点和整页像素。加 `--export` 可保留十份阶段文件，去掉该参数则使用临时目录。
+
+```bash
+python3 -B scripts/check-annotation-restyle.py --opacity --export opacity-results
+```
+
+`standalone` 是独立便签，`thread` 为带回复和共享外观的样本，文件名末尾数字是不透明度百分数。输出四列依次为下划线、删除线、墨迹和便签相对原始 100% 的色差比例。[实验结果和建议](annotation-restyle.md#非高亮注释的五档不透明度)。
+
+**可选真机对照**。用本程序、Acrobat 和 Okular 分别打开[原件](../test_samples/annotation-roundtrip.pdf)和[35% 样本](../test_samples/annotation-opacity-35.pdf)，无需保存。只比较同一阅读器的两份文件。01 高亮应保持不变，02 至 04 应变淡，05 为独立便签，观察填充和边框是否都变淡。在本程序中放大到 400% 左右，检查 04 折点有无深色圆点。记录差异即可。样本页上的编辑指引可忽略。
+
 ## 22. 样式保存与整理副本
 
 以下两项独立进行。各自复制一份[改动前样本](../test_samples/annotation-restyle-before.pdf)，用本程序打开副本。编号按样本页面行号。

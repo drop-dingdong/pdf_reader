@@ -147,6 +147,7 @@ fn foreign_appearance_with_own_id_cannot_be_rebuilt() {
     for n in 1..=5 {
         assert!(app.annotations.get(id(n)).is_some());
         assert!(!app.recolor_annotation(id(n), [255, 0, 255]));
+        assert!(!app.restyle_annotation(id(n), None, Some(0.35), None));
     }
     assert!(!app.is_dirty() && !app.history.can_undo());
 }
@@ -288,4 +289,96 @@ fn rich_ink_style_never_authorizes_move_or_triggers_body_cleanup() {
     assert_eq!(saved.pdf_ref, old.pdf_ref);
     assert_eq!(saved.color, [1, 2, 3]);
     assert_eq!(saved.body.as_deref(), Some("新普通正文"));
+}
+
+/// 直接走现有样式命令和写回子进程，不开放新的菜单操作。
+#[test]
+fn non_highlight_opacity_roundtrip() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let standalone = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test_samples/annotation-roundtrip.pdf"
+    ));
+    let targets = [id(2), id(3), id(4), id(5)];
+    for (name, bytes) in [("standalone", standalone.as_slice()), ("thread", SOURCE)] {
+        let pdf = dir.0.join(format!("{name}.pdf"));
+        fs::write(&pdf, bytes).unwrap();
+        let mut app = reader();
+        app.open(&pdf, None);
+        assert!(app.error.is_none());
+        let original: Vec<_> = app.annotations.iter().cloned().collect();
+        let check = |doc: &PdfReaderApp, alpha: f32| {
+            assert!(!doc.is_dirty());
+            assert_eq!(doc.annotations.len(), original.len());
+            assert_eq!(
+                doc.threads.parent(id(5)),
+                (name == "thread").then_some(id(1))
+            );
+            for old in &original {
+                let a = doc.annotations.get(old.id).unwrap();
+                assert_eq!(a.pdf_ref, old.pdf_ref);
+                assert_eq!(a.page, old.page);
+                assert_eq!(a.kind, old.kind);
+                assert_eq!(a.color, old.color);
+                assert_eq!(a.author, old.author);
+                assert_eq!(a.body, old.body);
+                assert_eq!(a.created, old.created);
+                let expected = if targets.contains(&a.id) {
+                    alpha
+                } else {
+                    old.opacity
+                };
+                assert!(
+                    (a.opacity - expected).abs() < 0.00051,
+                    "{name} {:?} {} != {expected}",
+                    a.id,
+                    a.opacity
+                );
+            }
+        };
+        check(&app, 1.);
+        if name == "thread" {
+            assert!(!app.restyle_annotation(id(6), None, Some(0.2), None));
+            assert!(!app.history.can_undo() && !app.is_dirty());
+        }
+        for percent in [20, 35, 50, 75, 100] {
+            let alpha = percent as f32 / 100.;
+            for target in targets {
+                assert!(
+                    app.restyle_annotation(target, None, Some(alpha), None),
+                    "{name} {target:?} {percent} {}",
+                    app.message
+                );
+            }
+            app.save_in_place_now().unwrap();
+            check(&app, alpha);
+            let mut reopened = reader();
+            reopened.open(&pdf, None);
+            check(&reopened, alpha);
+            assert_eq!(refs(&fs::read(&pdf).unwrap()), refs(bytes));
+            for target in targets {
+                assert!(!reopened.restyle_annotation(target, None, Some(alpha), None));
+            }
+            assert!(!reopened.history.can_undo() && !reopened.is_dirty());
+            if let Some(folder) = std::env::var_os("PDF_READER_OPACITY_DIR") {
+                let out = std::path::PathBuf::from(folder).join(format!("{name}-{percent}.pdf"));
+                let mut file = fs::File::create_new(out).unwrap();
+                std::io::copy(&mut fs::File::open(&pdf).unwrap(), &mut file).unwrap();
+            }
+        }
+        for _ in targets {
+            app.undo_edit();
+        }
+        app.save_in_place_now().unwrap();
+        check(&app, 0.75);
+        for _ in targets {
+            app.redo_edit();
+        }
+        app.save_in_place_now().unwrap();
+        check(&app, 1.);
+    }
 }

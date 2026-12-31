@@ -153,15 +153,105 @@ def pixels(folder, engine):
             print(f"{engine} {name} 墨迹实测 {width:.2f} pt")
 
 
+LEVELS = (20, 35, 50, 75, 100)
+SOURCES = {"standalone": "annotation-roundtrip.pdf", "thread": "annotation-restyle-before.pdf"}
+
+
+def opacity_objects(source, path, level):
+    """核对正式保存后的有效对象及独立外观，包含先前与锁定条目共享的流。"""
+    with mu.open(source) as old, mu.open(path) as new:
+        refs = old[0].annot_xrefs()
+        check(not new.is_repaired and new[0].annot_xrefs() == refs, f"{path.name} 注释列表变化")
+        targets = {ref for ref, _, _ in refs[1:5]}
+        note = refs[4][0]
+        forms = set()
+        for ref in range(1, old.xref_length()):
+            if ref not in targets:
+                check(new.xref_object(ref) == old.xref_object(ref)
+                      and new.xref_stream_raw(ref) == old.xref_stream_raw(ref),
+                      f"{path.name} 修改了受保护对象 {ref}")
+                continue
+            keys = set(old.xref_get_keys(ref)) | set(new.xref_get_keys(ref))
+            changed = {k for k in keys if old.xref_get_key(ref, k) != new.xref_get_key(ref, k)}
+            allowed = {"CA", "M"} if ref == note else {"CA", "M", "AP"}
+            check(changed <= allowed and float(new.xref_get_key(ref, "CA")[1]) == level / 100,
+                  f"{path.name} 对象 {ref} 修改异常 {changed}")
+            if ref == note:
+                continue
+            form = int(new.xref_get_key(ref, "AP/N")[1].split()[0])
+            base = int(old.xref_get_key(ref, "AP/N")[1].split()[0])
+            check(form >= old.xref_length() and form not in forms
+                  and new.xref_stream(form) == old.xref_stream(base)
+                  and new.xref_get_key(form, "BBox") == old.xref_get_key(base, "BBox"),
+                  f"{path.name} 外观复用或几何变化 {form}")
+            forms.add(form)
+            for key in ("CA", "ca"):
+                value = new.xref_get_key(form, f"Resources/ExtGState/GS/{key}")[1]
+                check(float(value) == level / 100, f"{path.name} 外观 {form} 的 {key} 错误")
+
+
+def opacity_pixels(source, outputs, engine):
+    original = render(engine, source)
+    old = rows(original)
+    paper = rows(render(engine, source, False))
+
+    def contrast(region, background):
+        return sum(abs(a - b) for a, b in zip(region, background))
+
+    for level, path in outputs.items():
+        image = render(engine, path)
+        regions = rows(image)
+        check(old[0] == regions[0] and old[5] == regions[5], f"{engine} {path.name} 对照区域变化")
+        if level == 100:
+            check(image == original, f"{engine} {path.name} 恢复到 100% 后整页有差异")
+        # 固定样本 04 的水平段中心和四个内部折点，坐标以 PDF 左下角为原点。
+        def pixel(x, y):
+            start = ((HEIGHT - 2 * y) * WIDTH + 2 * x) * 3
+            return image[start:start + 3]
+
+        straight = pixel(350, 206)
+        for point in ((270, 195), (298, 224), (315, 206), (376, 206)):
+            delta = max(abs(a - b) for a, b in zip(straight, pixel(*point)))
+            check(delta <= 2, f"{engine} {path.name} 墨迹折点 {point} 与直线段颜色不符")
+        ratios = []
+        for i in range(1, 5):
+            ratio = contrast(regions[i], paper[i]) / contrast(old[i], paper[i])
+            check(abs(ratio - level / 100) < .06, f"{engine} {path.name} 第 {i+1} 条色差比例异常 {ratio}")
+            ratios.append(f"{ratio:.3f}")
+        print(engine, path.name, *ratios)
+
+
+def opacity_probe(folder, env):
+    subprocess.run(["cargo", "test", "--offline", "-p", "app", "--lib", "non_highlight_opacity"],
+                   env=dict(env, PDF_READER_OPACITY_DIR=str(folder)), check=True)
+    for name, filename in SOURCES.items():
+        source = ROOT / "test_samples" / filename
+        outputs = {level: folder / f"{name}-{level}.pdf" for level in LEVELS}
+        for level, path in outputs.items():
+            opacity_objects(source, path, level)
+        for engine in ("MuPDF", "Poppler"):
+            opacity_pixels(source, outputs, engine)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--export", type=Path, help="通过后将原样本和实验结果复制到新目录")
+    parser.add_argument("--export", type=Path, help="通过后将本组实验文件复制到新目录")
+    parser.add_argument("--opacity", action="store_true", help="只测非高亮注释的五档不透明度")
     args = parser.parse_args()
     app = build_app()
     subprocess.run([app, "--selftest"], check=True)
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work).resolve()
         env = dict(os.environ, PDF_READER_RESTYLE_DIR=str(folder), PDF_READER_WRITEBACK_EXE=str(app))
+        if args.opacity:
+            opacity_probe(folder, env)
+            if args.export:
+                args.export.mkdir(parents=True, exist_ok=False)
+                for name in SOURCES:
+                    for level in LEVELS:
+                        shutil.copyfile(folder / f"{name}-{level}.pdf", args.export / f"{name}-{level}.pdf")
+            print("非高亮注释不透明度实验通过")
+            return
         for package, test, flags in [
             ("backend-pdfium", "pdf_patch::restyle_probe::original_objects_and_shared_forms", []),
             ("app", "app::save::tests::roundtrip::reopen_restyle_probe", ["--ignored"]),
