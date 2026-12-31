@@ -32,7 +32,12 @@ impl PdfReaderApp {
         let current = annotation.color;
         let current_opacity = annotation.opacity;
         let current_width = annotation.kind.ink().map(|(_, width)| width);
-        let is_highlight = matches!(annotation.kind, AnnotationKind::Highlight { .. });
+        let supports_opacity = matches!(
+            annotation.kind,
+            AnnotationKind::Highlight { .. }
+                | AnnotationKind::Underline { .. }
+                | AnnotationKind::StrikeOut { .. }
+        );
         let owner = FloatOwner::Annotation(id);
         let edit = access.body_error.or_else(|| {
             self.editing_body
@@ -92,8 +97,8 @@ impl PdfReaderApp {
                     }
                 }
             });
-            if is_highlight {
-                ui.menu_button("透明度", |ui| {
+            if supports_opacity {
+                ui.menu_button("不透明度", |ui| {
                     for (label, value) in [
                         ("20%", 0.2f32),
                         ("35%", 0.35),

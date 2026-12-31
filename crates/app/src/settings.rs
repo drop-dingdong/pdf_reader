@@ -31,7 +31,7 @@ pub const RECENT_LIMIT: usize = 12;
 pub struct AnnotationDefaults {
     /// 高亮/下划线/删除线颜色。
     pub markup_color: [u8; 3],
-    /// 高亮透明度（下划线/删除线固定 1.0）。
+    /// 高亮不透明度（新建下划线/删除线默认 1.0）。
     pub highlight_opacity: f32,
     /// 墨迹颜色。
     pub ink_color: [u8; 3],

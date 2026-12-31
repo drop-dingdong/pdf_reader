@@ -540,7 +540,7 @@ impl PdfReaderApp {
                 }
                 ui.add(
                     egui::Slider::new(&mut self.markup_opacity, 0.1..=1.0)
-                        .text("高亮透明度")
+                        .text("高亮不透明度")
                         .fixed_decimals(2),
                 );
                 ui.separator();
@@ -562,7 +562,7 @@ impl PdfReaderApp {
                         .text("墨迹线宽")
                         .fixed_decimals(1),
                 );
-                ui.label("下划线/删除线固定不透明；线宽随缩放。");
+                ui.label("新建下划线/删除线默认不透明；线宽随缩放。");
             });
             self.sync_style_settings();
             ui.separator();

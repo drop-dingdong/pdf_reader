@@ -940,3 +940,27 @@ fn long_thread_jumps_remeasure_the_destination_and_filter_tracks_undo() {
         assert!(texts(app, true).iter().any(|s| s == "匹配 1 条"));
     });
 }
+
+#[test]
+fn opacity_menu_requires_editable_markup_in_all_views() {
+    use annotate::MenuOrigin::*;
+    with_pdf(PDF, |app| {
+        let ctx = egui::Context::default();
+        // 高亮、下划线、删除线、墨迹、回复便签、锁定的下划线。
+        for offset in 0..6 {
+            let id = AnnotationId(ROOT.get() + offset);
+            assert!(app.annotations.get(id).is_some());
+            for origin in [Sidebar, Thread, Canvas] {
+                let out = ctx.run_ui(Default::default(), |ui| {
+                    app.annotation_context_menu(ui, id, origin)
+                });
+                let shown = out.shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("不透明度"))
+                });
+                assert_eq!(shown, offset < 3, "{id:?}");
+                out.drop_without_applying_deltas();
+            }
+        }
+        assert!(!app.is_dirty());
+    });
+}

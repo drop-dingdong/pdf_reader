@@ -9,6 +9,7 @@ use pdfcore::annotation::{Annotation, AnnotationId, AnnotationKind, INK_OPACITY}
 
 mod menu;
 
+#[derive(Clone, Copy)]
 pub(super) enum MenuOrigin {
     Canvas,
     Sidebar,

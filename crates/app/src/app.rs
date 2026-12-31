@@ -36,6 +36,7 @@ mod frame;
 mod highlight;
 mod hover;
 mod icons;
+mod ink_mask;
 mod interaction;
 mod model;
 mod modes;
@@ -85,7 +86,7 @@ pub struct PdfReaderApp {
     threads: threads::Threads,
     /// 新文本标记的颜色（样式栏）。
     markup_color: [u8; 3],
-    /// 新高亮的透明度（下划线/删除线固定不透明）。
+    /// 新高亮的不透明度（新建下划线/删除线默认不透明）。
     markup_opacity: f32,
     /// 新墨迹的颜色。
     ink_color: [u8; 3],

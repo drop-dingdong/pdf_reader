@@ -417,10 +417,9 @@ impl PdfReaderApp {
                             };
                             let stroke_width = (ink_width * placement.scale.0).max(1.0);
                             paint_ink(
-                                &painter,
+                                ctx,
+                                &mut self.render.ink_masks,
                                 &placement,
-                                canvas,
-                                scroll,
                                 ink_points,
                                 stroke_width,
                                 color,
@@ -582,10 +581,9 @@ impl PdfReaderApp {
                     );
                     let width = (stroke.width() * placement.scale.0).max(1.0);
                     paint_ink(
-                        &painter,
+                        ctx,
+                        &mut self.render.ink_masks,
                         &placement,
-                        canvas,
-                        scroll,
                         stroke.points(),
                         width,
                         color,
@@ -593,6 +591,7 @@ impl PdfReaderApp {
                 }
             }
         }
+        self.render.ink_masks.finish_frame();
     }
 
     /// 被引用的点（链接跳转目的地）。
@@ -728,23 +727,21 @@ mod tests {
                 )
             };
             assert!(line(underline) && line(strike));
-            let path = shapes()
-                .find_map(|s| match s {
-                    Shape::Path(p) if p.stroke.color == ColorMode::Solid(ink) => Some(p),
-                    _ => None,
-                })
-                .expect("未找到预期不透明度的墨迹路径");
-            // 路径和接点圆重叠，半透明时局部可能偏深。
-            assert!(path.points.len() > 2);
-            for joint in &path.points[1..path.points.len() - 1] {
-                assert!(shapes()
-                    .any(|s| matches!(s, Shape::Circle(c) if c.center == *joint && c.fill == ink)));
+            let path = shapes().any(|s| {
+                matches!(s,
+                Shape::Path(p) if p.stroke.color == ColorMode::Solid(ink))
+            });
+            let tinted = shapes().any(|s| matches!(s, Shape::Mesh(m)
+                if m.texture_id != egui::TextureId::default() && m.vertices.iter().all(|v| v.color == ink)));
+            assert_eq!(path, opacity == 1.);
+            assert_eq!(tinted, opacity < 1.);
+            if opacity < 1. {
+                assert!(!shapes().any(|s| matches!(s, Shape::Circle(c) if c.fill == ink)));
             }
-            assert!(shapes().any(|s| matches!(s, Shape::Rect(r) if r.fill == note)));
-            // 现有便签折角与边框固定为不透明灰色，记录实验边界。
-            let edge = Color32::from_gray(70);
-            assert!(line(edge));
-            assert!(shapes().any(|s| matches!(s, Shape::Rect(r) if r.stroke.color == edge)));
+            assert!(shapes().any(|s| matches!(s, Shape::Mesh(m)
+                if m.texture_id == egui::TextureId::default()
+                && m.vertices.iter().any(|v| v.color == note)
+                && m.vertices.iter().all(|v| v.color.a() == note.a()))));
             output.drop_without_applying_deltas();
         }
     }

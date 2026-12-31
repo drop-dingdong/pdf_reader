@@ -63,27 +63,68 @@ pub(super) fn paint_image(
     );
 }
 
-/// 便签图标：填色方块 + 折角。大小为页面空间矩形换算后的屏幕矩形。
+/// 折角、纸面和描边共用顶点，避免半透明图标的边缘重复着色。
+fn note_icon(rect: egui::Rect, color: Color32) -> egui::Mesh {
+    let w = rect.width().max(10.);
+    let h = rect.height().max(10.);
+    let short = w.min(h);
+    let f = short / 3.;
+    let x = w - f;
+    let b = (short / 20.).max(1.);
+    let edge = Color32::from_rgba_unmultiplied(55, 60, 65, color.a());
+    let fold = Color32::from_white_alpha(color.a());
+    let mut mesh = egui::Mesh::default();
+    let mut polygon = |fill, points: &[(f32, f32)]| {
+        let start = mesh.vertices.len() as u32;
+        for &(x, y) in points {
+            mesh.colored_vertex(rect.min + egui::vec2(x, y), fill);
+        }
+        for i in 2..points.len() as u32 {
+            mesh.add_triangle(start, start + i - 1, start + i);
+        }
+    };
+    // 外轮廓与内轮廓之间的五条边。
+    let outer = [(0., 0.), (x, 0.), (w, f), (w, h), (0., h)];
+    let inner = [(b, b), (x, b), (w - b, f), (w - b, h - b), (b, h - b)];
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        polygon(edge, &[outer[i], outer[j], inner[j], inner[i]]);
+    }
+    // 沿纸面左下角到折角的对角线分区，每块只覆盖一次。
+    let corner = (x - b, f + b);
+    polygon(color, &[inner[0], (x - b, b), corner, inner[4]]);
+    polygon(color, &[inner[4], corner, (w - b, f + b), inner[3]]);
+    polygon(edge, &[(x - b, b), inner[1], (x, f), corner]);
+    polygon(edge, &[corner, (x, f), inner[2], (w - b, f + b)]);
+    polygon(fold, &[inner[1], inner[2], (x, f)]);
+    mesh
+}
+
 pub(super) fn paint_note_icon(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
-    let rect = egui::Rect::from_min_size(
-        rect.min,
-        egui::vec2(rect.width().max(10.0), rect.height().max(10.0)),
-    );
-    painter.rect_filled(rect, CornerRadius::same(2), color);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(2),
-        Stroke::new(1.0, Color32::from_rgb(70, 70, 70)),
-        StrokeKind::Inside,
-    );
-    let corner = 6.0_f32.min(rect.width() * 0.4).min(rect.height() * 0.4);
-    painter.line_segment(
-        [
-            egui::pos2(rect.right() - corner, rect.top()),
-            egui::pos2(rect.right(), rect.top() + corner),
-        ],
-        Stroke::new(1.0, Color32::from_rgb(70, 70, 70)),
-    );
+    painter.add(egui::Shape::mesh(note_icon(rect, color)));
+}
+
+#[test]
+fn note_fold_scales_and_faces_cover_the_paper_once() {
+    for (w, h) in [(12., 12.), (24., 36.), (240., 360.), (640., 320.)] {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        let color = Color32::from_rgba_unmultiplied(255, 220, 0, 89);
+        let mesh = note_icon(rect, color);
+        let f = w.min(h) / 3.;
+        assert!(mesh.vertices.iter().all(|v| v.color.a() == color.a()
+            && rect.contains(v.pos)
+            && w - v.pos.x + v.pos.y >= f - 0.001));
+        let mut area = 0.;
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let at = |i: usize| mesh.vertices[tri[i] as usize].pos;
+            let u = at(1) - at(0);
+            let v = at(2) - at(0);
+            let cross = u.x * v.y - u.y * v.x;
+            assert!(cross > 0.);
+            area += cross * 0.5;
+        }
+        assert!((area - (w * h - f * f * 0.5)).abs() < 0.00001 * w * h);
+    }
 }
 
 pub(super) fn paint_placeholder(painter: &egui::Painter, rect: egui::Rect) {
@@ -203,23 +244,18 @@ pub(super) fn canvas_to_content(
     )
 }
 
-/// 画一杆墨迹：**按页面矩形裁剪**，并在折角补圆点。
-///
-/// * 裁剪：墨迹属于起笔那一页；指针跨到下一页时，采样点在起始页坐标系里会落到页面之外。
-///   不裁剪的话它会“画到相邻页的空白上”（用户实测），而保存成 PDF 后阅读器会按页面裁剪 ——
-///   于是编辑时与导出后不一致。这里统一按页面矩形裁剪（与阅读器一致）。
-/// * 折角补点：egui 的折线是逐段四边形，直角/锐角拐角会漏出一道缝（用户实测）；
-///   在每个内部顶点补一个半径 = 半个线宽的圆即可补上，视觉上也更接近 PDF 的 miter 连接。
+/// 跨页拖动时按起笔页裁剪。半透明笔画一次着色，不透明笔画直接补圆角。
 pub(super) fn paint_ink(
-    painter: &egui::Painter,
+    ctx: &canvas::CanvasPaint,
+    masks: &mut ink_mask::InkMasks,
     placement: &PagePlacement,
-    canvas: egui::Rect,
-    scroll: Vec2,
     points: &[Point],
     width: f32,
     color: Color32,
 ) {
-    if points.is_empty() {
+    let canvas = ctx.canvas;
+    let scroll = ctx.scroll;
+    if points.is_empty() || color.a() == 0 {
         return;
     }
     let page_screen = egui::Rect::from_min_max(
@@ -232,7 +268,7 @@ pub(super) fn paint_ink(
             canvas.min.y + placement.rect.y + placement.rect.height - scroll.y,
         ),
     );
-    let painter = painter.with_clip_rect(page_screen);
+    let painter = ctx.painter.with_clip_rect(page_screen.intersect(canvas));
     let screen_points: Vec<egui::Pos2> = points
         .iter()
         .map(|point| {
@@ -247,6 +283,9 @@ pub(super) fn paint_ink(
     if let [only] = screen_points.as_slice() {
         // 刚起笔还没拖动：画一个点，让"按下有反应"可见
         painter.circle_filled(*only, radius, color);
+        return;
+    }
+    if color.a() < 255 && masks.paint(&painter, &screen_points, width, color) {
         return;
     }
     painter.add(egui::Shape::line(

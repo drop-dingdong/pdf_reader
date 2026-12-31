@@ -20,6 +20,7 @@ pub(super) struct PreviewRegion {
 
 /// 页面渲染资源。纹理可保留相邻页，等待时间与绘制决策只属于连续可见的页。
 pub(super) struct PageRenderState {
+    pub(super) ink_masks: ink_mask::InkMasks,
     pub(super) textures: KeyedStore<egui::TextureHandle>,
     pub(super) visible: Vec<PageIndex>,
     pub(super) last_plan: HashMap<PageIndex, PlanStamp>,
@@ -36,6 +37,7 @@ impl PageRenderState {
         textures.set_max_bytes(bytes);
         Self {
             textures,
+            ink_masks: ink_mask::InkMasks::default(),
             visible: Vec::new(),
             last_plan: HashMap::new(),
             band_since: HashMap::new(),
