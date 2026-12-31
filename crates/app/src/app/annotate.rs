@@ -159,6 +159,14 @@ impl PdfReaderApp {
         &self,
         annotation: &pdfcore::annotation::Annotation,
     ) -> AnnotationAccess {
+        self.access_for_edit(annotation, false)
+    }
+
+    pub(super) fn access_for_edit(
+        &self,
+        annotation: &Annotation,
+        replay_move: bool,
+    ) -> AnnotationAccess {
         let state = &self.annotation_pdf;
         let inline = state.inline_refs.contains_key(&annotation.id)
             || state
@@ -217,12 +225,17 @@ impl PdfReaderApp {
             body_error,
             delete_error,
             restyle,
-            // 移动会重建对象，不能沿用仅修改顶层样式字段的授权。
+            // 仍只允许移动独立、无富文本的单笔。撤销删除时也要检查待恢复原件。
             move_ink: restyle
                 && !self.threads.has_children(annotation.id)
-                && !state.linked_ids.contains(&annotation.id)
+                // 撤销新回复后，linked_ids 仍保留父项供重做。此时允许回放
+                // 创建回复之前已获准的移动，菜单和新拖动仍按关联原件处理。
+                && (replay_move || !state.linked_ids.contains(&annotation.id))
                 && !state.rich_text.contains(&annotation.id)
-                && !state.removed.contains_key(&annotation.id)
+                && !state
+                    .removed
+                    .get(&annotation.id)
+                    .is_some_and(|r| r.rich_text)
                 && annotation.kind.ink().is_some(),
         }
     }

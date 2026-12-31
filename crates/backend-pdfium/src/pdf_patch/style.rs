@@ -20,6 +20,8 @@ pub struct StyleUpdate {
     pub opacity: Option<f32>,
     /// 单段墨迹的新线宽。
     pub width: Option<f32>,
+    /// 整笔平移量，单位为 1/100 PDF 用户空间单位。不能替换或删减任意点。
+    pub ink_delta: Option<[i32; 2]>,
     /// 确定的修改时间，供两个进程独立生成同一修订。
     pub modified: i64,
 }
@@ -205,6 +207,30 @@ fn replace(dict: &mut Vec<u8>, key: &[u8], value: String) -> Result<(), String> 
     Ok(())
 }
 
+// 输入已经由 accepts 校验为一笔和一个矩形。直接平移原始 PDF 坐标，
+// 保留小数位以及原有留白，不把页面原点、笔宽或上次拖动重复算进去。
+fn translate_pairs(raw: &[u8], delta: [i32; 2]) -> Result<String, String> {
+    use std::fmt::Write;
+    let s = std::str::from_utf8(raw).map_err(|_| "墨迹坐标无效")?;
+    let mut out = String::with_capacity(s.len());
+    for (i, token) in s
+        .trim_matches(|c: char| c == '[' || c == ']' || c.is_ascii_whitespace())
+        .split_ascii_whitespace()
+        .enumerate()
+    {
+        let v = token.parse::<f64>().map_err(|_| "墨迹坐标无效")?;
+        let digits = token
+            .split_once('.')
+            .map_or(2, |(_, decimals)| decimals.len().clamp(2, 15));
+        let next = v + f64::from(delta[i % 2]) / 100.;
+        if i > 0 {
+            out.push(' ');
+        }
+        write!(out, "{next:.digits$}").unwrap();
+    }
+    Ok(out)
+}
+
 pub(crate) fn append_styles(
     index: &ObjectIndex<'_>,
     pages: &[PageAnnotations],
@@ -247,8 +273,30 @@ pub(crate) fn append_styles(
         }
         let mut dict = index.dict(r).ok_or("缺少注释对象")?.to_vec();
         let subtype = a.subtype.ok_or("缺少注释类型")?;
-        if change.color.is_none() && change.opacity.is_none() && change.width.is_none() {
+        if change.color.is_none()
+            && change.opacity.is_none()
+            && change.width.is_none()
+            && change.ink_delta.is_none()
+        {
             return Err("空样式更新".into());
+        }
+        if let Some(delta) = change.ink_delta {
+            // 先移动再添加回复时，撤销/重做的同批任务可能还含指向原件的普通回复。
+            // editable_style 已核对父子关系，平移保留父项引用，不改动回复本身。
+            if subtype != 15
+                || delta == [0, 0]
+                || a.rich_text
+                || a.popup.is_some()
+                || a.reply_to.is_some()
+            {
+                return Err("不支持平移该注释或位移无效".into());
+            }
+            let points = translate_pairs(value(&dict, b"InkList").ok_or("墨迹缺少坐标")?, delta)?;
+            replace(&mut dict, b"InkList", format!("[[{points}]]"))?;
+            if change.width.is_none() {
+                let rect = translate_pairs(value(&dict, b"Rect").ok_or("墨迹缺少边界")?, delta)?;
+                replace(&mut dict, b"Rect", format!("[{rect}]"))?;
+            }
         }
         if let Some(c) = change.color {
             let [red, green, blue] = c.map(|v| f32::from(v) / 255.);
@@ -350,6 +398,7 @@ mod tests {
             color: Some([255, 0, 255]),
             opacity: None,
             width: None,
+            ink_delta: None,
             modified: 1700000010,
         }
     }
@@ -377,6 +426,55 @@ mod tests {
     }
 
     #[test]
+    fn ink_move_only_translates_coordinates_and_appearance() {
+        let index = ObjectIndex::new(SOURCE);
+        let pages = index.annotation_index().unwrap();
+        let ink = pages[0].as_ref().unwrap()[3];
+        let r = ink.reference.unwrap();
+        let old = index.dict(r).unwrap();
+        let update = StyleUpdate {
+            color: None,
+            ink_delta: Some([825, -1150]),
+            ..change(ink)
+        };
+        let updates = [update];
+        let mut bytes = append_styles(&index, &pages, &updates).unwrap();
+        verify_style_prefix(SOURCE, &bytes, &updates).unwrap();
+        let result = ObjectIndex::new(&bytes);
+        let new = result.dict(r).unwrap();
+        assert!(result.annotation_index().unwrap()[0].as_ref().unwrap()[3].editable_style);
+        for key in [
+            "VendorData",
+            "Subj",
+            "Contents",
+            "T",
+            "CreationDate",
+            "F",
+            "P",
+            "NM",
+            "C",
+            "CA",
+            "Border",
+        ] {
+            let original = value(old, key.as_bytes()).unwrap();
+            assert_eq!(value(new, key.as_bytes()).unwrap(), original, "{key}");
+        }
+        assert_ne!(value(new, b"AP"), value(old, b"AP"));
+        assert_eq!(
+            value(new, b"Rect").unwrap(),
+            b"[258.63 181.88 408.87 214.12]"
+        );
+        let points = value(new, b"InkList").unwrap();
+        assert_eq!(points,b"[[260.25 194.50 278.25 183.50 306.25 212.50 323.25 194.50 384.25 194.50 407.25 203.50]]");
+        let offset = bytes
+            .windows(points.len())
+            .rposition(|w| w == points)
+            .unwrap();
+        bytes[offset + 2] = b'3';
+        assert!(verify_style_prefix(SOURCE, &bytes, &updates).is_err());
+    }
+
+    #[test]
     fn reject_invalid_style_requests_even_without_the_ui() {
         let index = ObjectIndex::new(SOURCE);
         let pages = index.annotation_index().unwrap();
@@ -396,6 +494,14 @@ mod tests {
             StyleUpdate {
                 page: 1,
                 ..ok.clone()
+            },
+            StyleUpdate {
+                ink_delta: Some([1, 2]),
+                ..ok.clone()
+            },
+            StyleUpdate {
+                ink_delta: Some([0, 0]),
+                ..change(entries[3])
             },
             StyleUpdate {
                 width: Some(1.),

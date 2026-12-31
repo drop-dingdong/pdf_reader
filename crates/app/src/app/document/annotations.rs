@@ -330,14 +330,6 @@ impl PdfReaderApp {
                     // 撤销恢复时才会按"新注释"重建，而不是拿着过期对象号什么都不写。
                     annotation.pdf_ref = refs.get(&annotation.id).copied();
                 }
-                // 样式历史只恢复样式值，保留当前几何、正文和对象号。
-                AppEdit::RestyleAnnotation { .. } => {}
-                AppEdit::MoveAnnotation { before, after } => {
-                    // 移动写回时旧对象已删、对象号会变；两个快照都按"重建"处理，
-                    // 撤销/重做才不会带着过期 ref 变成"什么都没写"（移动的墨迹会消失）。
-                    before.pdf_ref = None;
-                    after.pdf_ref = None;
-                }
                 _ => {}
             }
         }

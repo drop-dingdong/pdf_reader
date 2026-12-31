@@ -16,14 +16,6 @@ impl PdfReaderApp {
             .history
             .commands()
             .filter_map(|command| match command {
-                // 移动后的墨迹已脱离旧对象，撤销删除须使用移动后的几何。
-                AppEdit::DeleteAnnotation { annotation }
-                    if annotation.pdf_ref.is_none()
-                        && annotation.kind.ink().is_some()
-                        && state.styles.contains_key(&annotation.id) =>
-                {
-                    None
-                }
                 AppEdit::DeleteAnnotation { annotation } => Some(annotation.id),
                 // 已写回的新增回复被撤销后，重做需要恢复原对象及其 /IRT，也包括同批父项。
                 AppEdit::AddAnnotation { annotation }

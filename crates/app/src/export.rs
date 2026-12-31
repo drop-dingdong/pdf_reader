@@ -242,6 +242,9 @@ fn job_with_styles(
             if let Some(alpha) = s.opacity {
                 out.push_str(&format!(r#","opacity":{alpha}"#));
             }
+            if let Some([dx, dy]) = s.ink_delta {
+                out.push_str(&format!(r#","ink_delta":[{dx},{dy}]"#));
+            }
             if let Some(w) = s.width {
                 out.push_str(&format!(r#","width":{w}"#));
             }

@@ -49,9 +49,15 @@ fn history_budget_profile() {
         ("short", (|| body(32)) as fn() -> AppEdit),
         ("long", || body(512 * 1024)),
         ("ink", || AppEdit::DeleteAnnotation { annotation: ink() }),
-        ("move", || AppEdit::MoveAnnotation {
-            before: ink(),
-            after: ink(),
+        ("move", || {
+            let a = ink();
+            let points = a.kind.ink().unwrap().0;
+            AppEdit::MoveAnnotation {
+                id: a.id,
+                page: a.page,
+                before: points.to_vec(),
+                after: points.to_vec(),
+            }
         }),
         ("image", || AppEdit::AddPreview {
             key: preview().key(),
@@ -106,10 +112,16 @@ fn weight_counts_both_versions_geometry_and_reserved_buffers() {
     a.author = Some("writer".into());
     let stroke_data = 8 * 256 * size_of::<Point>() + 7 * size_of::<Vec<Point>>() + 10;
     let edit = AppEdit::MoveAnnotation {
-        before: a.clone(),
-        after: a,
+        id: a.id,
+        page: a.page,
+        before: Vec::with_capacity(150),
+        after: Vec::with_capacity(200),
     };
-    assert_eq!(edit.weight(0), slot + 2 * stroke_data);
+    assert_eq!(edit.weight(0), slot + 350 * size_of::<Point>());
+    assert_eq!(
+        AppEdit::DeleteAnnotation { annotation: a }.weight(0),
+        slot + stroke_data
+    );
     let mut quads = Vec::with_capacity(500);
     quads.push(Rect::new(1.0, 1.0, 5.0, 5.0));
     let highlight = Annotation::new(key.page, AnnotationKind::Highlight { quads }).unwrap();

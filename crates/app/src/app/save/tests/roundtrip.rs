@@ -99,6 +99,18 @@ fn five_kinds_keep_properties_across_save_edit_and_reopen() {
             assert_eq!(app.annotations.get(old.id).unwrap().pdf_ref, old.pdf_ref);
             assert!(app.recolor_annotation(old.id, [234, 84, 17]));
         }
+        // 移动使用页面空间的差值，旋转页和非零原点页均不能额外转换一次。
+        let ink = &edited[3];
+        app.commit_ink_move(InkMove {
+            id: ink.id,
+            page,
+            start: ink.kind.ink().unwrap().0[0],
+            delta: Vec2::new(-1.25, 8.5),
+        });
+        assert_eq!(
+            app.annotations.get(ink.id).unwrap().kind.ink().unwrap().0[0],
+            Point::new(16.75, 59.5)
+        );
         let styled: Vec<_> = app.annotations.iter().cloned().collect();
         let copy = dir.0.join(format!("{name}-copy.pdf"));
         app.save_as_to(copy.clone(), CopyOptions::default())

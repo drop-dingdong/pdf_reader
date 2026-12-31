@@ -883,7 +883,7 @@ mod annotation_body_tests {
     }
 
     #[test]
-    fn undo_after_writeback_rebuilds_moved_ink() {
+    fn undo_after_writeback_keeps_moved_ink_binding() {
         let mut app = app();
         assert!(app.add_annotation(
             PageIndex::FIRST,
@@ -902,14 +902,12 @@ mod annotation_body_tests {
             .styles
             .insert(id, state::SavedStyle::of(app.annotations.get(id).unwrap()));
 
-        let before = app.annotations.get(id).cloned().unwrap();
-        let mut after = before.clone();
-        after.kind = AnnotationKind::Ink {
-            points: vec![Point::new(50.0, 60.0), Point::new(70.0, 70.0)],
-            width: 2.0,
-        };
-        after.pdf_ref = None;
-        app.apply_edit(AppEdit::MoveAnnotation { before, after }, true);
+        app.commit_ink_move(InkMove {
+            id,
+            page: PageIndex::FIRST,
+            start: Point::new(10., 10.),
+            delta: Vec2::new(40., 50.),
+        });
 
         // 模拟"写入成功并重开"：该 id 在文件里的对象号变成 new_ref。
         let new_ref = pdfcore::annotation::PdfObjectRef { num: 99, gen: 0 };
@@ -920,13 +918,18 @@ mod annotation_body_tests {
         }
         app.reconcile_history_refs();
 
-        // 撤销：几何回原位，且 pdf_ref 为空（下次保存按重建写）。
+        app.annotation_pdf
+            .styles
+            .insert(id, state::SavedStyle::of(app.annotations.get(id).unwrap()));
+        // 即使重新绑定了对象号，撤销也只提交反向位移。
         app.undo_edit();
         let restored = app.annotations.get(id).expect("撤销后仍在");
         assert_eq!(restored.kind.ink().unwrap().0[0], Point::new(10.0, 10.0));
-        assert!(restored.pdf_ref.is_none(), "撤销后不能带着已删除的旧对象号");
-        let (_, deletes) = app.pdf_ref_changes();
-        assert!(deletes.contains(&new_ref), "当前对象应进 deletes 等待重建");
+        assert_eq!(restored.pdf_ref, Some(new_ref));
+        let updates = app.style_changes();
+        assert_eq!(updates[0].reference.num, new_ref.num);
+        assert_eq!(updates[0].ink_delta, Some([-4000, -5000]));
+        assert!(!app.pdf_ref_changes().1.contains(&new_ref));
     }
 
     #[test]
@@ -1009,7 +1012,7 @@ mod annotation_body_tests {
     }
 
     #[test]
-    fn moving_ink_is_undoable_and_drops_the_old_object() {
+    fn moving_ink_is_undoable_and_keeps_the_old_object() {
         let mut app = app();
         assert!(app.add_annotation(
             PageIndex::FIRST,
@@ -1029,14 +1032,12 @@ mod annotation_body_tests {
             .styles
             .insert(id, state::SavedStyle::of(app.annotations.get(id).unwrap()));
 
-        let before = app.annotations.get(id).cloned().unwrap();
-        let mut after = before.clone();
-        after.kind = AnnotationKind::Ink {
-            points: vec![Point::new(50.0, 60.0), Point::new(70.0, 70.0)],
-            width: 2.0,
-        };
-        after.pdf_ref = None;
-        app.apply_edit(AppEdit::MoveAnnotation { before, after }, true);
+        app.commit_ink_move(InkMove {
+            id,
+            page: PageIndex::FIRST,
+            start: Point::new(10., 10.),
+            delta: Vec2::new(40., 50.),
+        });
 
         let moved = app
             .annotations
@@ -1046,11 +1047,13 @@ mod annotation_body_tests {
             .ink()
             .unwrap();
         assert_eq!(moved.0[0], Point::new(50.0, 60.0));
-        assert!(app.annotations.get(id).unwrap().pdf_ref.is_none());
-
-        // 旧对象要进 deletes（写回时删掉、再按新几何重建）。
-        let (_, deletes) = app.pdf_ref_changes();
-        assert!(deletes.contains(&reference), "旧对象应被删除");
+        assert_eq!(app.annotations.get(id).unwrap().pdf_ref, Some(reference));
+        assert_eq!(app.style_changes()[0].ink_delta, Some([4000, 5000]));
+        assert!(app.pdf_ref_changes().1.is_empty());
+        assert_eq!(
+            app.annotation_change_summary(),
+            "注释：新增 0、更新 1、删除 0 条"
+        );
 
         app.undo_edit();
         let restored = app
@@ -1061,6 +1064,7 @@ mod annotation_body_tests {
             .ink()
             .unwrap();
         assert_eq!(restored.0[0], Point::new(10.0, 10.0));
+        assert!(app.style_changes().is_empty());
     }
 
     #[test]

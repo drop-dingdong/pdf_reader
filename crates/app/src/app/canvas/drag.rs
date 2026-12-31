@@ -1,7 +1,6 @@
 //! 画布拖动在绘制前处理一次。起点用按下位置，松手才提交编辑。
 use super::*;
 use egui::PointerButton;
-use pdfcore::annotation::AnnotationKind;
 
 impl PdfReaderApp {
     pub(super) fn handle_canvas_drag(
@@ -167,24 +166,27 @@ impl PdfReaderApp {
         }
     }
 
-    fn commit_ink_move(&mut self, moving: InkMove) {
-        let Some(before) = self.annotations.get(moving.id).cloned() else {
+    pub(in crate::app) fn commit_ink_move(&mut self, mut moving: InkMove) {
+        let Some((points, _)) = self.annotations.get(moving.id).and_then(|a| a.kind.ink()) else {
             return;
         };
-        let Some((points, width)) = before.kind.ink() else {
-            return;
-        };
-        let points = moving.translate(points);
-        let mut after = before.clone();
-        after.kind = AnnotationKind::Ink { points, width };
-        if after.kind == before.kind {
+        // 与写回坐标的精度一致。先量化整笔位移，不逐点取整或改动形状。
+        moving.delta.x = (moving.delta.x * 100.).round() / 100.;
+        moving.delta.y = (moving.delta.y * 100.).round() / 100.;
+        let after = moving.translate(points);
+        if after == points {
             self.message = "墨迹位置未变".into();
             return;
         }
-        after.pdf_ref = None;
-        after.modified = Some(unix_now());
-        self.apply_edit(AppEdit::MoveAnnotation { before, after }, true);
-        self.message = "已移动墨迹（Ctrl+Z 可回原位）".into();
+        let edit = AppEdit::MoveAnnotation {
+            id: moving.id,
+            page: moving.page,
+            before: points.to_vec(),
+            after,
+        };
+        if self.apply_edit(edit, true) {
+            self.message = "已移动墨迹（Ctrl+Z 可回原位）".into();
+        }
     }
 
     fn pan_canvas(&mut self, session: &mut DocumentSession, delta: egui::Vec2) {

@@ -153,7 +153,7 @@ DocumentSession::request_page/request_tiles/request_region
 ```
 
 - 只有前五类 `affects_pdf`；preview/引用点编辑只影响 `.json` 脏位。
-- 样式编辑保留对象引用，仅记录样式差分。移动墨迹仍清空 `pdf_ref`，保存时从页中删除旧引用并新建对象。
+- 样式与墨迹平移保留对象引用。移动命令只记页码、标识和前后点列，重放时保留当前正文与样式。保存以首点计算整笔位移，主进程核对修订字节及读回的全部点。
 
 `History` 以 `VecDeque` 保存时间序列，游标左侧可以撤销，右侧可以重做。两侧共用 64 MiB 软上限。撤销和重做时移动游标，交给应用的命令是副本。新增、裁剪和放弃重做分支只增减相关记录的权重。裁剪左侧时保留边界的两个修订号，后续仅编辑笔记仍继承当前 PDF 修订号。仅写 JSON 成功后也会结束连续尺寸调整的合并。
 
@@ -274,7 +274,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-14 | 页面位图不含 PDF 注释（注释只由应用叠层绘制） | `annotations_are_not_baked…` |
 | INV-15 | 注释几何存未旋转页面空间；旋转只在显示/写回边界 | `readback`/`writeback` 测试 |
 | INV-16 | 写回幂等：`/NM = pd-fr:<id>`；重复 id 由 INV-26 重编号，不静默覆盖 | `annotation_meta.rs`、`duplicate_annotation_markers_are_renumbered_and_saved` |
-| INV-17 | 移动墨迹按新几何重建，撤销移动不复用错误的几何引用 | `undo_after_writeback_rebuilds_moved_ink`、`undo_deletion_of_moved_ink_keeps_the_new_geometry` |
+| INV-17 | 平移独立单笔沿用原引用与扩展字段。跨保存撤销、删除恢复与随后添加的回复保留原件身份 | `ink_move_only_translates_coordinates_and_appearance`、`ink_move_roundtrip_preserves_identity_metadata_and_undo`、`ink_move_then_reply_keeps_parent_through_history`、`undo_deletion_of_moved_ink_keeps_the_new_geometry` |
 | INV-18 | PDF 待保存条件为修订号偏离保存点或注释需要修复。预览编辑只刷新数据指纹 | `redo_back_to_the_save_point_is_clean`、`preview_edits…` |
 | INV-19 | 设置恢复顺序：`GoToPage` → `SetZoom` → 可选 `SetScroll(anchor)` | `settings` 单测 + 人工验收 |
 | INV-20 | 写原 PDF 或其 JSON 前逐字节检查源 PDF，同路径确认不能绕过 | `same_stamp_replacement_blocks_notes_and_same_path_override` |
@@ -347,7 +347,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-87 | 每串复用一个根浮窗，各条正文、权限、链接、编辑草稿和撤销保持各自的 ID。搜索与链接可展开祖先并定位，切换文档清空讨论串状态 | `nested_pdf_scrolls_to_linked_reply_and_keeps_other_marks_independent`、`thread_buttons_and_double_click_target_the_reply`、`reply_draft_and_undo_stay_bound_to_the_child` |
 | INV-88 | [讨论串浮窗](../crates/app/src/app/floats/thread.rs)每条从同一滚动视口宽度排版。最多三级缩进，标题操作区右对齐。回复铅笔和引用只使用本条 ID，仍受编辑权限和外部链接设置限制 | `thread_layout_stays_within_viewport`、`thread_buttons_and_double_click_target_the_reply`、`external_default_reply_uses_the_same_thread` |
 | INV-89 | [浮窗提示](../crates/app/src/app/floats.rs)仅为悬停说明设置局部背景和文字颜色。浅深两种主题下都应能与点击菜单及正文浮窗区分 | `float_hint_contrasts_with_clicked_menu_in_both_themes` |
-| INV-90 | [新建回复](../crates/app/src/app/threads/create.rs)草稿绑定直接父项，提交前不插入占位，提交须重新检查目标与权限。有下级的父项不能删除或移动重建，撤销重做保留父链 | `reply_draft_never_overwrites_its_parent_or_inserts_a_placeholder`、`same_save_branches_survive_undo_save_redo_and_compaction` |
+| INV-90 | [新建回复](../crates/app/src/app/threads/create.rs)草稿绑定直接父项，提交前不插入占位，提交须重新检查目标与权限。有下级的父项不能删除或移动，撤销重做保留父链 | `reply_draft_never_overwrites_its_parent_or_inserts_a_placeholder`、`same_save_branches_survive_undo_save_redo_and_compaction` |
 | INV-91 | [增量写回](../crates/backend-pdfium/src/pdf_patch/replies.rs)按已有对象引用或同批标识解析同页直接上级，拒绝断链、分组与环。候选 PDF 须核对普通回复的直接上级和代号，失败不能替换原件 | `verify_parent_before_emitting_reply_including_forward_references`、`candidate_with_broken_reply_is_rejected_even_when_both_bodies_match`、`reply_to_external_reply_reopens_with_correct_parent` |
 | INV-92 | [注释菜单](../crates/app/src/app/annotate/menu.rs)共用操作与权限。禁用项显示简短原因，悬停显示完整说明，点击不得进入历史。锁定正文与禁止删除分别判断 | `annotation_menu_shows_the_reason_on_the_disabled_action_only`、`annotation_menu_distinguishes_body_lock_from_delete_lock` |
 | INV-93 | [讨论串返存检查](../scripts/check-annotation-threads.py)按直接父项与标识配对。文字标记按原始四边形、便签按左上角检查。单独的图标缩放和正常外观有无变化只提示 | `test_icon_resize_and_highlight_padding_are_not_moves`、`test_moves_and_changed_text_ranges_fail_even_if_rect_is_unchanged` |

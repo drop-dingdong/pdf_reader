@@ -204,7 +204,8 @@ cargo run -p app -- --replay "$work/tiling_800.json" --timing
 | 15ah | 顶栏「消息」；连续保存；`CHECK_PDF_FILE=1` 保存 | 侧栏最多 100 条、可滚动/清空；qpdf 检查结果显示在历史；qpdf 结构失败时不替换原文件；权限/占用错误只跳过 |
 | 15ac | 打开 `annotation_loss.pdf`（1.5 object stream） | 侧栏显示 2 条只读；信息栏提示索引不完整；保存注释写回被拒绝且不出现计数错误 |
 | 16 | 保存 → 重开 → Okular 查看 | 注释可见可改；id 不重复；再保存不叠对象 |
-| 17 | 移动墨迹 → 保存 → 撤销 → 保存 | 回到原位（不消失）；重做回移动位置 |
+| 17 | 在 [样式样本](../test_samples/annotation-restyle-before.pdf)副本上用 Ctrl 拖动 04 墨迹，保存、撤销、保存，再重做、保存并重开 | 撤销回原位，重做回新位置。重开后只有一笔，作者、正文、颜色和线宽不变 |
+| 17a | 在独立副本中移动 04，给它添加一条回复，一起保存。连续撤销两次，保存，再连续重做两次，保存并重开 | 撤销后无回复，墨迹回原位。重做后墨迹回新位置，回复仍在 04 下，已有回复时禁止继续拖动 |
 | 18 | 保存后 Okular 修改正文/便签，再用本程序重新打开 | 修改保留，同一 id 取最后一份 |
 
 ### 6.4 保存、提示与设置
@@ -545,7 +546,7 @@ python3 -B scripts/check-annotation-roundtrip.py --poppler-python /usr/bin/pytho
 python3 -B scripts/check-annotation-restyle.py --export restyle-results
 ```
 
-[脚本](../scripts/check-annotation-restyle.py)单独触发 `reopen_restyle_probe`，调用应用读回与正式保存，检查外部引擎渲染和原对象字段。导出目录含原样本、改色、不透明度、细笔、粗笔、连续改动，以及正式保存 11 次的 `current.pdf`、整理后的 `compact.pdf` 和正式修改父项与回复的 `linked.pdf`，共九份。[实验结论和限制](annotation-restyle.md)适用于这些样本。
+[脚本](../scripts/check-annotation-restyle.py)调用应用读回与正式保存，检查外部引擎渲染和原对象字段。导出目录含原样本、改色、不透明度、细笔、粗笔、连续改动，以及正式保存 11 次的 `current.pdf`、整理后的 `compact.pdf`、正式修改父项与回复的 `linked.pdf` 和移动 04 的 `translated.pdf`，共十份。脚本同时核对移动前后各对象字段、顺序及两种引擎渲染的笔迹面积与位置。[实验结论和限制](annotation-restyle.md)适用于这些样本。
 
 可选真机核对。用 Acrobat 或 Okular 打开[改动前](../test_samples/annotation-restyle-before.pdf)和[改动后](../test_samples/annotation-restyle-after.pdf)。忽略原页面印刷的编辑指引，无需修改文件。两份文件都应正常打开。改动后 01–05 为品红、25% 不透明度，04 墨迹明显加粗。05 作为 01 的回复，部分阅读器会将它收在回复列表。页脚右侧额外的蓝色下划线与 02 原来共用外观，必须保持蓝色。核对 01 的正文、作者和回复仍在。
 

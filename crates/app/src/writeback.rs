@@ -200,7 +200,21 @@ fn parse_style(item: &Json) -> Result<backend_pdfium::pdf_patch::StyleUpdate, St
         }
         color = Some(rgb);
     }
+    let ink_delta = if let Some(v) = obj.field("ink_delta") {
+        let Some([x, y]) = v.as_array() else {
+            return Err("墨迹位移需要两个坐标".into());
+        };
+        let coord = |n: &Json| {
+            n.as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or("墨迹位移无效")
+        };
+        Some([coord(x)?, coord(y)?])
+    } else {
+        None
+    };
     Ok(backend_pdfium::pdf_patch::StyleUpdate {
+        ink_delta,
         reference: PdfObjectRef {
             num: unsigned("num")?.try_into().map_err(|_| "对象号越界")?,
             gen: unsigned("gen")?.try_into().map_err(|_| "generation 越界")?,
@@ -534,6 +548,19 @@ mod tests {
         assert_eq!(spec.deletes.len(), 1);
         assert_eq!((spec.deletes[0].num, spec.deletes[0].gen), (18, 1));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ink_move_job_requires_exactly_two_signed_integers() {
+        let parse = |v: &str| {
+            let item =
+                format!(r#"{{"num":42,"gen":0,"page":0,"id":1,"modified":1,"ink_delta":{v}}}"#);
+            parse_style(&Json::parse(&item).unwrap())
+        };
+        assert_eq!(parse("[3,-42]").unwrap().ink_delta, Some([3, -42]));
+        for bad in ["null", "[]", "[1]", "[1,2,3]", "[1.2,0]", "[0,2147483648]"] {
+            assert!(parse(bad).is_err());
+        }
     }
 
     #[test]

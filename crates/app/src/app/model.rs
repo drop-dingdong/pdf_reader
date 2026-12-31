@@ -711,12 +711,12 @@ pub(super) enum AppEdit {
         before: super::state::SavedStyle,
         after: super::state::SavedStyle,
     },
-    /// 移动已有标注（目前只有墨迹）：原地改几何；写回时旧对象删除、新对象重建。
+    /// 仅保留平移前后的点列，撤销不覆盖当前对象引用、正文或样式。
     MoveAnnotation {
-        /// 移动前快照。
-        before: pdfcore::annotation::Annotation,
-        /// 移动后快照（同 id，`pdf_ref = None` 表示要重建对象）。
-        after: pdfcore::annotation::Annotation,
+        id: AnnotationId,
+        page: PageIndex,
+        before: Vec<Point>,
+        after: Vec<Point>,
     },
     /// 修改注释正文（一条命令一次提交，不按字符记历史）。
     SetBody {
@@ -843,8 +843,8 @@ impl AppEdit {
             Self::RestyleAnnotation { page, .. } => {
                 format!("修改标注样式（第 {} 页）", page.display_number())
             }
-            Self::MoveAnnotation { after, .. } => {
-                format!("移动标注（第 {} 页）", after.page.display_number())
+            Self::MoveAnnotation { page, .. } => {
+                format!("移动标注（第 {} 页）", page.display_number())
             }
             Self::SetBody { page, .. } => {
                 format!("修改注释正文（第 {} 页）", page.display_number())
@@ -895,8 +895,8 @@ impl AppEdit {
                 annotation_bytes(annotation)
             }
             Self::RestyleAnnotation { .. } => 0,
-            Self::MoveAnnotation { before, after } => {
-                annotation_bytes(before) + annotation_bytes(after)
+            Self::MoveAnnotation { before, after, .. } => {
+                (before.capacity() + after.capacity()) * size_of::<Point>()
             }
             Self::SetBody { before, after, .. } | Self::SetPreviewBody { before, after, .. } => {
                 text_bytes(before) + text_bytes(after)

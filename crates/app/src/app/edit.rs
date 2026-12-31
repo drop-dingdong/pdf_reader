@@ -35,10 +35,10 @@ impl PdfReaderApp {
                 .annotations
                 .get(*id)
                 .is_some_and(|a| a.page == *page && self.annotation_access(a).restyle),
-            AppEdit::MoveAnnotation { before, .. } => self
+            AppEdit::MoveAnnotation { id, page, .. } => self
                 .annotations
-                .get(before.id)
-                .is_some_and(|a| self.annotation_access(a).move_ink),
+                .get(*id)
+                .is_some_and(|a| a.page == *page && self.access_for_edit(a, !record).move_ink),
             AppEdit::SetBody { id, page, .. } => self
                 .annotations
                 .get(*id)
@@ -105,9 +105,20 @@ impl PdfReaderApp {
                     *width = next;
                 }
             }
-            AppEdit::MoveAnnotation { before, after } => {
-                self.annotations.remove(before.id);
-                self.annotations.insert(after.clone());
+            AppEdit::MoveAnnotation { id, after, .. } => {
+                let Some(current) = self.annotations.get_mut(*id) else {
+                    return false;
+                };
+                let AnnotationKind::Ink { points, .. } = &mut current.kind else {
+                    return false;
+                };
+                if points.len() != after.len()
+                    || after.iter().any(|p| !p.x.is_finite() || !p.y.is_finite())
+                {
+                    return false;
+                }
+                points.copy_from_slice(after);
+                current.modified = Some(unix_now());
             }
             AppEdit::SetBody { id, after, .. } => {
                 if !self.annotations.set_body(*id, after.clone()) {
@@ -331,7 +342,14 @@ impl PdfReaderApp {
                 before: after,
                 after: before,
             },
-            AppEdit::MoveAnnotation { before, after } => AppEdit::MoveAnnotation {
+            AppEdit::MoveAnnotation {
+                id,
+                page,
+                before,
+                after,
+            } => AppEdit::MoveAnnotation {
+                id,
+                page,
                 before: after,
                 after: before,
             },

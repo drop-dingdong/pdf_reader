@@ -161,7 +161,18 @@ impl PdfReaderApp {
             (original.entry.reference()?, original.style?)
         };
         let now = state::SavedStyle::of(a);
-        (old != now).then(|| backend_pdfium::pdf_patch::StyleUpdate {
+        // 页内相对位移等于 PDF 原始坐标位移，不能再加一次页面原点。
+        let ink_delta = now
+            .ink_anchor
+            .zip(old.ink_anchor)
+            .map(|(to, from)| [(to.x - from.x), (to.y - from.y)].map(|v| (v * 100.).round() as i32))
+            .filter(|d| *d != [0, 0]);
+        (now.color != old.color
+            || now.opacity != old.opacity
+            || now.width != old.width
+            || ink_delta.is_some())
+        .then(|| backend_pdfium::pdf_patch::StyleUpdate {
+            ink_delta,
             reference,
             id: a.id.get(),
             page: a.page.get(),
@@ -200,7 +211,7 @@ impl PdfReaderApp {
                     // 已配对注释按 id 判断：撤销/重做后的快照可能暂时没有 pdf_ref，
                     // 但它仍在当前集合里，不能当“已删除”。
                     Some(id) => match self.annotations.get(*id) {
-                        // 同一条注释换了对象（移动/重建后 pdf_ref = None）→ 旧对象要删。
+                        // 修复重复标识时可能重建对象。
                         Some(annotation) => annotation.pdf_ref != Some(**reference),
                         None => true,
                     },

@@ -108,6 +108,39 @@ def ink_width(rgb, green):
     return sum(255-rgb[(y*WIDTH+700)*3+1] for y in range(952, 985)) / (2*(255-green))
 
 
+def check_translation(folder):
+    source = ROOT / "test_samples" / "annotation-restyle-before.pdf"
+    moved = folder / "translated.pdf"
+    with mu.open(source) as old, mu.open(moved) as new:
+        refs = old[0].annot_xrefs()
+        check(not new.is_repaired and new[0].annot_xrefs() == refs, "移动改变了对象或顺序")
+        ink = refs[3][0]
+        for ref in range(1, old.xref_length()):
+            if ref == ink:
+                keys = set(old.xref_get_keys(ref)) | set(new.xref_get_keys(ref))
+                changed = {k for k in keys if old.xref_get_key(ref, k) != new.xref_get_key(ref, k)}
+                check(changed == {"M", "AP", "InkList", "Rect"}, f"平移修改了错误的字段 {changed}")
+            else:
+                check(old.xref_object(ref) == new.xref_object(ref)
+                      and old.xref_stream_raw(ref) == new.xref_stream_raw(ref),
+                      f"平移修改了其他对象 {ref}")
+
+    def center(image):
+        # 在 04 的白底区域识别青色像素。测量整笔，避免仅凭字典判断外观位置。
+        points = [(x, y) for y in range(895, 1040) for x in range(480, 845)
+                  if image[3*(WIDTH*y+x)+1] - image[3*(WIDTH*y+x)] > 55]
+        check(points, "找不到墨迹")
+        return len(points), sum(x for x, _ in points)/len(points), sum(y for _, y in points)/len(points)
+
+    for engine in ("MuPDF", "Poppler"):
+        count, x, y = center(render(engine, source))
+        size, u, v = center(render(engine, moved))
+        # PDF 位移 (+8.25, -11.50) 在 144 dpi 左上原点图像上是 (+16.5, +23) 像素。
+        check(abs(size/count - 1) < .02 and abs(u-x-16.5) < .5 and abs(v-y-23) < .5,
+              f"{engine} 平移后笔迹面积或位置错误")
+        print(f"{engine} 墨迹中心平移 ({u-x:.2f}, {v-y:.2f}) 像素")
+
+
 def pixels(folder, engine):
     def load(name):
         return render(engine, folder / f"{name}.pdf")
@@ -255,16 +288,18 @@ def main():
         for package, test, flags in [
             ("backend-pdfium", "pdf_patch::restyle_probe::original_objects_and_shared_forms", []),
             ("app", "app::save::tests::roundtrip::reopen_restyle_probe", ["--ignored"]),
+            ("app", "app::save::tests::restyle::ink_move_roundtrip_preserves_identity_metadata_and_undo", []),
         ]:
             subprocess.run(["cargo", "test", "--offline", "-p", package, "--lib", test,
                             "--", "--exact", *flags], env=env, check=True)
         subprocess.run([app, "--compact", folder / "current.pdf", folder / "compact.pdf"], check=True)
         inspect(folder)
+        check_translation(folder)
         for engine in ("MuPDF", "Poppler"):
             pixels(folder, engine)
         if args.export:
             args.export.mkdir(parents=True, exist_ok=False)
-            for name in ("source", *CASES, "current", "compact", "linked"):
+            for name in ("source", *CASES, "current", "compact", "linked", "translated"):
                 shutil.copyfile(folder / f"{name}.pdf", args.export / f"{name}.pdf")
         print("样式实验通过")
 

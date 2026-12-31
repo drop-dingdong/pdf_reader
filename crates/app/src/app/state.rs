@@ -46,12 +46,13 @@ pub(super) struct RuntimeState {
     pub(super) last_visible: Vec<PageIndex>,
 }
 
-/// 与当前文档快照绑定。只存可变样式，不在历史之外复制笔迹或正文。
+/// 与当前文档快照绑定。整笔仅允许平移，用首点记录位置基准，无须复制整条笔迹。
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct SavedStyle {
     pub(super) color: [u8; 3],
     pub(super) opacity: f32,
     pub(super) width: Option<f32>,
+    pub(super) ink_anchor: Option<Point>,
 }
 impl SavedStyle {
     pub(super) fn of(a: &pdfcore::annotation::Annotation) -> Self {
@@ -59,6 +60,7 @@ impl SavedStyle {
             color: a.color,
             opacity: a.opacity,
             width: a.kind.ink().map(|(_, width)| width),
+            ink_anchor: a.kind.ink().and_then(|(points, _)| points.first().copied()),
         }
     }
 }
