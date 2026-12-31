@@ -355,6 +355,7 @@ impl PdfReaderApp {
         // 旧的悬停目标会残留（侧栏 hover + Delete 误删就是这条路径）。
         self.hovered_annotation = None;
         if self.show_annotations && !self.interaction.capturing() {
+            self.render.ink_masks.set_previewing(self.previewing());
             let mut highlights = highlight::Layer::new(&painter, self.highlight_renderer.as_ref());
             let mut hovered_highlight = None;
             let mut badges = Vec::new();
@@ -416,13 +417,12 @@ impl PdfReaderApp {
                                 }
                                 _ => ink_points,
                             };
-                            let stroke_width = (ink_width * placement.scale.0).max(1.0);
                             paint_ink(
                                 ctx,
                                 &mut self.render.ink_masks,
                                 &placement,
                                 ink_points,
-                                stroke_width,
+                                ink_width,
                                 color,
                             );
                         }
@@ -578,19 +578,20 @@ impl PdfReaderApp {
                         INK_COLOR[2],
                         alpha,
                     );
-                    let width = (stroke.width() * placement.scale.0).max(1.0);
                     paint_ink(
                         ctx,
                         &mut self.render.ink_masks,
                         &placement,
                         stroke.points(),
-                        width,
+                        stroke.width(),
                         color,
                     );
                 }
             }
         }
-        self.render.ink_masks.finish_frame();
+        if self.render.ink_masks.finish_frame() {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// 被引用的点（链接跳转目的地）。

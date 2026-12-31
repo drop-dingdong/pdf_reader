@@ -1020,6 +1020,22 @@ fn canvas_opacity_submenu_changes_only_the_chosen_value() {
                     labels.insert(t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5);
                 }
             }
+            if let Some(selected) = labels.get("100%") {
+                let checks: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Path(line)
+                            if line.points.len() == 3 && line.stroke.width == 1.7 =>
+                        {
+                            Some(line.points[0])
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(checks.len(), 1);
+                assert!(checks[0].x < selected.x && (checks[0].y - selected.y).abs() < 2.);
+            }
             out.drop_without_applying_deltas();
             labels
         };
@@ -1037,7 +1053,10 @@ fn canvas_opacity_submenu_changes_only_the_chosen_value() {
         frame(vec![click(pos, false)]);
         frame(vec![]);
         let labels = frame(vec![]);
-        assert!(labels.contains_key("当前值 100%"), "{labels:?}");
+        assert!(!labels.keys().any(|label| label.starts_with("当前值")));
+        for preset in ["20%", "35%", "50%", "75%", "100%"] {
+            assert!(labels.contains_key(preset), "{labels:?}");
+        }
         let choice = labels["35%"];
         frame(vec![egui::Event::PointerMoved(choice)]);
         frame(vec![click(choice, true)]);

@@ -561,15 +561,19 @@ python3 -B scripts/check-annotation-restyle.py --opacity --export opacity-result
 
 **真机验收**。编号按页面印刷的行号，前两项用[原件](../test_samples/annotation-roundtrip.pdf)的副本。
 
-1. 01 高亮的菜单应显示 67.5%，子菜单没有预设打勾。02 至 05 初始显示 100%，对应档位打勾。通过画布右键和侧栏分别设置 04 墨迹为 35%、05 便签为 50%。撤销只恢复 05，重做后保存重开，核对两项和 01 的原值。讨论串中的回复便签不提供此选项。
+1. 01 高亮的菜单应显示 67.5%，子菜单仅显示五个百分比，均无勾号。鼠标悬停只改变背景。02 至 05 初始显示 100%，对应档位打勾。通过画布右键和侧栏分别设置 04 墨迹为 35%、05 便签为 50%。撤销只恢复 05，重做后保存重开，核对两项和 01 的原值。讨论串中的回复便签不提供此选项。
 2. 缩小到 10% 至 25%，点击 05 靠近右下角的可见区域应打开同一便签，旋转后也可点击。放大时折角比例保持稳定，04 接点不应出现深色圆点或棱角分明的叠色块。[固定 35% 样本](../test_samples/annotation-opacity-35.pdf)也可单独核对外观。
 3. 用[千笔样本](../test_samples/dense-ink.pdf)在 100% 左右来回缓慢滚动，观察墨迹是否跟随页面、有无残影或持续停顿。首次加载和改变缩放可能需要重新生成遮罩。样本为 PyMuPDF 生成的外部墨迹，仅供观察，无需编辑。该文件已通过 libqpdf 语法检查，应用回放可读出 1000 条墨迹。
+4. [缩放定位样本](../test_samples/ink-zoom.pdf)含 975 条浅色墨迹和 25 个彩色图形。黑色十字印在页面上，红菱形、蓝方框和绿圆环是墨迹。选择一个十字，连续从 100% 放大到约 130% 再缩回，最后停在约 115%。彩色图形应跟随十字，停下后逐步清晰。隐藏注释只留下黑色十字，重新显示后图形应回到原处。无需修改文件。
 
-复测[密集半透明墨迹](annotation-restyle.md#密集半透明墨迹)使用以下命令，输出各场景中位帧的耗时（微秒）、上传纹理数和字节数、缓存张数、绘制批次。与旧版本比较时，将本版的 `ink_mask/benchmark.rs` 放入对照树的相同位置，在其 `ink_mask.rs` 末尾声明 `#[cfg(test)] mod benchmark;` 后使用相同命令。
+复测[密集半透明墨迹](annotation-restyle.md#密集半透明墨迹)和[连续缩放](annotation-restyle.md#连续缩放)使用以下命令。第一组输出各场景中位帧的耗时（微秒）、上传纹理数和字节数、缓存张数、绘制批次。第二组输出缩放中位耗时、最大耗时、累计上传张数以及停下后有纹理上传的帧数和最大耗时。
 
 ```bash
 cargo test --offline -p app --lib dense_ink_frames -- --ignored --nocapture
+cargo test --offline -p app --lib dense_ink_zoom -- --ignored --nocapture
 ```
+
+复测旧版滚动对照时，将 `90c7021` 的 `ink_mask/benchmark.rs` 拷到 `ec48b3c` 的相同位置，在其 `ink_mask.rs` 末尾声明 `#[cfg(test)] mod benchmark;`。复测旧版缩放对照时，将本版的计时文件放到 `90c7021` 对照树，去掉 `masks.set_previewing(preview)`，并将 `dense_ink_zoom` 内传给 `paint_ink` 的线宽改为 `2. * zoom`，以适配旧版按屏幕单位接收线宽的接口。
 
 ## 22. 样式保存与整理副本
 

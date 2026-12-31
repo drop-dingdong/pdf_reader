@@ -359,7 +359,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-99 | [长串浮窗](../crates/app/src/app/floats/thread.rs)屏幕外高度只作占位，实际正文、权限和交互按当前 ID 绘制。跳转前测量目标附近。历史裁剪不删除现存或可恢复的父子关系 | `scrolling_moves_the_visible_rows_in_both_lists`、`evicted_and_abandoned_replies_release_only_unreachable_edges`、`same_save_branches_survive_undo_save_redo_and_compaction` |
 | INV-100 | [非高亮不透明度实验](annotation-restyle.md#非高亮注释的五档不透明度)使用现有权限和正式写回链路。外观字段、应用绘图指令和第三方渲染分别验证 | `non_highlight_opacity_roundtrip`、`non_highlight_opacity_reaches_canvas_shapes`、[样式检查脚本](../scripts/check-annotation-restyle.py) |
 | INV-101 | [不透明度菜单](../crates/app/src/app/annotate/menu.rs)显示实际值，仅对有样式权限的文本标记、单段墨迹和独立便签提供预设。便签各区域分区绘制，低缩放时点击、悬停和回复角标使用扩展后的图标几何 | `opacity_menu_respects_permissions_and_replies_in_all_views`、`canvas_opacity_submenu_changes_only_the_chosen_value`、`tiny_note_hover_and_click_track_the_same_icon_after_rotation` |
-| INV-102 | [半透明墨迹](../crates/app/src/app/ink_mask.rs)在预算内每笔只着色一次。遮罩以内容空间坐标查找，复用须匹配局部坐标、线宽和纹理尺寸。移出视口后释放，不进入 PDF 页面缓存或存档 | `short_ink_retracing_preserves_coverage_and_round_caps`、`fractional_scroll_reuses_the_remaining_visible_strokes`、`large_ink_masks_respect_device_and_frame_limits` |
+| INV-102 | [半透明墨迹](../crates/app/src/app/ink_mask.rs)在预算内每笔只着色一次。按旋转后的页内坐标和原始线宽查找，逐点核对。正常复用须匹配栅格参数。遮罩不进入 PDF 页面缓存或存档 | `short_ink_retracing_preserves_coverage_and_round_caps`、`fractional_scroll_reuses_the_remaining_visible_strokes`、`large_ink_masks_respect_device_and_frame_limits` |
+| INV-103 | [连续缩放](annotation-restyle.md#连续缩放)只临时缩放覆盖整笔的旧遮罩，不复用残缺图形。暂时离屏的完整笔画只占剩余预算。预览结束后，未完成细化的帧请求下一帧，隐藏注释或重置文档清空遮罩 | `zoom_preview_keeps_page_alignment_and_rejects_stale_geometry`、`zoom_refinement_repaints_until_complete_and_releases_offscreen_entries` |
 
 ## 9. 架构层面的已知限制
 

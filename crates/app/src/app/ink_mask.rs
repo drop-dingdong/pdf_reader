@@ -1,5 +1,5 @@
 //! 半透明墨迹先按完整笔画算覆盖率，交叉、折返和圆角只着色一次。
-//! 按内容空间几何查找缓存；命中必须逐点相同，换色不影响覆盖率。
+//! 按旋转后的页内几何查找缓存；命中必须逐点相同，换色不影响覆盖率。
 use eframe::egui::{self, Color32, Painter, Pos2, Rect};
 use resvg::tiny_skia::{FillRule, LineCap, LineJoin, Mask, PathBuilder, Stroke, Transform};
 use std::{
@@ -11,16 +11,24 @@ use std::{
 const PIXEL_BUDGET: usize = 4 * 1024 * 1024;
 const POINT_BUDGET: usize = 512 * 1024;
 const MAX_MASKS: usize = 1024;
+// 一帧达到其中一项后，其余已有预览的笔画延至下一帧细化。
+const REFRESH_COUNT: usize = 32;
+const REFRESH_PIXELS: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(super) struct InkMasks {
     entries: HashMap<u64, Entry>,
+    previewing: bool,
+    pending: bool,
+    refreshed: usize,
+    refresh_pixels: usize,
     used: usize,
     pixels: usize,
     points: usize,
 }
 
 struct Entry {
+    raster: Raster,
     visible: bool,
     points: Vec<Pos2>,
     width: f32,
@@ -88,16 +96,101 @@ fn coverage(points: &[Pos2], width: f32, [w, h]: [usize; 2]) -> Option<Mask> {
     Some(mask)
 }
 
+/// 纹理记录在已旋转、未缩放的页内坐标系中。pixels 是在 density 下
+/// 向外取整的物理像素范围，包含抗锯齿边缘，不能直接贴到笔画包围盒上。
+#[derive(Clone, Copy, PartialEq)]
+struct Raster {
+    pixels: Rect,
+    density: f32,
+    width_px: f32,
+    sample: f32,
+    complete: bool,
+}
+
+impl Raster {
+    fn size(self) -> [usize; 2] {
+        let size = self.pixels.size() * self.sample;
+        [size.x.ceil() as usize, size.y.ceil() as usize]
+    }
+
+    fn upload(self, painter: &Painter, points: &[Pos2]) -> Option<egui::TextureHandle> {
+        let local: Vec<_> = points
+            .iter()
+            .map(|p| ((*p * self.density - self.pixels.min) * self.sample).to_pos2())
+            .collect();
+        let size = self.size();
+        let mask = coverage(&local, self.width_px * self.sample, size)?;
+        let pixels = mask
+            .data()
+            .iter()
+            .copied()
+            .map(Color32::from_white_alpha)
+            .collect();
+        Some(painter.ctx().load_texture(
+            "ink-coverage",
+            egui::ColorImage::new(size, pixels),
+            egui::TextureOptions::LINEAR,
+        ))
+    }
+}
+
+impl Entry {
+    fn draw(&self, painter: &Painter, zoom: f32, offset: egui::Vec2, color: Color32) {
+        let r = self.raster;
+        let rect = Rect::from_min_max(
+            r.pixels.min / r.density * zoom,
+            r.pixels.max / r.density * zoom,
+        )
+        .translate(offset);
+        let [w, h] = self.texture.size();
+        let uv_max = r.pixels.size() * r.sample / egui::vec2(w as f32, h as f32);
+        painter.image(
+            self.texture.id(),
+            rect,
+            Rect::from_min_max(Pos2::ZERO, uv_max.to_pos2()),
+            color,
+        );
+    }
+}
+
 impl InkMasks {
-    pub(super) fn finish_frame(&mut self) {
-        self.entries
-            .retain(|_, entry| std::mem::take(&mut entry.visible));
+    pub(super) fn set_previewing(&mut self, previewing: bool) {
+        self.previewing = previewing;
+    }
+
+    /// 本帧仍有笔画待细化时，调用方只需请求一次重绘。
+    pub(super) fn finish_frame(&mut self) -> bool {
+        // 来回缩放时，暂时离开视口的笔画只能占用可见笔画剩下的预算。
+        let keep = self.previewing && self.used > 0;
+        self.entries.retain(|_, entry| {
+            if std::mem::take(&mut entry.visible) {
+                return true;
+            }
+            if !keep || !entry.raster.complete {
+                return false;
+            }
+            let pixels = entry.texture.size().iter().product::<usize>();
+            if self.used >= MAX_MASKS
+                || self.pixels + pixels > PIXEL_BUDGET
+                || self.points + entry.points.len() > POINT_BUDGET
+            {
+                return false;
+            }
+            self.used += 1;
+            self.pixels += pixels;
+            self.points += entry.points.len();
+            true
+        });
         self.used = 0;
         self.pixels = 0;
         self.points = 0;
+        self.previewing = false;
+        self.refreshed = 0;
+        self.refresh_pixels = 0;
+        std::mem::take(&mut self.pending)
     }
 
-    /// 返回 false 时由调用方绘制原折线。短笔整笔缓存，长笔按可见区域裁剪。
+    /// points、width 使用未缩放的页内单位。返回 false 时由调用方绘制原折线。
     pub(super) fn paint(
         &mut self,
         painter: &Painter,
@@ -105,38 +198,40 @@ impl InkMasks {
         width: f32,
         color: Color32,
         offset: egui::Vec2,
+        zoom: f32,
     ) -> bool {
         let ppp = painter.pixels_per_point();
-        let full = Rect::from_points(points).expand(width * 0.5 + 1. / ppp);
-        let clipped = full.intersect(painter.clip_rect().translate(-offset));
+        let density = zoom * ppp;
+        let width_px = (width * zoom).max(1.) * ppp;
+        let area = Rect::from_points(points);
+        let full =
+            Rect::from_min_max(area.min * density, area.max * density).expand(width_px * 0.5 + 1.);
+        let clip = painter.clip_rect().translate(-offset);
+        let clipped = full.intersect(Rect::from_min_max(clip.min * ppp, clip.max * ppp));
         if !clipped.is_positive() || !full.is_finite() {
             return true;
         }
-        let bounds = if full.size().max_elem() * ppp <= 128. {
+        let bounds = if full.size().max_elem() <= 128. {
             full
         } else {
             clipped
         };
-        let min = (bounds.min * ppp).floor();
-        let max = (bounds.max * ppp).ceil();
-        let rect = Rect::from_min_max(min / ppp, max / ppp).translate(offset);
+        let pixels = Rect::from_min_max(bounds.min.floor(), bounds.max.ceil());
         let side = painter.ctx().input(|i| i.max_texture_side.min(2048));
-        let scale = (side as f32 / (max - min).max_elem()).min(1.);
-        let size = [(max.x - min.x), (max.y - min.y)].map(|n| (n * scale).ceil() as usize);
-        let pixels = size[0] * size[1];
-        if pixels == 0
-            || self.used >= MAX_MASKS
-            || self.pixels + pixels > PIXEL_BUDGET
-            || self.points + points.len() > POINT_BUDGET
+        let target = Raster {
+            pixels,
+            density,
+            width_px,
+            sample: (side as f32 / pixels.size().max_elem()).min(1.),
+            complete: bounds == full,
+        };
+        let size = target.size();
+        if size.contains(&0) || self.used >= MAX_MASKS || self.points + points.len() > POINT_BUDGET
         {
             return false;
         }
-        let local: Vec<_> = points
-            .iter()
-            .map(|p| ((*p * ppp - min) * scale).to_pos2())
-            .collect();
-        let width = width * ppp * scale;
-        // 哈希只定位候选。即使冲突也要逐点核对，不能用错其他笔画的纹理。
+
+        // 哈希只定位候选。旋转或移动后的路径、不同线宽均须重新核对。
         let mut hash = DefaultHasher::new();
         hash.write_u32(width.to_bits());
         for p in points {
@@ -144,51 +239,59 @@ impl InkMasks {
             hash.write_u32(p.y.to_bits());
         }
         let key = hash.finish();
-        let texture = if let Some(entry) = self
+        let entry = self
             .entries
             .get_mut(&key)
-            .filter(|e| e.width == width && e.texture.size() == size && e.points == local)
-        {
-            entry.visible = true;
-            entry.texture.id()
-        } else {
-            let Some(mask) = coverage(&local, width, size) else {
-                return false;
-            };
-            let pixels = mask
-                .data()
-                .iter()
-                .copied()
-                .map(Color32::from_white_alpha)
-                .collect();
-            let texture = painter.ctx().load_texture(
-                "ink-coverage",
-                egui::ColorImage::new(size, pixels),
-                egui::TextureOptions::LINEAR,
-            );
-            let id = texture.id();
-            self.entries.insert(
-                key,
-                Entry {
-                    visible: true,
-                    points: local,
-                    width,
-                    texture,
-                },
-            );
-            id
+            .filter(|e| e.width == width && e.points == points);
+        let mut refresh = false;
+        if let Some(entry) = entry {
+            let old = entry.raster;
+            let [w, h] = entry.texture.size();
+            let exact = old == target;
+            // 裁过的纹理不能代表完整路径。限制比例，避免极端放大或缩小后边缘严重失真。
+            let reusable = old.complete
+                && old.density != density
+                && w.max(h) <= side
+                && (0.5..=2.).contains(&(density / old.density));
+            let defer = self.previewing
+                || self.refreshed >= REFRESH_COUNT
+                || self.refresh_pixels >= REFRESH_PIXELS;
+            if (exact || (reusable && defer)) && self.pixels + w * h <= PIXEL_BUDGET {
+                entry.visible = true;
+                entry.draw(painter, zoom, offset, color);
+                self.used += 1;
+                self.points += points.len();
+                self.pixels += w * h;
+                if !exact && !self.previewing {
+                    self.pending = true;
+                }
+                return true;
+            }
+            refresh = reusable;
+        }
+        let cost = size[0] * size[1];
+        if self.pixels + cost > PIXEL_BUDGET {
+            return false;
+        }
+        let Some(texture) = target.upload(painter, points) else {
+            return false;
         };
-        // 缩小纹理后，末行或末列可能只有一部分落在可见区域。
-        let uv_max = (max - min) * scale / egui::vec2(size[0] as f32, size[1] as f32);
-        painter.image(
+        let entry = Entry {
+            visible: true,
+            points: points.to_vec(),
+            width,
+            raster: target,
             texture,
-            rect,
-            Rect::from_min_max(Pos2::ZERO, uv_max.to_pos2()),
-            color,
-        );
+        };
+        entry.draw(painter, zoom, offset, color);
+        self.entries.insert(key, entry);
         self.used += 1;
-        self.pixels += pixels;
         self.points += points.len();
+        self.pixels += cost;
+        if refresh {
+            self.refreshed += 1;
+            self.refresh_pixels += cost;
+        }
         true
     }
 }
@@ -197,6 +300,103 @@ impl InkMasks {
 mod tests {
     use super::*;
     use egui::pos2;
+
+    #[test]
+    fn zoom_preview_keeps_page_alignment_and_rejects_stale_geometry() {
+        let ctx = egui::Context::default();
+        let mut masks = InkMasks::default();
+        let mut frame = |zoom, offset, width, end, clip, preview| {
+            let out = ctx.run_ui(Default::default(), |ui| {
+                masks.set_previewing(preview);
+                let painter = ui
+                    .painter()
+                    .with_clip_rect(Rect::from_min_max(Pos2::ZERO, pos2(clip, 500.)));
+                assert!(masks.paint(
+                    &painter,
+                    &[pos2(20., 30.), end],
+                    width,
+                    Color32::from_white_alpha(89),
+                    offset,
+                    zoom
+                ));
+                assert!(!masks.finish_frame());
+            });
+            let mesh = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m),
+                    _ => None,
+                })
+                .unwrap();
+            let result = (mesh.texture_id, mesh.calc_bounds());
+            out.drop_without_applying_deltas();
+            result
+        };
+        let zero = egui::Vec2::ZERO;
+        let end = pos2(40., 50.);
+        let first = frame(1., zero, 2., end, 500., false);
+        let shift = egui::vec2(4.5, 6.);
+        let preview = frame(1.5, shift, 2., end, 500., true);
+        assert_eq!(preview.0, first.0);
+        assert_eq!(preview.1.min, first.1.min * 1.5 + shift);
+        assert_eq!(preview.1.max, first.1.max * 1.5 + shift);
+        let exact = frame(1.5, shift, 2., end, 500., false);
+        assert_ne!(exact.0, preview.0);
+        assert_eq!(frame(1.5, shift, 2., end, 500., false), exact);
+        let thick = frame(1.25, zero, 4., end, 500., true);
+        assert_ne!(thick.0, exact.0);
+        let moved = frame(1., zero, 4., pos2(50., 40.), 500., true);
+        assert_ne!(moved.0, thick.0);
+        let long = pos2(300., 30.);
+        let clipped = frame(1., zero, 4., long, 150., false);
+        let expanded = frame(1.2, zero, 4., long, 500., true);
+        assert_ne!(clipped.0, expanded.0);
+        assert!(expanded.1.right() > 350.);
+    }
+
+    #[test]
+    fn zoom_refinement_repaints_until_complete_and_releases_offscreen_entries() {
+        let ctx = egui::Context::default();
+        let mut masks = InkMasks::default();
+        let count = REFRESH_COUNT * 2 + 1;
+        let mut frame = |zoom, preview, visible| {
+            let mut pending = false;
+            let out = ctx.run_ui(Default::default(), |ui| {
+                masks.set_previewing(preview);
+                for i in 0..visible {
+                    let y = 10. + i as f32 * 4.;
+                    assert!(masks.paint(
+                        ui.painter(),
+                        &[pos2(2., y), pos2(18., y)],
+                        2.,
+                        Color32::from_white_alpha(90),
+                        egui::Vec2::ZERO,
+                        zoom
+                    ));
+                }
+                pending = masks.finish_frame();
+            });
+            let uploads = out
+                .textures_delta
+                .set
+                .keys()
+                .filter(|id| **id != egui::TextureId::default())
+                .count();
+            out.drop_without_applying_deltas();
+            (pending, uploads, masks.entries.len())
+        };
+        assert_eq!(frame(1., false, count), (false, count, count));
+        assert_eq!(frame(1.5, true, 1), (false, 0, count));
+        assert_eq!(frame(1.3, true, count), (false, 0, count));
+        for _ in 0..2 {
+            assert_eq!(frame(1.3, false, count), (true, REFRESH_COUNT, count));
+        }
+        assert_eq!(frame(1.3, false, count), (false, 1, count));
+        assert_eq!(frame(1.3, false, count), (false, 0, count));
+        assert_eq!(frame(1.3, false, 1), (false, 0, 1));
+        assert_eq!(frame(1.3, true, 0), (false, 0, 0));
+    }
 
     #[test]
     fn short_ink_retracing_preserves_coverage_and_round_caps() {
@@ -227,7 +427,8 @@ mod tests {
                         &points,
                         2.,
                         Color32::from_white_alpha(89),
-                        egui::vec2(0., dy)
+                        egui::vec2(0., dy),
+                        1.
                     ));
                 }
                 masks.finish_frame();
@@ -278,13 +479,13 @@ mod tests {
         let out = ctx.run_ui(input, |ui| {
             let points = [pos2(10., 10.), pos2(1500., 200.)];
             let color = Color32::from_white_alpha(89);
-            assert!(masks.paint(ui.painter(), &points, 10., color, egui::Vec2::ZERO));
+            assert!(masks.paint(ui.painter(), &points, 10., color, egui::Vec2::ZERO, 1.));
             assert_eq!(
                 masks.entries.values().next().unwrap().texture.size()[0],
                 1024
             );
             masks.pixels = PIXEL_BUDGET;
-            assert!(!masks.paint(ui.painter(), &points, 10., color, egui::Vec2::ZERO));
+            assert!(!masks.paint(ui.painter(), &points, 10., color, egui::Vec2::ZERO, 1.));
             masks.finish_frame();
         });
         out.drop_without_applying_deltas();
@@ -301,7 +502,7 @@ mod tests {
                     .with_clip_rect(Rect::from_min_max(Pos2::ZERO, pos2(clip, 120.)));
                 let points = [pos2(10., 90.), pos2(x, 10.), pos2(90., 90.)];
                 let color = Color32::from_rgba_unmultiplied(10, 100, 150, alpha);
-                assert!(masks.paint(&painter, &points, width, color, egui::Vec2::ZERO));
+                assert!(masks.paint(&painter, &points, width, color, egui::Vec2::ZERO, 1.));
                 masks.finish_frame();
             });
             out.drop_without_applying_deltas();

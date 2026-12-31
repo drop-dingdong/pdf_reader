@@ -102,3 +102,72 @@ fn dense_ink_frames() {
         }
     }
 }
+
+/// 预热后连续放大再缩回，最后一直绘制到恢复精确比例。
+#[test]
+#[ignore = "手动运行千笔连续缩放计时"]
+fn dense_ink_zoom() {
+    let lines = strokes(1000);
+    for ppp in [1., 2.] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        ctx.run_ui(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+        let mut masks = InkMasks::default();
+        let color = egui::Color32::from_rgba_unmultiplied(35, 125, 94, 89);
+        let mut frame = |zoom: f32, preview: bool| {
+            let placement = PagePlacement::new(
+                PageIndex::FIRST,
+                Rect::new(0., 0., 1920. * zoom, 1600. * zoom),
+                Scale::from_zoom(zoom),
+                Rotation::None,
+                Size::new(1920., 1600.),
+            );
+            let start = Instant::now();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let paint = CanvasPaint {
+                    painter: ui.painter().clone(),
+                    canvas: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920., 1080.)),
+                    scroll: Vec2::ZERO,
+                };
+                masks.set_previewing(preview);
+                for line in &lines {
+                    paint_ink(&paint, &mut masks, &placement, line, 2., color);
+                }
+                masks.finish_frame();
+            });
+            let meshes = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            assert!(!meshes.is_empty());
+            let us = start.elapsed().as_micros();
+            let uploads = out
+                .textures_delta
+                .set
+                .keys()
+                .filter(|id| **id != egui::TextureId::default())
+                .count();
+            out.drop_without_applying_deltas();
+            (us, uploads)
+        };
+        frame(1., false);
+        let mut samples = Vec::new();
+        for zoom in [
+            1.05, 1.10, 1.15, 1.20, 1.25, 1.30, 1.25, 1.20, 1.15, 1.10, 1.05, 1.,
+        ] {
+            samples.push(frame(zoom, true));
+        }
+        frame(1.15, true);
+        let mut settle = Vec::new();
+        for _ in 0..100 {
+            let (time, uploads) = frame(1.15, false);
+            if uploads == 0 {
+                break;
+            }
+            settle.push(time);
+        }
+        assert!(settle.len() < 100);
+        samples.sort_unstable();
+        let median = (samples[5].0 + samples[6].0) / 2;
+        let uploads: usize = samples.iter().map(|s| s.1).sum();
+        println!("INK_ZOOM ppp={ppp} median_us={median} max_us={} uploads={uploads} settle_frames={} settle_max_us={:?}",samples[11].0,settle.len(),settle.iter().max());
+    }
+}

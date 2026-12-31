@@ -298,21 +298,23 @@ pub(super) fn paint_ink(
     let mut screen_points: Vec<_> = points
         .iter()
         .map(|point| {
-            let p = placement.page_to_content(*point);
+            let p = placement.rotation.map_point(*point, placement.page_size);
             egui::pos2(p.x, p.y)
         })
         .collect();
-    let offset = canvas.min.to_vec2() - egui::vec2(scroll.x, scroll.y);
-    // 在内容空间生成遮罩，滚动只平移最终贴图。
+    let offset = page_screen.min.to_vec2();
+    let zoom = placement.scale.0;
+    // 在页内坐标系中匹配笔画，滚动和视图重排只平移贴图。
     if color.a() < 255
         && points.len() > 1
-        && masks.paint(&painter, &screen_points, width, color, offset)
+        && masks.paint(&painter, &screen_points, width, color, offset, zoom)
     {
         return;
     }
     for p in &mut screen_points {
-        *p += offset;
+        *p = *p * zoom + offset;
     }
+    let width = (width * zoom).max(1.0);
     let radius = (width * 0.5).max(0.5);
     if let [only] = screen_points.as_slice() {
         painter.circle_filled(*only, radius, color);

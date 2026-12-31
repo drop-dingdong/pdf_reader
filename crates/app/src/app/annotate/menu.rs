@@ -12,6 +12,24 @@ fn action(ui: &mut egui::Ui, title: &str, blocked: Option<Restriction>) -> bool 
     }
 }
 
+/// 用单个矢量勾标识当前档位，保留统一的文字起点和悬停反馈。
+fn opacity_choice(ui: &mut egui::Ui, level: u8, selected: bool) -> bool {
+    let mark = egui::Atom::paint(egui::vec2(12., 12.), move |ui, args| {
+        if selected {
+            let c = args.rect.center();
+            ui.painter().add(egui::Shape::line(
+                vec![
+                    c + egui::vec2(-5., 0.),
+                    c + egui::vec2(-1.5, 3.5),
+                    c + egui::vec2(5., -4.),
+                ],
+                egui::Stroke::new(1.7, args.fallback_text_color),
+            ));
+        }
+    });
+    ui.button((mark, format!("{level}%"))).clicked()
+}
+
 impl PdfReaderApp {
     fn close_annotation_menu(&mut self, ui: &mut egui::Ui) {
         self.context_annotation = None;
@@ -104,13 +122,10 @@ impl PdfReaderApp {
                     0..=3,
                 );
                 ui.menu_button(format!("不透明度  {percent}%"), |ui| {
-                    ui.label(format!("当前值 {percent}%"));
-                    ui.separator();
                     for level in [20, 35, 50, 75, 100] {
                         let value = level as f32 / 100.;
                         let selected = (current_opacity - value).abs() <= f32::EPSILON;
-                        let mut checked = selected;
-                        if ui.checkbox(&mut checked, format!("{level}%")).clicked()
+                        if opacity_choice(ui, level, selected)
                             && (selected || self.restyle_annotation(id, None, Some(value), None))
                         {
                             self.close_annotation_menu(ui);
