@@ -291,7 +291,7 @@ fn rich_ink_style_never_authorizes_move_or_triggers_body_cleanup() {
     assert_eq!(saved.body.as_deref(), Some("新普通正文"));
 }
 
-/// 直接走现有样式命令和写回子进程，不开放新的菜单操作。
+/// 直接走样式命令和写回子进程，额外核对菜单未开放的回复便签。
 #[test]
 fn non_highlight_opacity_roundtrip() {
     let _guard = crate::pdfium_test_lock();

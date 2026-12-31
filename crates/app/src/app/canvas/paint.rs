@@ -379,8 +379,9 @@ impl PdfReaderApp {
                             continue;
                         }
                         if node.parent.is_none() {
-                            if let Some(bounds) = annotation.bounds() {
-                                let b = threads::badge(&placement, bounds, node.descendants);
+                            if let Some(b) =
+                                threads::badge(&placement, annotation, node.descendants)
+                            {
                                 let rect = egui::Rect::from_min_size(
                                     canvas.min + EVec2::new(b.x - scroll.x, b.y - scroll.y),
                                     EVec2::new(b.width, b.height),
@@ -444,16 +445,14 @@ impl PdfReaderApp {
                     }
                     // 便签：没有 quads，单独画图标（图标 = 便签矩形；正文在浮窗里）。
                     if let AnnotationKind::Note { rect } = annotation.kind {
-                        let content = placement.rect_to_content(rect);
-                        let screen = egui::Rect::from_min_size(
-                            canvas.min + EVec2::new(content.x - scroll.x, content.y - scroll.y),
-                            EVec2::new(content.width, content.height),
-                        );
-                        paint_note_icon(&painter, screen, color);
-                        if let Some(pointer) = pointer {
-                            if screen.expand(2.0).contains(pointer) {
-                                self.hovered_annotation = Some(annotation.id);
-                            }
+                        let screen = note_icon_rect(&placement, rect)
+                            .translate(canvas.min.to_vec2() - EVec2::new(scroll.x, scroll.y));
+                        if !screen.intersects(paper) {
+                            continue;
+                        }
+                        paint_note_icon(&painter.with_clip_rect(paper), screen, color);
+                        if pointer.is_some_and(|p| paper.contains(p) && note_hit(screen, p)) {
+                            self.hovered_annotation = Some(annotation.id);
                         }
                         continue;
                     }
@@ -793,5 +792,54 @@ mod tests {
             }
         }
         assert!(!app.changes().pdf);
+    }
+
+    #[test]
+    fn tiny_note_hover_and_click_track_the_same_icon_after_rotation() {
+        let _guard = crate::pdfium_test_lock();
+        if backend_pdfium::pdfium().is_err() {
+            return;
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test_samples/annotation-roundtrip.pdf");
+        let mut app = crate::app::test_support::reader();
+        app.open(&path, None);
+        app.render.visible = vec![PageIndex::FIRST];
+        app.show_annotations = true;
+        const NOTE: AnnotationId = AnnotationId(1_700_000_000_000_005);
+        let mut session = app.session.take().unwrap();
+        let ctx = egui::Context::default();
+        let bounds = app.annotations.get(NOTE).unwrap().bounds().unwrap();
+        session.handle(ViewerCommand::SetZoom(0.1), &mut Vec::new());
+        for _ in 0..4 {
+            let placement = session.placement(PageIndex::FIRST).unwrap();
+            let rect = note_icon_rect(placement, bounds);
+            assert_eq!(rect.size(), egui::vec2(10., 10.));
+            let p = rect.right_bottom() - egui::vec2(0.5, 0.5);
+            let point = Point::new(p.x, p.y);
+            assert!(!placement.rect_to_content(bounds).contains(point));
+            assert_eq!(app.annotation_at(&session, point), Some(NOTE));
+            let offset = egui::vec2(20., 30.);
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(p + offset)],
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let paint = CanvasPaint {
+                    painter: ui.painter().clone(),
+                    canvas: egui::Rect::from_min_size(offset.to_pos2(), ui.max_rect().size()),
+                    scroll: Vec2::ZERO,
+                };
+                app.paint_annotations(ui, &session, &paint);
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(app.hovered_annotation, Some(NOTE));
+            assert_ne!(
+                app.annotation_at(&session, Point::new(p.x + 4., p.y)),
+                Some(NOTE)
+            );
+            session.handle(ViewerCommand::RotateClockwise, &mut Vec::new());
+        }
+        assert_eq!(app.annotations.get(NOTE).unwrap().bounds(), Some(bounds));
     }
 }

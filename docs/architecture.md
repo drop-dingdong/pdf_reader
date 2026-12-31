@@ -358,7 +358,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-98 | [注释集合](../crates/pdfcore/src/annotation.rs)的 ID 索引与添加顺序同步。侧栏只复用同一视图、筛选与展开状态下的行，编辑、撤销、重做和读回后失效 | `store_index_survives_shift_duplicate_restore_and_clear`、`long_thread_jumps_remeasure_the_destination_and_filter_tracks_undo` |
 | INV-99 | [长串浮窗](../crates/app/src/app/floats/thread.rs)屏幕外高度只作占位，实际正文、权限和交互按当前 ID 绘制。跳转前测量目标附近。历史裁剪不删除现存或可恢复的父子关系 | `scrolling_moves_the_visible_rows_in_both_lists`、`evicted_and_abandoned_replies_release_only_unreachable_edges`、`same_save_branches_survive_undo_save_redo_and_compaction` |
 | INV-100 | [非高亮不透明度实验](annotation-restyle.md#非高亮注释的五档不透明度)使用现有权限和正式写回链路。外观字段、应用绘图指令和第三方渲染分别验证 | `non_highlight_opacity_roundtrip`、`non_highlight_opacity_reaches_canvas_shapes`、[样式检查脚本](../scripts/check-annotation-restyle.py) |
-| INV-101 | 高亮、下划线和删除线的不透明度菜单遵循既有样式权限。便签各区域分区绘制，半透明墨迹在预算内每笔只着色一次。[覆盖率纹理](../crates/app/src/app/ink_mask.rs)按可见范围生成，复用须匹配局部坐标、线宽和纹理尺寸，不进入 PDF 页面缓存或存档 | `opacity_menu_requires_editable_markup_in_all_views`、`note_fold_scales_and_faces_cover_the_paper_once`、`ink_masks_reuse_geometry_and_release_hidden_strokes` |
+| INV-101 | [不透明度菜单](../crates/app/src/app/annotate/menu.rs)显示实际值，仅对有样式权限的文本标记、单段墨迹和独立便签提供预设。便签各区域分区绘制，低缩放时点击、悬停和回复角标使用扩展后的图标几何 | `opacity_menu_respects_permissions_and_replies_in_all_views`、`canvas_opacity_submenu_changes_only_the_chosen_value`、`tiny_note_hover_and_click_track_the_same_icon_after_rotation` |
+| INV-102 | [半透明墨迹](../crates/app/src/app/ink_mask.rs)在预算内每笔只着色一次。遮罩以内容空间坐标查找，复用须匹配局部坐标、线宽和纹理尺寸。移出视口后释放，不进入 PDF 页面缓存或存档 | `short_ink_retracing_preserves_coverage_and_round_caps`、`fractional_scroll_reuses_the_remaining_visible_strokes`、`large_ink_masks_respect_device_and_frame_limits` |
 
 ## 9. 架构层面的已知限制
 

@@ -30,14 +30,15 @@ impl PdfReaderApp {
         };
         let access = self.annotation_access(annotation);
         let current = annotation.color;
-        let current_opacity = annotation.opacity;
+        let current_opacity = annotation.clamped_opacity();
         let current_width = annotation.kind.ink().map(|(_, width)| width);
-        let supports_opacity = matches!(
-            annotation.kind,
+        let supports_opacity = match annotation.kind {
+            AnnotationKind::Note { .. } => !self.threads.involved(id),
+            AnnotationKind::Ink { .. } => annotation.extra_ink_strokes.is_empty(),
             AnnotationKind::Highlight { .. }
-                | AnnotationKind::Underline { .. }
-                | AnnotationKind::StrikeOut { .. }
-        );
+            | AnnotationKind::Underline { .. }
+            | AnnotationKind::StrikeOut { .. } => true,
+        };
         let owner = FloatOwner::Annotation(id);
         let edit = access.body_error.or_else(|| {
             self.editing_body
@@ -98,17 +99,19 @@ impl PdfReaderApp {
                 }
             });
             if supports_opacity {
-                ui.menu_button("不透明度", |ui| {
-                    for (label, value) in [
-                        ("20%", 0.2f32),
-                        ("35%", 0.35),
-                        ("50%", 0.5),
-                        ("75%", 0.75),
-                        ("100%", 1.0),
-                    ] {
-                        let selected = (current_opacity - value).abs() < 0.01;
-                        if ui.selectable_label(selected, label).clicked()
-                            && self.restyle_annotation(id, None, Some(value), None)
+                let percent = egui::emath::format_with_decimals_in_range(
+                    f64::from(current_opacity) * 100.,
+                    0..=3,
+                );
+                ui.menu_button(format!("不透明度  {percent}%"), |ui| {
+                    ui.label(format!("当前值 {percent}%"));
+                    ui.separator();
+                    for level in [20, 35, 50, 75, 100] {
+                        let value = level as f32 / 100.;
+                        let selected = (current_opacity - value).abs() <= f32::EPSILON;
+                        let mut checked = selected;
+                        if ui.checkbox(&mut checked, format!("{level}%")).clicked()
+                            && (selected || self.restyle_annotation(id, None, Some(value), None))
                         {
                             self.close_annotation_menu(ui);
                         }

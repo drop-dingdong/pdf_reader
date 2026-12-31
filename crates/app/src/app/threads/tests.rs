@@ -28,7 +28,12 @@ fn check_hit(app: &PdfReaderApp, reply: AnnotationId, expected: Option<Annotatio
     let point = placement.page_to_content(bounds(reply).center());
     assert_eq!(app.annotation_at(session, point), expected);
     assert_eq!(
-        app.annotation_at(session, badge(placement, bounds(ROOT), 1).center()),
+        app.annotation_at(
+            session,
+            badge(placement, app.annotations.get(ROOT).unwrap(), 1)
+                .unwrap()
+                .center()
+        ),
         Some(ROOT)
     );
 }
@@ -942,7 +947,7 @@ fn long_thread_jumps_remeasure_the_destination_and_filter_tracks_undo() {
 }
 
 #[test]
-fn opacity_menu_requires_editable_markup_in_all_views() {
+fn opacity_menu_respects_permissions_and_replies_in_all_views() {
     use annotate::MenuOrigin::*;
     with_pdf(PDF, |app| {
         let ctx = egui::Context::default();
@@ -957,10 +962,90 @@ fn opacity_menu_requires_editable_markup_in_all_views() {
                 let shown = out.shapes.iter().any(|s| {
                     matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("不透明度"))
                 });
-                assert_eq!(shown, offset < 3, "{id:?}");
+                assert_eq!(shown, offset < 4, "{id:?}");
                 out.drop_without_applying_deltas();
             }
         }
+        assert!(!app.is_dirty());
+    });
+}
+
+const STANDALONE: &[u8] = include_bytes!("../../../../../test_samples/annotation-roundtrip.pdf");
+
+#[test]
+fn opacity_menu_shows_loaded_and_edited_values() {
+    with_pdf(STANDALONE, |app| {
+        let ctx = egui::Context::default();
+        let check = |app: &mut PdfReaderApp, id, expected: &str| {
+            let out = ctx.run_ui(Default::default(), |ui| {
+                app.annotation_context_menu(ui, id, annotate::MenuOrigin::Sidebar);
+            });
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                if t.galley.text().contains(&format!("不透明度  {expected}%")))),
+                "{id:?}"
+            );
+            out.drop_without_applying_deltas();
+        };
+        check(app, ROOT, "67.5");
+        for i in 1..=4 {
+            check(app, AnnotationId(ROOT.get() + i), "100");
+        }
+        assert!(!app.is_dirty());
+        assert!(app.restyle_annotation(NOTE, None, Some(0.35), None));
+        check(app, NOTE, "35");
+        app.undo_edit();
+        check(app, NOTE, "100");
+        assert!(!app.is_dirty());
+    });
+}
+
+#[test]
+fn canvas_opacity_submenu_changes_only_the_chosen_value() {
+    with_pdf(STANDALONE, |app| {
+        let ctx = egui::Context::default();
+        app.context_annotation = Some(NOTE);
+        app.context_menu_pos = Some(egui::pos2(32., 48.));
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(input, |ui| app.draw_annotation_context_menu(ui.ctx()));
+            let mut labels = HashMap::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    labels.insert(t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5);
+                }
+            }
+            out.drop_without_applying_deltas();
+            labels
+        };
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let pos = frame(vec![])["不透明度  100%"];
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![click(pos, true)]);
+        frame(vec![click(pos, false)]);
+        frame(vec![]);
+        let labels = frame(vec![]);
+        assert!(labels.contains_key("当前值 100%"), "{labels:?}");
+        let choice = labels["35%"];
+        frame(vec![egui::Event::PointerMoved(choice)]);
+        frame(vec![click(choice, true)]);
+        frame(vec![click(choice, false)]);
+        assert_eq!(app.annotations.get(NOTE).unwrap().opacity, 0.35);
+        assert_eq!(app.annotations.get(ROOT).unwrap().opacity, 0.675);
+        assert!(app.context_annotation.is_none());
+        app.undo_edit();
         assert!(!app.is_dirty());
     });
 }

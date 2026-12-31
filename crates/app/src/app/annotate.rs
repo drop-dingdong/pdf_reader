@@ -609,14 +609,20 @@ impl PdfReaderApp {
                         continue;
                     }
                     if node.parent.is_none()
-                        && a.bounds().is_some_and(|b| {
-                            threads::badge(placement, b, node.descendants).contains(content)
-                        })
+                        && threads::badge(placement, a, node.descendants)
+                            .is_some_and(|b| b.contains(content))
                     {
                         badge_hit = Some(a.id);
                     }
                 }
-                if a.contains(page_point, tolerance) {
+                let hit = match a.kind {
+                    AnnotationKind::Note { rect } => note_hit(
+                        note_icon_rect(placement, rect),
+                        egui::pos2(content.x, content.y),
+                    ),
+                    _ => a.contains(page_point, tolerance),
+                };
+                if hit {
                     if matches!(a.kind, AnnotationKind::Highlight { .. }) {
                         highlight = Some(a.id);
                     } else {

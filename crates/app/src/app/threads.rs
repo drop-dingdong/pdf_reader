@@ -234,10 +234,18 @@ impl Threads {
 /// 使用和页面绘制相同的内容空间。标记为屏幕固定尺寸，不改变注释几何。
 pub(super) fn badge(
     placement: &pdfcore::layout::PagePlacement,
-    bounds: Rect,
+    annotation: &pdfcore::annotation::Annotation,
     count: usize,
-) -> Rect {
-    let area = placement.rect_to_content(bounds);
+) -> Option<Rect> {
+    let area = if let AnnotationKind::Note { rect } = annotation.kind {
+        let icon = note_icon_rect(placement, rect);
+        if !icon.is_positive() {
+            return None;
+        }
+        Rect::new(icon.left(), icon.top(), icon.width(), icon.height())
+    } else {
+        placement.rect_to_content(annotation.bounds()?)
+    };
     let width = if count < 10 { 24. } else { 36. };
     let x = if area.right() + width + 4. <= placement.rect.right() {
         area.right() + 4.
@@ -245,12 +253,12 @@ pub(super) fn badge(
         area.x - width - 4.
     };
     let paper = placement.rect;
-    Rect::new(
+    Some(Rect::new(
         x.clamp(paper.x, (paper.right() - width).max(paper.x)),
         (area.y - 3.).clamp(paper.y, (paper.bottom() - 17.).max(paper.y)),
         width,
         17.,
-    )
+    ))
 }
 
 impl Threads {

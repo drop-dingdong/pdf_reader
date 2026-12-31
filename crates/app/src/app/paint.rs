@@ -63,12 +63,38 @@ pub(super) fn paint_image(
     );
 }
 
+/// 在旋转、缩放之后计算便签的显示范围，靠近页边时把扩展部分留在页内。
+pub(super) fn note_icon_rect(placement: &PagePlacement, rect: Rect) -> egui::Rect {
+    let area = placement.rect_to_content(rect);
+    let page = placement.rect;
+    if !area.intersects(page) {
+        return egui::Rect::NOTHING;
+    }
+    let w = area.width.max(10.);
+    let h = area.height.max(10.);
+    let x = area.x.min((page.right() - w).max(area.right() - w));
+    let y = area.y.min((page.bottom() - h).max(area.bottom() - h));
+    egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+}
+
+fn note_fold(rect: egui::Rect) -> f32 {
+    rect.width().min(rect.height()) / 3.
+}
+
+/// 点击和悬停使用同一轮廓。右上切角的空白不遮挡下方注释。
+pub(super) fn note_hit(rect: egui::Rect, point: egui::Pos2) -> bool {
+    const SLOP: f32 = 2.;
+    rect.expand(SLOP).contains(point)
+        && rect.right() - point.x + point.y - rect.top() + SLOP * std::f32::consts::SQRT_2
+            >= note_fold(rect)
+}
+
 /// 折角、纸面和描边共用顶点，避免半透明图标的边缘重复着色。
 fn note_icon(rect: egui::Rect, color: Color32) -> egui::Mesh {
-    let w = rect.width().max(10.);
-    let h = rect.height().max(10.);
+    let w = rect.width();
+    let h = rect.height();
     let short = w.min(h);
-    let f = short / 3.;
+    let f = note_fold(rect);
     let x = w - f;
     let b = (short / 20.).max(1.);
     let edge = Color32::from_rgba_unmultiplied(55, 60, 65, color.a());
@@ -269,23 +295,27 @@ pub(super) fn paint_ink(
         ),
     );
     let painter = ctx.painter.with_clip_rect(page_screen.intersect(canvas));
-    let screen_points: Vec<egui::Pos2> = points
+    let mut screen_points: Vec<_> = points
         .iter()
         .map(|point| {
-            let content = placement.page_to_content(*point);
-            egui::pos2(
-                canvas.min.x + content.x - scroll.x,
-                canvas.min.y + content.y - scroll.y,
-            )
+            let p = placement.page_to_content(*point);
+            egui::pos2(p.x, p.y)
         })
         .collect();
-    let radius = (width * 0.5).max(0.5);
-    if let [only] = screen_points.as_slice() {
-        // 刚起笔还没拖动：画一个点，让"按下有反应"可见
-        painter.circle_filled(*only, radius, color);
+    let offset = canvas.min.to_vec2() - egui::vec2(scroll.x, scroll.y);
+    // 在内容空间生成遮罩，滚动只平移最终贴图。
+    if color.a() < 255
+        && points.len() > 1
+        && masks.paint(&painter, &screen_points, width, color, offset)
+    {
         return;
     }
-    if color.a() < 255 && masks.paint(&painter, &screen_points, width, color) {
+    for p in &mut screen_points {
+        *p += offset;
+    }
+    let radius = (width * 0.5).max(0.5);
+    if let [only] = screen_points.as_slice() {
+        painter.circle_filled(*only, radius, color);
         return;
     }
     painter.add(egui::Shape::line(
