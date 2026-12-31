@@ -115,6 +115,7 @@ impl PdfReaderApp {
         };
         self.annotation_pdf = AnnotationPdfState {
             encrypted: session.opened().document.info().encrypted,
+            has_signatures: session.opened().document.info().has_signatures,
             linked_ids,
             version,
             annotations_disabled: prepare::version_read_only(version),
@@ -157,6 +158,10 @@ impl PdfReaderApp {
         if restored > 0 {
             self.message
                 .push_str(&format!("（已从 PDF 恢复 {restored} 条标注）"));
+        }
+        if let Some(reason) = self.annotation_pdf.write_restriction() {
+            self.message.push_str(&format!("（{reason}）"));
+            return;
         }
         if self.annotation_pdf.repair_needed {
             self.message

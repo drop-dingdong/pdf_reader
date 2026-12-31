@@ -286,7 +286,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-26 | 读回重复 `pd-fr:<id>` 时保留第一条，后续重编号并重建对象；不能静默覆盖/丢失 | `duplicate_annotation_markers_are_renumbered_and_saved` |
 | INV-27 | 低于 1.5 或无法确认版本时仍可阅读、保存自定义数据。禁止注释编辑和自动重建重复编号，另存副本保留原始 PDF | `pdf_version_controls_edits_across_switch_and_real_save`、`low_pdf_version_preserves_duplicate_markers_without_repairing_the_source` |
 | INV-28 | `pdf_index` 配对失败时保留 readback 显示并禁用 PDF 注释写回，不能静默丢成 0 条 | `readback_without_refs_is_kept_and_blocks_pdf_writeback`、`annotation_loss` |
-| INV-29 | 注释索引按页判断：不完整页只读，完整页仍可新建/改注释；只有整份索引不可用才全局只读 | `incomplete_page_is_read_only_but_complete_page_allows_new_annotations`、`annotation_loss` |
+| INV-29 | 注释索引按页判断：不完整页只读，完整页仍可新建/改注释；整份索引不可用时全部注释只读。文档权限另行判断 | `incomplete_page_is_read_only_but_complete_page_allows_new_annotations`、`annotation_loss` |
 | INV-30 | 打开成功但 `page_count == 0` 时不建会话/不访问第 1 页，直接提示空文档或未启用过滤器 | `zero_page_pdf_is_rejected_before_layout`、`2.0_Brotli` 人工 |
 | INV-31 | 打开失败时，空窗口显示可见错误并允许按路径重试，已有文档保持旧会话与历史。仅改笔记继承当前 PDF 修订位置，包含撤销后分支及裁剪边界 | `open_window_tests`、`failed_open_preserves_saved_revision_and_undo`、`undo_saved_ink_then_edit_preview_persists_both_changes` |
 | INV-32 | 存档冲突禁止覆盖。提交失败不提前更新保存点，替换操作禁止先删除已有目标 | `app::save::tests` |
@@ -361,6 +361,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-101 | [不透明度菜单](../crates/app/src/app/annotate/menu.rs)显示实际值，仅对有样式权限的文本标记、单段墨迹和独立便签提供预设。便签各区域分区绘制，低缩放时点击、悬停和回复角标使用扩展后的图标几何 | `opacity_menu_respects_permissions_and_replies_in_all_views`、`canvas_opacity_submenu_changes_only_the_chosen_value`、`tiny_note_hover_and_click_track_the_same_icon_after_rotation` |
 | INV-102 | [半透明墨迹](../crates/app/src/app/ink_mask.rs)在预算内每笔只着色一次。按旋转后的页内坐标和原始线宽查找，逐点核对。正常复用须匹配栅格参数。遮罩不进入 PDF 页面缓存或存档 | `short_ink_retracing_preserves_coverage_and_round_caps`、`fractional_scroll_reuses_the_remaining_visible_strokes`、`large_ink_masks_respect_device_and_frame_limits` |
 | INV-103 | [连续缩放](annotation-restyle.md#连续缩放)只临时缩放覆盖整笔的旧遮罩，不复用残缺图形。暂时离屏的完整笔画只占剩余预算。预览结束后，未完成细化的帧请求下一帧，隐藏注释或重置文档清空遮罩 | `zoom_preview_keeps_page_alignment_and_rejects_stale_geometry`、`zoom_refinement_repaints_until_complete_and_releases_offscreen_entries` |
+| INV-104 | 新样式命令按当前讨论串层级判断。跨保存的撤销重做只允许核验通过的普通回复树，异常关联整组拒绝，顺序无关 | `nested_replies_do_not_strand_earlier_ink_or_style_history`、`style_history_requires_an_unambiguous_tree_in_any_array_order` |
+| INV-105 | 加密或检测到签名的文档从打开起禁止 PDF 注释编辑，重号条目不触发自动修复。正常文档不继承限制 | `encrypted_pdf_rejects_annotation_edits_before_save`、`signed_pdf_rejects_annotation_edits_before_save` |
 
 ## 9. 架构层面的已知限制
 

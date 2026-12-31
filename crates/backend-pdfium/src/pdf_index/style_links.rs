@@ -45,7 +45,7 @@ pub(super) fn restrict(index: &ObjectIndex<'_>, pages: &mut [PageAnnotations]) {
             .map(|(_, a)| a)
     };
     let mut blocked = HashSet::new();
-    let mut replies = Vec::new();
+    let mut adjacent: HashMap<PdfObjectRef, Vec<PdfObjectRef>> = HashMap::new();
     let mut popups = HashMap::new();
     for (page, a) in entries() {
         if let Some(child) = a.popup {
@@ -65,26 +65,51 @@ pub(super) fn restrict(index: &ObjectIndex<'_>, pages: &mut [PageAnnotations]) {
             blocked.insert(parent);
             continue;
         };
-        // 首批仅支持同页、独立、单层的普通回复。分组、环和缺失父项不改样式。
-        let valid = unique(parent, page)
-            .is_some_and(|p| p.visible_supported() && p.reply_to.is_none())
-            && unique(child, page).is_some()
-            && a.visible_supported()
-            && a.ordinary_reply;
-        if !valid {
+        if !unique(parent, page).is_some_and(PageAnnot::visible_supported)
+            || unique(child, page).is_none()
+            || !a.visible_supported()
+            || !a.ordinary_reply
+        {
             blocked.extend([child, parent]);
         }
-        replies.push((parent, child));
+        adjacent.entry(child).or_default().push(parent);
+        adjacent.entry(parent).or_default().push(child);
     }
-    // 若回复本身还有下级，直接父项也不参与本轮样式编辑。
-    for &(parent, child) in &replies {
-        if blocked.contains(&child) {
-            blocked.insert(parent);
+    // 跨保存回放的原件可能仍含待撤销的多级回复，或已恢复待重做的回复。
+    // 每个唯一子项至多有一个直接上级，连通分量必须恰有一个无上级的根。
+    // 无根即含环。按整个分量传播拒绝结果，不能依赖 /Annots 中的排列顺序。
+    let mut component = Vec::new();
+    let mut visited = HashSet::new();
+    for &start in adjacent.keys() {
+        if !visited.insert(start) {
+            continue;
         }
-    }
-    for (parent, child) in replies {
-        if blocked.contains(&parent) {
-            blocked.insert(child);
+        component.clear();
+        component.push(start);
+        let mut roots = 0;
+        let mut invalid = false;
+        let mut cursor = 0;
+        while cursor < component.len() {
+            let r = component[cursor];
+            cursor += 1;
+            invalid |= blocked.contains(&r);
+            if by_ref
+                .get(&r)
+                .copied()
+                .flatten()
+                .is_some_and(|(_, a)| a.reply_to.is_none())
+            {
+                roots += 1;
+            }
+            component.extend(
+                adjacent[&r]
+                    .iter()
+                    .copied()
+                    .filter(|next| visited.insert(*next)),
+            );
+        }
+        if invalid || roots != 1 {
+            blocked.extend(component.iter().copied());
         }
     }
     for a in pages.iter_mut().flatten().flatten() {
@@ -103,5 +128,62 @@ mod tests {
         assert!(ordinary_reply(b"<< /IRT 4 0 R /R#54 /#52 >>"));
         assert!(!ordinary_reply(b"<< /IRT 4 0 R /RT /Gr#6Fup >>"));
         assert!(!ordinary_reply(b"<< /IRT 4 0 R /RT /R /RT /R >>"));
+    }
+
+    #[test]
+    fn style_history_requires_an_unambiguous_tree_in_any_array_order() {
+        let bytes = crate::fixtures::long_thread_pdf();
+        let index = ObjectIndex::new(&bytes);
+        let mut entries = index.page_objects().unwrap().remove(0).annots.unwrap();
+        // 单独测试关联判定，模拟均已通过单条外观检查的 50 个分支。
+        for item in &mut entries {
+            item.editable_style = true;
+        }
+        let mut other = entries[0];
+        other.reference = Some(PdfObjectRef { num: 5000, gen: 0 });
+        for case in [
+            "tree",
+            "cycle",
+            "group",
+            "missing",
+            "duplicate",
+            "cross-page",
+            "inline",
+        ] {
+            let mut group = entries.clone();
+            let mut extra = vec![];
+            match case {
+                "tree" => {}
+                "cycle" => {
+                    group[0].reply_to = group[20].reference;
+                    group[0].ordinary_reply = true;
+                }
+                "group" => group[20].ordinary_reply = false,
+                "missing" => group[0].reply_to = Some(PdfObjectRef { num: 6000, gen: 0 }),
+                "duplicate" => group.push(group[20]),
+                "cross-page" => extra.push(group.remove(20)),
+                "inline" => {
+                    group[20].reference = None;
+                    group[20].editable_style = false;
+                }
+                _ => unreachable!(),
+            }
+            for _ in 0..2 {
+                group.reverse();
+                let mut raw = group.clone();
+                raw.push(other);
+                let mut pages = [Ok(raw), Ok(extra.clone())];
+                restrict(&index, &mut pages);
+                let first = pages[0].as_ref().unwrap();
+                assert!(first.last().unwrap().editable_style);
+                assert!(
+                    first[..group.len()]
+                        .iter()
+                        .chain(pages[1].iter().flatten())
+                        .all(|a| a.editable_style == (case == "tree")),
+                    "{case}"
+                );
+            }
+        }
     }
 }

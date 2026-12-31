@@ -473,3 +473,16 @@ pub fn long_thread_pdf() -> Vec<u8> {
     }
     assemble_pdf(objects)
 }
+
+/// 仅供 PDFium 签名计数与批注只读测试。签名值是占位数据，不代表有效签名。
+pub fn signature_field_pdf() -> Vec<u8> {
+    assemble_pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 460 340] /Resources << >> /Annots [4 0 R 5 0 R 7 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [40 90 60 110] /NM (pd-fr:1234) /Contents (Original note) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [0 0 0 0] /V 6 0 R /P 3 0 R >>".into(),
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /Contents <00> /ByteRange [0 0 0 0] >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [80 90 100 110] /NM (pd-fr:1234) /Contents (Duplicate ID) >>".into(),
+    ])
+}

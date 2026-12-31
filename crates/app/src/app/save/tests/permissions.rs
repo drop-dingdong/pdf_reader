@@ -254,3 +254,68 @@ fn annotation_columns_align_in_both_views_and_keep_the_menu_clear() {
         }
     }
 }
+
+fn check_readonly_pdf(bytes: &[u8], password: Option<&str>, reason: &str) {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("protected.pdf");
+    fs::write(&pdf, bytes).unwrap();
+    let mut app = reader();
+    app.open(&pdf, password);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    let a = app.annotations.iter().next().unwrap();
+    assert_eq!(a.body.as_deref(), Some("Original note"));
+    let id = a.id;
+    assert!(!app.annotation_page_writable(a.page), "{}", app.message);
+    assert!(app.message.contains(reason), "{}", app.message);
+    let access = app.annotation_access(a);
+    assert!(access.readonly && !access.move_ink && !access.restyle);
+    assert!(!app.commit_body_edit(FloatOwner::Annotation(id), "edit"));
+    assert!(app.commit_reply(id, "reply").is_err());
+    assert!(!app.delete_annotation(id));
+    app.enter_note_mode();
+    assert!(!app.interaction.note());
+    app.enter_ink_mode();
+    assert_ne!(app.interaction.tool(), Tool::Ink);
+    app.toggle_markup_tool(MarkupTool::Highlight);
+    assert!(app.interaction.markup().is_none());
+    assert!(!app.add_note_annotation(PageIndex::FIRST, Rect::new(0., 0., 18., 18.), "new"));
+    assert!(!app.is_dirty() && !app.history.can_undo());
+    assert_eq!(fs::read(&pdf).unwrap(), bytes);
+    assert!(app.pdf_ref_changes().1.is_empty());
+    if app.annotation_pdf.has_signatures {
+        assert_eq!(app.annotations.len(), 2);
+        let copy = dir.0.join("unchanged.pdf");
+        app.save_as_to(copy.clone(), CopyOptions::default())
+            .unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), bytes);
+        assert!(!app.annotation_page_writable(PageIndex::FIRST));
+    }
+    let normal = Sample::A4.write(&dir.0).unwrap();
+    app.open(&normal, None);
+    assert!(app.add_note_annotation(PageIndex::FIRST, Rect::new(0., 0., 18., 18.), "new"));
+}
+
+#[test]
+fn encrypted_pdf_rejects_annotation_edits_before_save() {
+    check_readonly_pdf(
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test_samples/annotation-encrypted.pdf"
+        )),
+        Some("reader"),
+        "加密",
+    );
+}
+
+#[test]
+fn signed_pdf_rejects_annotation_edits_before_save() {
+    check_readonly_pdf(
+        &backend_pdfium::fixtures::signature_field_pdf(),
+        None,
+        "签名",
+    );
+}

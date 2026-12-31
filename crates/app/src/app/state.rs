@@ -179,6 +179,8 @@ impl Default for MarkdownState {
 pub(super) struct AnnotationPdfState {
     /// 绘制菜单时文档会话临时借出，回复入口也必须遵守加密限制。
     pub(super) encrypted: bool,
+    /// 与写回子进程共用 PDFium 的签名计数判据。
+    pub(super) has_signatures: bool,
     /// 本会话里“来自 PDF、但不属于 overlay”的注释 id。
     pub(super) external_ids: std::collections::HashSet<AnnotationId>,
     /// 按会话 ID 绑定单条原件的限制，删除后从 RemovedAnnotation 恢复。
@@ -257,6 +259,17 @@ impl MarkdownState {
 }
 
 impl AnnotationPdfState {
+    /// PDF 原件不能改写时，编辑入口与命令执行都应提前拒绝。
+    pub(super) fn write_restriction(&self) -> Option<&'static str> {
+        if self.encrypted {
+            Some("加密文档暂不支持写入，全部注释只读")
+        } else if self.has_signatures {
+            Some("文档包含数字签名，全部注释只读")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn version_warning(&self) -> String {
         match self.version {
             Some(v) => format!("PDF {} 低于 1.5，注释只读，文档仍可阅读", v.label()),

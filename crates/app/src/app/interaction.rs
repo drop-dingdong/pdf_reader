@@ -184,26 +184,35 @@ impl PdfReaderApp {
         }
     }
 
+    fn begin_annotation_mode(&mut self, mode: Mode, message: impl Into<String>) {
+        if let Some(reason) = self.annotation_pdf.write_restriction() {
+            self.message = reason.into();
+            return;
+        }
+        self.interaction.enter(mode);
+        self.message = message.into();
+    }
+
     pub(super) fn toggle_markup_tool(&mut self, tool: MarkupTool) {
         if self.interaction.markup() == Some(tool) {
             self.interaction.resume_reading();
             self.message = "已退出标记模式".into();
         } else {
-            self.interaction.enter(Mode::Markup(tool));
-            self.message = format!("{}模式：拖选文字即可添加，Esc 退出", tool.label());
+            self.begin_annotation_mode(
+                Mode::Markup(tool),
+                format!("{}模式：拖选文字即可添加，Esc 退出", tool.label()),
+            );
         }
     }
 
     pub(super) fn enter_ink_mode(&mut self) {
         if self.interaction.tool() != Tool::Ink {
-            self.interaction.enter(Mode::Ink);
-            self.message = "墨迹模式：拖动绘制，Esc 退出".into();
+            self.begin_annotation_mode(Mode::Ink, "墨迹模式：拖动绘制，Esc 退出");
         }
     }
 
     pub(super) fn enter_note_mode(&mut self) {
-        self.interaction.enter(Mode::Note);
-        self.message = "便签：点击页面位置，然后输入正文（Esc 取消）".into();
+        self.begin_annotation_mode(Mode::Note, "便签：点击页面位置，然后输入正文（Esc 取消）");
     }
 
     pub(super) fn enter_pin(&mut self, kind: CustomKind) {

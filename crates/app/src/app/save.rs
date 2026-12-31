@@ -327,6 +327,9 @@ impl PdfReaderApp {
                 return Err(format!("目标目录不存在：{}", parent.display()));
             }
         }
+        if opened.document.info().has_signatures && self.changes().pdf {
+            return Err("文档包含数字签名，不能写入 PDF 注释".to_string());
+        }
         if self.annotation_pdf.annotations_disabled && self.changes().pdf {
             return Err(self.annotation_pdf.version_warning());
         }

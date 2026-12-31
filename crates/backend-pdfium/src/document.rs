@@ -172,6 +172,7 @@ fn collect_info(document: &PdfDocument<'static>, page_count: u32) -> DocumentInf
         keywords: tag(PdfDocumentMetadataTagType::Keywords),
         producer: tag(PdfDocumentMetadataTagType::Producer),
         encrypted,
+        has_signatures: !document.signatures().is_empty(),
         permissions,
         // 内存来源没有文件大小；路径来源由 app 层用 fs::metadata 填充（后端不猜）
         file_size_bytes: None,

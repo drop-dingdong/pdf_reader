@@ -490,43 +490,48 @@ impl PdfReaderApp {
                 None if self.interaction.tool() == Tool::Ink => "墨迹 ▾".to_string(),
                 None => "注释工具 ▾".to_string(),
             };
-            ui.menu_button(tool_label, |ui| {
-                for tool in [
-                    MarkupTool::Highlight,
-                    MarkupTool::Underline,
-                    MarkupTool::StrikeOut,
-                ] {
-                    let active = self.interaction.markup() == Some(tool);
+            if let Some(reason) = self.annotation_pdf.write_restriction() {
+                ui.add_enabled(false, egui::Button::new(tool_label))
+                    .on_disabled_hover_text(reason);
+            } else {
+                ui.menu_button(tool_label, |ui| {
+                    for tool in [
+                        MarkupTool::Highlight,
+                        MarkupTool::Underline,
+                        MarkupTool::StrikeOut,
+                    ] {
+                        let active = self.interaction.markup() == Some(tool);
+                        if ui
+                            .selectable_label(active, tool.label())
+                            .on_hover_text(format!(
+                                "进入{}模式：拖选文字后施加；Esc 退出",
+                                tool.label()
+                            ))
+                            .clicked()
+                        {
+                            self.toggle_markup_tool(tool);
+                            ui.close();
+                        }
+                    }
+                    let ink_active = self.interaction.tool() == Tool::Ink;
                     if ui
-                        .selectable_label(active, tool.label())
-                        .on_hover_text(format!(
-                            "进入{}模式：拖选文字后施加；Esc 退出",
-                            tool.label()
-                        ))
+                        .selectable_label(ink_active, "墨迹")
+                        .on_hover_text("墨迹模式：拖拽画一笔；Esc 退出")
                         .clicked()
                     {
-                        self.toggle_markup_tool(tool);
+                        self.enter_ink_mode();
                         ui.close();
                     }
-                }
-                let ink_active = self.interaction.tool() == Tool::Ink;
-                if ui
-                    .selectable_label(ink_active, "墨迹")
-                    .on_hover_text("墨迹模式：拖拽画一笔；Esc 退出")
-                    .clicked()
-                {
-                    self.enter_ink_mode();
-                    ui.close();
-                }
-                if ui
-                    .selectable_label(self.interaction.note(), "便签")
-                    .on_hover_text("点击页面位置，输入正文后添加；Esc 取消")
-                    .clicked()
-                {
-                    self.enter_note_mode();
-                    ui.close();
-                }
-            });
+                    if ui
+                        .selectable_label(self.interaction.note(), "便签")
+                        .on_hover_text("点击页面位置，输入正文后添加；Esc 取消")
+                        .clicked()
+                    {
+                        self.enter_note_mode();
+                        ui.close();
+                    }
+                });
+            }
             ui.menu_button("样式", |ui| {
                 ui.label("标记颜色");
                 for row in MARKUP_COLORS {

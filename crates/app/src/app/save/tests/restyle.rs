@@ -492,3 +492,60 @@ fn non_highlight_opacity_roundtrip() {
         check(&app, 1.);
     }
 }
+
+#[test]
+fn nested_replies_do_not_strand_earlier_ink_or_style_history() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("nested-history.pdf");
+    fs::write(&pdf, SOURCE).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    let ink = id(4);
+    let original = app.annotations.get(ink).unwrap().clone();
+    app.commit_ink_move(InkMove {
+        id: ink,
+        page: original.page,
+        start: original.kind.ink().unwrap().0[0],
+        delta: Vec2::new(8., -10.),
+    });
+    let moved = app.annotations.get(ink).unwrap().kind.clone();
+    assert_ne!(moved, original.kind);
+    assert!(app.recolor_annotation(ink, [90, 30, 25]));
+    let first = app.commit_reply(ink, "第一层").unwrap();
+    let second = app.commit_reply(first, "第二层").unwrap();
+    app.save_in_place_now().unwrap();
+    let check = |app: &PdfReaderApp| {
+        let current = app.annotations.get(ink).unwrap();
+        assert_eq!(current.pdf_ref, original.pdf_ref);
+        assert_eq!(current.kind, moved);
+        assert_eq!(current.color, [90, 30, 25]);
+        assert_eq!(app.threads.node(second).unwrap().parent, Some(first));
+        assert_eq!(app.threads.node(first).unwrap().parent, Some(ink));
+        assert!(!app.annotation_access(current).move_ink);
+        assert!(!app.annotation_access(current).restyle);
+    };
+    check(&app);
+    for _ in 0..4 {
+        app.undo_edit();
+    }
+    assert_eq!(
+        app.annotations.get(ink).unwrap().color,
+        original.color,
+        "{}",
+        app.message
+    );
+    assert_eq!(app.annotations.get(ink).unwrap().kind, original.kind);
+    assert!(app.annotations.get(first).is_none() && app.annotations.get(second).is_none());
+    app.save_in_place_now().unwrap();
+    assert_eq!(refs(&fs::read(&pdf).unwrap()), refs(SOURCE));
+    for _ in 0..4 {
+        app.redo_edit();
+    }
+    app.save_in_place_now().unwrap();
+    app.open(&pdf, None);
+    check(&app);
+}

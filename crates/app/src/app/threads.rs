@@ -22,6 +22,8 @@ pub(super) struct Threads {
     blocked: HashSet<AnnotationId>,
     nodes: HashMap<AnnotationId, Node>,
     members: HashMap<AnnotationId, Vec<AnnotationId>>,
+    // 用当前可见的父链判断编辑范围，不依赖上次写盘时的层级。
+    nested_roots: HashSet<AnnotationId>,
     pub expanded: HashSet<AnnotationId>,
     // 上次量得的高度只用于屏幕外占位，不复用正文、控件或权限。
     pub heights: HashMap<AnnotationId, f32>,
@@ -109,6 +111,9 @@ impl Threads {
     pub fn parent(&self, id: AnnotationId) -> Option<AnnotationId> {
         self.parents.get(&id).copied()
     }
+    pub fn is_nested(&self, id: AnnotationId) -> bool {
+        self.nested_roots.contains(&self.root(id))
+    }
     pub fn has_children(&self, id: AnnotationId) -> bool {
         self.node(id).is_some_and(|n| n.descendants > 0)
     }
@@ -122,6 +127,7 @@ impl Threads {
     pub fn rebuild(&mut self, store: &AnnotationStore) {
         self.nodes.clear();
         self.members.clear();
+        self.nested_roots.clear();
         if self.parents.is_empty() {
             return;
         }
@@ -145,6 +151,9 @@ impl Threads {
                 if let Some(first) = start {
                     self.nodes.get_mut(&id).unwrap().descendants = group.len() - first;
                     continue;
+                }
+                if depth == 2 {
+                    self.nested_roots.insert(root);
                 }
                 let anchor = if matches!(annotations[&id].kind, AnnotationKind::Note { .. }) {
                     anchor

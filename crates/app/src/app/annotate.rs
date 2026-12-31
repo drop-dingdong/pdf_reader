@@ -165,7 +165,7 @@ impl PdfReaderApp {
     pub(super) fn access_for_edit(
         &self,
         annotation: &Annotation,
-        replay_move: bool,
+        replay_history: bool,
     ) -> AnnotationAccess {
         let state = &self.annotation_pdf;
         let inline = state.inline_refs.contains_key(&annotation.id)
@@ -175,7 +175,7 @@ impl PdfReaderApp {
                 .is_some_and(|r| r.entry.reference().is_none());
         let protection = self.annotation_protection(annotation.id);
         let page_error = (!self.annotation_page_writable(annotation.page))
-            .then_some(Restriction::new("只读", "该页注释只读"));
+            .then(|| Restriction::new("只读", state.write_restriction().unwrap_or("该页注释只读")));
         let body = protection.check_body();
         let delete = protection.check_delete();
         let body_error = page_error.or_else(|| {
@@ -205,7 +205,9 @@ impl PdfReaderApp {
                     ))
             });
         let readonly = body_error.is_some() && delete_error.is_some();
+        // 多级讨论串不接收新的样式命令。历史仍需经过原件、权限和整条关联的核验。
         let restyle = page_error.is_none()
+            && (replay_history || !self.threads.is_nested(annotation.id))
             && protection.can_rebuild()
             && !inline
             && !state.external_ids.contains(&annotation.id)
@@ -230,7 +232,7 @@ impl PdfReaderApp {
                 && !self.threads.has_children(annotation.id)
                 // 撤销新回复后，linked_ids 仍保留父项供重做。此时允许回放
                 // 创建回复之前已获准的移动，菜单和新拖动仍按关联原件处理。
-                && (replay_move || !state.linked_ids.contains(&annotation.id))
+                && (replay_history || !state.linked_ids.contains(&annotation.id))
                 && !state.rich_text.contains(&annotation.id)
                 && !state
                     .removed
@@ -445,7 +447,8 @@ impl PdfReaderApp {
 
     /// 已打开的文档必须有明确的逐页核验结果。无文档的内存模型没有 PDF 索引。
     pub(super) fn annotation_page_writable(&self, page: PageIndex) -> bool {
-        !self.annotation_pdf.annotations_disabled
+        self.annotation_pdf.write_restriction().is_none()
+            && !self.annotation_pdf.annotations_disabled
             && self.annotation_pdf.index_error.is_none()
             && self
                 .annotation_pdf
@@ -461,6 +464,10 @@ impl PdfReaderApp {
         kind: AnnotationKind,
         style: Option<([u8; 3], f32)>,
     ) -> bool {
+        if let Some(reason) = self.annotation_pdf.write_restriction() {
+            self.message = reason.into();
+            return false;
+        }
         if self.annotation_pdf.annotations_disabled {
             self.message = self.annotation_pdf.version_warning();
             return false;

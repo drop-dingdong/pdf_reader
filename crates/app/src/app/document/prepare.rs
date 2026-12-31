@@ -165,8 +165,9 @@ impl PreparedDocument {
             LoadRequest::Open { .. } => Transition::Open(saved.map(Box::new)),
             LoadRequest::AfterSave { plan, .. } => Transition::AfterSave(plan),
         };
-        if version_read_only(version) {
-            // 版本只读时不能触发 /NM 重建。核对原始索引后，重号的后续条目沿用外部
+        let info = session.opened().document.info();
+        if version_read_only(version) || info.has_signatures || info.encrypted {
+            // 文档只读时不能触发 /NM 重建。核对原始索引后，重号的后续条目沿用外部
             // 注释的会话 ID 和原件校验，另存副本也不会把它们误认成待删除的旧对象。
             let mut seen = std::collections::HashSet::new();
             for item in &mut readback.annotations {

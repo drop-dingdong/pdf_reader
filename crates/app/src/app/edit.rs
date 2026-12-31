@@ -12,18 +12,15 @@ impl PdfReaderApp {
     /// 只有这一处修改"标注 + 配对正文"，撤销/重做因此共用同一条代码路径 ——
     /// 否则"删除标注忘了删正文"这类不对称会从两个方向各犯一次。
     pub(super) fn apply_edit(&mut self, edit: AppEdit, record: bool) -> bool {
-        if self.annotation_pdf.annotations_disabled
-            && matches!(
-                edit,
-                AppEdit::AddAnnotation { .. }
-                    | AppEdit::DeleteAnnotation { .. }
-                    | AppEdit::RestyleAnnotation { .. }
-                    | AppEdit::MoveAnnotation { .. }
-                    | AppEdit::SetBody { .. }
-            )
-        {
-            self.message = self.annotation_pdf.version_warning();
-            return false;
+        if edit.affects_pdf() {
+            if let Some(reason) = self.annotation_pdf.write_restriction() {
+                self.message = reason.into();
+                return false;
+            }
+            if self.annotation_pdf.annotations_disabled {
+                self.message = self.annotation_pdf.version_warning();
+                return false;
+            }
         }
         let allowed = match &edit {
             AppEdit::AddAnnotation { annotation } => {
@@ -34,7 +31,7 @@ impl PdfReaderApp {
             AppEdit::RestyleAnnotation { id, page, .. } => self
                 .annotations
                 .get(*id)
-                .is_some_and(|a| a.page == *page && self.annotation_access(a).restyle),
+                .is_some_and(|a| a.page == *page && self.access_for_edit(a, !record).restyle),
             AppEdit::MoveAnnotation { id, page, .. } => self
                 .annotations
                 .get(*id)

@@ -76,6 +76,8 @@ pub struct DocumentInfo {
     pub producer: Option<String>,
     /// 是否加密。
     pub encrypted: bool,
+    /// 后端是否检测到签名。仅表示存在，不表示已验证签名。
+    pub has_signatures: bool,
     /// 权限。
     pub permissions: Permissions,
     /// 文件字节数（内存来源时为 `None`）。

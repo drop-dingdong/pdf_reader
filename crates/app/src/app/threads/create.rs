@@ -20,6 +20,9 @@ impl PdfReaderApp {
             .annotations
             .get(id)
             .ok_or(Restriction::new("上级缺失", "回复的上级已不存在"))?;
+        if let Some(reason) = self.annotation_pdf.write_restriction() {
+            return Err(Restriction::new("只读", reason));
+        }
         if !self.annotation_page_writable(parent.page) {
             return Err(Restriction::new("只读", "该页注释只读"));
         }
@@ -28,9 +31,6 @@ impl PdfReaderApp {
                 "标识待修复",
                 "请先保存并核验重复的注释标识",
             ));
-        }
-        if self.annotation_pdf.encrypted {
-            return Err(Restriction::new("文档加密", "加密文档暂不支持写入"));
         }
         self.annotation_protection(id)
             .check_reply()
