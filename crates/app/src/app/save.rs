@@ -15,6 +15,13 @@ pub(super) use target::CopyVersion;
 use transaction::{commit, StagedFile};
 
 impl PdfReaderApp {
+    /// 文件菜单、快捷键和重建入口共用。切换文档只需检查草稿。
+    pub(super) fn save_blocker(&self) -> Option<&'static str> {
+        self.annotation_pdf
+            .data_write_restriction()
+            .or_else(|| self.draft_save_blocker())
+    }
+
     /// 有未保存改动（注释或自定义数据）。
     pub(super) fn changes(&self) -> Changes {
         self.save_point.changes(
@@ -253,6 +260,9 @@ impl PdfReaderApp {
 
     /// 打开「另存为」对话框，默认同目录 `<stem>-另存为.pdf`。
     pub(super) fn open_save_as_dialog(&mut self) {
+        if !self.require_data_write() {
+            return;
+        }
         let Some(pdf) = self.document_path.as_ref() else {
             return;
         };

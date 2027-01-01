@@ -216,6 +216,9 @@ impl PdfReaderApp {
     }
 
     pub(super) fn enter_pin(&mut self, kind: CustomKind) {
+        if !self.require_data_write() {
+            return;
+        }
         self.interaction.reading = Tool::Pan;
         self.interaction.enter(Mode::Pin(kind));
         self.message = "当前自定义preview：点击页面确定位置（Esc 取消）".into();
@@ -227,6 +230,9 @@ impl PdfReaderApp {
     }
 
     pub(super) fn enter_capture(&mut self, state: CaptureState) {
+        if state.target != CaptureTarget::Plain && !self.require_data_write() {
+            return;
+        }
         self.context_menu_pos = None;
         self.context_annotation = None;
         self.interaction.enter(Mode::Capture(state));

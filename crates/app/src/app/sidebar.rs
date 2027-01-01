@@ -519,7 +519,16 @@ impl PdfReaderApp {
             self.message = format!("已跳到第 {} 页", page.display_number());
             ui.close();
         }
-        if ui.button("编辑标题").clicked() {
+        let restriction = self.annotation_pdf.data_write_restriction();
+        let edit_button = |ui: &mut egui::Ui, label: &str| {
+            let button = ui.add_enabled(restriction.is_none(), egui::Button::new(label));
+            if let Some(reason) = restriction {
+                button.on_disabled_hover_text(reason)
+            } else {
+                button
+            }
+        };
+        if edit_button(ui, "编辑标题").clicked() {
             self.editing_title = Some((key, title));
             ui.close();
         }
@@ -531,7 +540,7 @@ impl PdfReaderApp {
                 ui.close();
             }
         }
-        if ui.button("删除条目（可撤销）").clicked() {
+        if edit_button(ui, "删除条目（可撤销）").clicked() {
             self.delete_custom_preview(key);
             ui.close();
         }

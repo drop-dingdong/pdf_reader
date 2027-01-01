@@ -722,6 +722,27 @@ CARGO_PROFILE_DEV_DEBUG=0 cargo test --offline --locked -p app --lib long_thread
 
 加密样本由 PyMuPDF 创建，仅含一页测试文字和一条便签。签名字段由[测试代码](../crates/backend-pdfium/src/fixtures.rs)生成，自动检查覆盖签名计数、重号保护与复制。无需提供个人签名文件。
 
+## 31. 加密文档的预览与引用点
+
+使用[加密样本](../test_samples/annotation-encrypted.pdf)和[配套数据](../test_samples/encrypted-preview.json)。数据文件内预置了两条预览和一条页内链接。以下命令另备一份未加密的低版本 PDF，方便测试切换。
+
+```bash
+d=$(mktemp -d)
+cp test_samples/annotation-encrypted.pdf "$d/book.pdf"
+cp test_samples/encrypted-preview.json "$d/book.pdf.json"
+cp test_samples/version-header.pdf "$d/plain.pdf"
+echo "$d"
+cargo run -p app -- "$d/book.pdf"
+```
+
+1. 输入密码 `reader`。顶栏两个添加预览按钮、侧栏编辑标题与删除应禁用。打开「只读文字」，双击正文不会进入编辑。勾选顶栏 Markdown 后点击「查看标题截图」，应能看到标题图。调整浮窗大小，关闭浮窗再从侧栏打开，尺寸应恢复。缩放到 100%，在「引用显示样式」中勾选「引用点」。点击标题右侧的圆点不会进入框选。按 Ctrl+S 提示只读，「文件」没有星号。
+2. 切换到同目录的 `plain.pdf`，应直接打开，无需处理未保存数据。这份 PDF 的注释仍只读，但可以添加文字预览。保存并重新打开，确认新笔记仍在。退出后在同一个终端运行下面两条命令，均应无输出且返回成功。
+
+```bash
+cmp "$d/book.pdf" test_samples/annotation-encrypted.pdf
+cmp "$d/book.pdf.json" test_samples/encrypted-preview.json
+```
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。

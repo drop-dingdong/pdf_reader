@@ -641,7 +641,9 @@ impl PdfReaderApp {
                         Id::unique(("dest-mark", page.get(), index)),
                         Sense::click(),
                     );
-                    if response.clicked() {
+                    if let Some(reason) = self.annotation_pdf.data_write_restriction() {
+                        response.clone().on_hover_text(reason);
+                    } else if response.clicked() {
                         clicked = Some((page, index));
                     }
                     if !mark.image_id.is_empty() {

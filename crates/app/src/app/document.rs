@@ -134,26 +134,41 @@ impl PdfReaderApp {
         self.pdf_source = Some(source);
         self.document_path = Some(path);
         self.session = Some(session);
-        self.reset_save_point(pending_data);
+        // 旧版或指纹不符的笔记可以只读查看，不产生无法保存的升级或关联任务。
+        self.reset_save_point(
+            pending_data && self.annotation_pdf.data_write_restriction().is_none(),
+        );
         #[cfg(test)]
         crate::app::load_benchmark::mark("install");
     }
 
     fn describe_open(&mut self, title: &str, restored: usize, sidecar_migrated: bool) {
-        if self.sidecar_base.relinking() {
-            self.message = format!("已打开：{title}（已加载旧笔记，请核对位置和截图。保存时将备份原数据文件并重新关联）");
-        } else if self.sidecar_base.skipped() {
-            self.message = format!("已打开：{title}（PDF 指纹不符，已跳过旧笔记。请另存为或在「文件」菜单重新建立数据文件）");
-        } else if let Err(error) = self.sidecar_base.baseline() {
-            self.message = format!("已打开：{title}（{error}，已保护原数据文件，请另存为）");
-        } else if sidecar_migrated {
-            // 旧版本存档被升级过：置脏，让"保存自定义数据"写回当前版本
-            self.message = format!(
-                "已打开：{title}（旧存档没有 PDF 指纹，请核对笔记。保存后将绑定当前 PDF 并升级到 v{}）",
+        self.message = format!("已打开：{title}");
+        let read_only = self.annotation_pdf.data_write_restriction().is_some();
+        match &self.sidecar_base {
+            SidecarState::Relinking(_) => self.message.push_str(if read_only {
+                "（PDF 指纹不符，仅本次加载旧笔记，请核对位置和截图）"
+            } else {
+                "（已加载旧笔记，请核对位置和截图。保存时将备份原数据文件并重新关联）"
+            }),
+            SidecarState::Skipped(_) => self.message.push_str(if read_only {
+                "（PDF 指纹不符，已跳过旧笔记）"
+            } else {
+                "（PDF 指纹不符，已跳过旧笔记。请另存为或在「文件」菜单重新建立数据文件）"
+            }),
+            SidecarState::Protected(error) => {
+                let hint = if read_only { "" } else { "，请另存为" };
+                self.message
+                    .push_str(&format!("（{error}，已保护原数据文件{hint}）"));
+            }
+            _ if sidecar_migrated && read_only => {
+                self.message.push_str("（旧存档没有 PDF 指纹，请核对笔记）")
+            }
+            _ if sidecar_migrated => self.message.push_str(&format!(
+                "（旧存档没有 PDF 指纹，请核对笔记。保存后将绑定当前 PDF 并升级到 v{}）",
                 persist::CURRENT_VERSION
-            );
-        } else {
-            self.message = format!("已打开：{title}");
+            )),
+            _ => {}
         }
         if restored > 0 {
             self.message

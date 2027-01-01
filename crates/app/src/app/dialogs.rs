@@ -678,6 +678,9 @@ impl PdfReaderApp {
 
     /// 文字预览可直接提交。图片仅在用户选择开始截图时才创建占位记录。
     pub(super) fn commit_new_preview(&mut self) -> bool {
+        if !self.require_data_write() {
+            return false;
+        }
         let Some(dialog) = self.custom_dialog.take() else {
             return false;
         };

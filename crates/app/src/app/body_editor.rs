@@ -24,6 +24,9 @@ impl PdfReaderApp {
         cursor: Option<usize>,
         ctx: &egui::Context,
     ) {
+        if matches!(owner, FloatOwner::Custom(_)) && !self.require_data_write() {
+            return;
+        }
         if self.editing_body.is_some() || self.body_source(owner).is_none() {
             return;
         }

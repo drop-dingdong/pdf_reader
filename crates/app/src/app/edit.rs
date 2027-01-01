@@ -21,6 +21,8 @@ impl PdfReaderApp {
                 self.message = self.annotation_pdf.version_warning();
                 return false;
             }
+        } else if !self.require_data_write() {
+            return false;
         }
         let allowed = match &edit {
             AppEdit::AddAnnotation { annotation } => {

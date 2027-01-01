@@ -235,3 +235,158 @@ fn relink_and_annotation_writeback_bind_to_final_pdf_and_keep_old_notes() {
         assert_eq!(app.custom_previews.len(), 2);
     });
 }
+
+const ENCRYPTED_PDF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../test_samples/annotation-encrypted.pdf"
+));
+const ENCRYPTED_NOTES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../test_samples/encrypted-preview.json"
+));
+
+#[test]
+fn encrypted_preview_reading_and_resizing_do_not_start_edits() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("book.pdf");
+    let notes = persist::sidecar_path(&pdf);
+    fs::write(&pdf, ENCRYPTED_PDF).unwrap();
+    fs::write(&notes, ENCRYPTED_NOTES).unwrap();
+    let mut app = reader();
+    app.open(&pdf, Some("reader"));
+    assert_eq!(app.custom_previews.len(), 2, "{}", app.message);
+    assert!(app.message.contains("自定义预览"));
+    let before = app.data_fingerprint();
+    let text = app.custom_previews[0].key();
+    let image = app.custom_previews[1].key();
+    let page = PageIndex::FIRST;
+    assert_eq!(app.link_marks[0][0], Some((page, 0)));
+    let ctx = egui::Context::default();
+
+    for kind in [CustomKind::Text, CustomKind::Image] {
+        app.enter_pin(kind);
+        assert!(app.interaction.pin().is_none());
+    }
+    for target in [
+        CaptureTarget::Custom(image),
+        CaptureTarget::DestMark(page, 0),
+    ] {
+        app.enter_capture(CaptureState {
+            rect: None,
+            anchor: None,
+            target,
+        });
+        assert!(!app.interaction.capturing());
+    }
+    app.activate_custom_preview(text, None);
+    app.follow_float_link("pd-float://preview/custom-encrypted");
+    assert_eq!(app.floats[1].custom_key(), Some(image));
+    assert_eq!(app.float_link_uri(0), app.preview_link_uri(text));
+    let owner = FloatOwner::Custom(text);
+    assert!(app.body_source(owner).unwrap().contains("已有笔记"));
+    app.open_body_editor(owner, "edit".into(), None, &ctx);
+    assert!(app.editing_body.is_none());
+    assert!(!app.commit_body_edit(owner, "changed"));
+    app.delete_custom_preview(text);
+    assert!(app.message.contains("加密"));
+    app.move_custom_preview(image, 0);
+    assert!(!app.apply_edit(
+        AppEdit::SetPreviewTitle {
+            key: image,
+            before: "标题截图".into(),
+            after: "新标题".into()
+        },
+        true
+    ));
+
+    // 跨帧模拟自定义预览和链接浮窗拉伸，不能写入原尺寸或占用撤销记录。
+    app.add_test_float();
+    app.floats[2].origin = Some((page, 0));
+    let size = egui::vec2(420., 190.);
+    for window in &mut app.floats {
+        window.body = size;
+    }
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::Key {
+        key: egui::Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::CTRL,
+    });
+    crate::app::test_support::frame(&mut app, &ctx, input);
+    assert!(app.message.contains("加密"), "{}", app.message);
+    crate::app::test_support::frame(&mut app, &ctx, Default::default());
+    assert_eq!(app.floats[0].body, size);
+    assert!(app.last_preview_resize.is_none() && app.last_dest_resize.is_none());
+    assert_eq!(before, app.data_fingerprint());
+    assert!(!app.is_dirty() && !app.history.can_undo());
+    app.open_save_as_dialog();
+    assert!(app.save_flow.save_as.is_none());
+    assert!(!app.defer_document_action(PendingActionKind::Quit));
+    assert_eq!(fs::read(&pdf).unwrap(), ENCRYPTED_PDF);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), ENCRYPTED_NOTES);
+
+    let normal = Sample::A4.write(&dir.0).unwrap();
+    app.open(&normal, None);
+    app.enter_pin(CustomKind::Text);
+    assert_eq!(app.interaction.pin(), Some(CustomKind::Text));
+    app.interaction.resume_reading();
+    add_text_preview(&mut app, "普通笔记");
+    assert!(app.changes().data);
+    app.save_in_place_now().unwrap();
+    assert!(persist::sidecar_path(&normal).exists());
+}
+
+#[test]
+fn encrypted_legacy_mismatch_and_invalid_notes_never_require_saving() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("book.pdf");
+    let notes = persist::sidecar_path(&pdf);
+    fs::write(&pdf, ENCRYPTED_PDF).unwrap();
+    let mut app = reader();
+    let legacy = ENCRYPTED_NOTES
+        .lines()
+        .filter(|s| !s.contains("pdf_sha256"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("\"version\": 6", "\"version\": 5");
+    let mismatch = persist::load(ENCRYPTED_NOTES)
+        .unwrap()
+        .data
+        .to_json(&persist::PdfSha256::compute(b"other"));
+    for (content, decision, count, expected) in [
+        (legacy.as_str(), None, 2, "没有 PDF 指纹"),
+        (&mismatch, Some(Decision::Load), 2, "仅本次加载"),
+        (&mismatch, Some(Decision::Skip), 0, "已跳过"),
+        ("{", None, 0, "已保护"),
+    ] {
+        fs::write(&notes, content).unwrap();
+        app.open(&pdf, Some("reader"));
+        assert_eq!(app.sidecar_prompt.is_some(), decision.is_some());
+        if let Some(choice) = decision {
+            app.resolve_sidecar(choice);
+        }
+        assert_eq!(app.custom_previews.len(), count, "{}", app.message);
+        assert!(
+            app.message.contains(expected) && app.message.contains("加密"),
+            "{}",
+            app.message
+        );
+        assert!(!app.message.contains("另存为") && !app.message.contains("保存后"));
+        app.request_rebuild();
+        assert!(app.sidecar_prompt.is_none());
+        assert!(!app.is_dirty() && !app.defer_document_action(PendingActionKind::Quit));
+        assert!(app.rebuild_sidecar().is_err());
+        assert_eq!(fs::read_to_string(&notes).unwrap(), content);
+    }
+    assert!(backups(&notes).is_empty());
+}

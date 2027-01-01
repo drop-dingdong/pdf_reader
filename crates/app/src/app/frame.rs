@@ -51,7 +51,7 @@ impl PdfReaderApp {
             })
         });
         if save_shortcut {
-            if let Some(message) = self.draft_save_blocker() {
+            if let Some(message) = self.save_blocker() {
                 self.message = message.into();
             } else if self.dialog_owns_keyboard(ctx) {
                 self.message = "请先完成当前对话框操作，再保存文档".into();

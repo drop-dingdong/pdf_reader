@@ -3,6 +3,14 @@ use super::*;
 use crate::view::{float_size_for_body, FLOAT_TITLE_HEIGHT};
 
 impl PdfReaderApp {
+    pub(super) fn require_data_write(&mut self) -> bool {
+        if let Some(reason) = self.annotation_pdf.data_write_restriction() {
+            self.message = reason.into();
+            return false;
+        }
+        true
+    }
+
     /// 预留的顺序调整接口：当前侧栏还没有拖拽 UI。
     #[allow(dead_code)]
     pub(super) fn move_custom_preview(&mut self, key: PreviewKey, to: usize) {
@@ -62,15 +70,16 @@ impl PdfReaderApp {
             return;
         };
         let preview = preview.clone();
-        self.apply_edit(
+        if self.apply_edit(
             AppEdit::DeletePreview {
                 key,
                 position: index,
                 preview: std::sync::Arc::new(preview),
             },
             true,
-        );
-        self.message = "已删除该自定义preview（Ctrl+Z 可撤销）".to_string();
+        ) {
+            self.message = "已删除该自定义preview（Ctrl+Z 可撤销）".to_string();
+        }
     }
 
     /// 若某个自定义 preview 已有**正式浮窗**，把它高亮并置顶（侧栏悬浮/点击共用）。

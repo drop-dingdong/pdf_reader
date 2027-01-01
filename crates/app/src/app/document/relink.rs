@@ -63,7 +63,7 @@ impl PdfReaderApp {
     pub(in crate::app) fn request_rebuild(&mut self) {
         if self.sidecar_base.skipped()
             && self.sidecar_prompt.is_none()
-            && self.draft_save_blocker().is_none()
+            && self.save_blocker().is_none()
         {
             self.sidecar_prompt = Some(SidecarPrompt {
                 kind: PromptKind::Rebuild,

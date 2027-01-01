@@ -749,6 +749,8 @@ impl PdfReaderApp {
             let owner = self.floats[index].owner;
             let editable = text_float_is_editable(owner, &self.floats[index].content)
                 && self.body_source(owner).is_some()
+                && !(matches!(owner, FloatOwner::Custom(_))
+                    && self.annotation_pdf.data_write_restriction().is_some())
                 && !matches!(owner, FloatOwner::Annotation(id) if !self.annotation_body_editable(id));
             let image_at = self.floats[index]
                 .custom_key()

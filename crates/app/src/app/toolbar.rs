@@ -53,7 +53,7 @@ impl PdfReaderApp {
 
     /// 顶栏的三行内容（正常模式与全屏悬浮共用）。
     pub(super) fn toolbar_rows(&mut self, ui: &mut egui::Ui, session: &DocumentSession) {
-        self.toolbar_row_file(ui, session);
+        self.toolbar_row_file(ui);
         self.toolbar_row_view(ui);
         self.toolbar_row_nav(ui, session);
     }
@@ -94,7 +94,7 @@ impl PdfReaderApp {
 }
 
 impl PdfReaderApp {
-    fn toolbar_row_file(&mut self, ui: &mut egui::Ui, session: &DocumentSession) {
+    fn toolbar_row_file(&mut self, ui: &mut egui::Ui) {
         // ---- 第 0 行：文件（路径 + 保存自定义数据）----
         ui.horizontal(|ui| {
             let path_text = self
@@ -109,10 +109,11 @@ impl PdfReaderApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
                 // 文件操作收进一个菜单：少了 5 个按钮，窄窗口不再挤。
-                let can_compact = self.document_path.is_some();
+                let compact_blocked = self.annotation_pdf.write_restriction();
+                let can_compact = self.document_path.is_some() && compact_blocked.is_none();
                 let marker = if self.is_dirty() { " *" } else { "" };
                 ui.menu_button(format!("文件{marker}"), |ui| {
-                    let blocked = self.draft_save_blocker();
+                    let blocked = self.save_blocker();
                     let can_save_as = self.document_path.is_some() && blocked.is_none();
                     let can_write = can_save_as && self.is_dirty();
                     let save = ui.add_enabled(can_write, egui::Button::new("保存"));
@@ -140,10 +141,8 @@ impl PdfReaderApp {
                     }
                     if self.sidecar_base.skipped()
                         && ui
-                            .add_enabled(
-                                can_save_as && !session.opened().document.info().encrypted,
-                                egui::Button::new("重新建立数据文件…"),
-                            )
+                            .add_enabled(can_save_as, egui::Button::new("重新建立数据文件…"))
+                            .on_disabled_hover_text(blocked.unwrap_or("需要先打开一个 PDF"))
                             .clicked()
                     {
                         self.request_rebuild();
@@ -168,7 +167,8 @@ impl PdfReaderApp {
                             "去掉历史修订，生成更小的单段 PDF；输出为新文件，注释与数据文件都不动",
                         )
                     } else {
-                        compact.on_disabled_hover_text("需要先打开一个 PDF")
+                        compact
+                            .on_disabled_hover_text(compact_blocked.unwrap_or("需要先打开一个 PDF"))
                     };
                     if compact.clicked() {
                         self.open_compact_dialog();
@@ -221,18 +221,20 @@ impl PdfReaderApp {
                 .on_hover_text("显示/隐藏最近 100 条消息");
             ui.separator();
             ui.label("添加预览：");
-            if self
-                .icon_button(ui, icons::Icon::TextPreview, "添加文字预览")
-                .clicked()
-            {
-                self.enter_pin(CustomKind::Text);
-            }
-            if self
-                .icon_button(ui, icons::Icon::ImagePreview, "添加图片预览")
-                .clicked()
-            {
-                self.enter_pin(CustomKind::Image);
-            }
+            let restriction = self.annotation_pdf.data_write_restriction();
+            ui.add_enabled_ui(restriction.is_none(), |ui| {
+                for (icon, label, kind) in [
+                    (icons::Icon::TextPreview, "添加文字预览", CustomKind::Text),
+                    (icons::Icon::ImagePreview, "添加图片预览", CustomKind::Image),
+                ] {
+                    let button = self.icon_button(ui, icon, label);
+                    if let Some(reason) = restriction {
+                        button.on_disabled_hover_text(reason);
+                    } else if button.clicked() {
+                        self.enter_pin(kind);
+                    }
+                }
+            });
             ui.separator();
             ui.menu_button("样式", |ui| {
                 if ui.selectable_label(!self.dark_mode, "浅色").clicked() {

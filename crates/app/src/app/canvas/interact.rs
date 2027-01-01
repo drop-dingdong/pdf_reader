@@ -239,38 +239,7 @@ impl PdfReaderApp {
             self.update_hover_preview(ui, session, canvas, scroll);
         }
 
-        // 浮窗尺寸变化 → 回写正文尺寸到来源数据（用户要求：改大小即记住正文面积）
-        // 先收集，再统一走 apply_edit，保证一次 resize 进入撤销栈。
-        let mut preview_resizes: Vec<(PreviewKey, egui::Vec2, egui::Vec2)> = Vec::new();
-        let mut dest_resizes: Vec<(PageIndex, usize, egui::Vec2, egui::Vec2)> = Vec::new();
-        for window in std::mem::take(&mut self.floats) {
-            let body = window.body;
-            if let Some((page, index)) = window.origin {
-                if let Some(mark) = self
-                    .dest_marks
-                    .get(page.get() as usize)
-                    .and_then(|marks| marks.get(index))
-                {
-                    if body_size_changed(mark.body_size, body) {
-                        dest_resizes.push((page, index, mark.body_size, body));
-                    }
-                }
-            }
-            if let Some(key) = window.custom_key() {
-                if let Some(preview) = self.custom_previews.get(&key) {
-                    if body_size_changed(preview.body_size, body) {
-                        preview_resizes.push((key, preview.body_size, body));
-                    }
-                }
-            }
-            self.floats.push(window);
-        }
-        for (key, before, after) in preview_resizes {
-            self.apply_preview_resize(key, before, after);
-        }
-        for (page, index, before, after) in dest_resizes {
-            self.apply_dest_resize(page, index, before, after);
-        }
+        self.record_float_sizes();
 
         // 固定浮窗：绘制与注册都在此；后加入的在更上层（见 draw_floats）
         if !self.interaction.capturing() && self.interaction.pin().is_none() {
@@ -293,6 +262,44 @@ impl PdfReaderApp {
             self.consume_markdown_links(ui.ctx());
         } else if self.interaction.capturing() {
             self.draw_capture(ui, canvas, session, scroll);
+        }
+    }
+
+    // 加密文档仍允许临时调整窗口，尺寸只跟随当前浮窗，不回写预览或引用点。
+    fn record_float_sizes(&mut self) {
+        if self.annotation_pdf.data_write_restriction().is_some() {
+            return;
+        }
+        // 浮窗尺寸变化 → 回写正文尺寸到来源数据（用户要求：改大小即记住正文面积）
+        // 先收集，再统一走 apply_edit，保证一次 resize 进入撤销栈。
+        let mut preview_resizes: Vec<(PreviewKey, egui::Vec2, egui::Vec2)> = Vec::new();
+        let mut dest_resizes: Vec<(PageIndex, usize, egui::Vec2, egui::Vec2)> = Vec::new();
+        for window in &self.floats {
+            let body = window.body;
+            if let Some((page, index)) = window.origin {
+                if let Some(mark) = self
+                    .dest_marks
+                    .get(page.get() as usize)
+                    .and_then(|marks| marks.get(index))
+                {
+                    if body_size_changed(mark.body_size, body) {
+                        dest_resizes.push((page, index, mark.body_size, body));
+                    }
+                }
+            }
+            if let Some(key) = window.custom_key() {
+                if let Some(preview) = self.custom_previews.get(&key) {
+                    if body_size_changed(preview.body_size, body) {
+                        preview_resizes.push((key, preview.body_size, body));
+                    }
+                }
+            }
+        }
+        for (key, before, after) in preview_resizes {
+            self.apply_preview_resize(key, before, after);
+        }
+        for (page, index, before, after) in dest_resizes {
+            self.apply_dest_resize(page, index, before, after);
         }
     }
 }

@@ -187,7 +187,7 @@ impl PdfReaderApp {
             after.body_size = egui::vec2(overlap.width, overlap.height);
             after.image_revision = old.image_revision.saturating_add(1);
             after.scale = session.state().zoom;
-            self.apply_edit(
+            if !self.apply_edit(
                 AppEdit::EditDestMark {
                     page,
                     index,
@@ -195,7 +195,9 @@ impl PdfReaderApp {
                     after: std::sync::Arc::new(after),
                 },
                 true,
-            );
+            ) {
+                return;
+            }
             rect_saved = true;
         }
         if !rect_saved {
@@ -396,14 +398,16 @@ impl PdfReaderApp {
         };
         // ▲v2：记录这张图的分辨率（截图时的显示比例）—— 之后重建预览时按它请求渲染
         after.scale = session.state().zoom;
-        self.apply_edit(
+        if !self.apply_edit(
             AppEdit::ReplacePreview {
                 key,
                 before: std::sync::Arc::new(before),
                 after: std::sync::Arc::new(after),
             },
             true,
-        );
+        ) {
+            return;
+        }
         if rebuildable {
             self.snapshots.insert(SnapshotKey::Custom(key), texture);
         }

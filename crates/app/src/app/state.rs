@@ -259,15 +259,18 @@ impl MarkdownState {
 }
 
 impl AnnotationPdfState {
+    /// 只有加密文档连独立数据文件也不能写。签名和 PDF 版本限制只影响原件。
+    pub(super) fn data_write_restriction(&self) -> Option<&'static str> {
+        self.encrypted
+            .then_some("加密文档暂不支持写入，注释、自定义预览和引用点只读")
+    }
+
     /// PDF 原件不能改写时，编辑入口与命令执行都应提前拒绝。
     pub(super) fn write_restriction(&self) -> Option<&'static str> {
-        if self.encrypted {
-            Some("加密文档暂不支持写入，全部注释只读")
-        } else if self.has_signatures {
-            Some("文档包含数字签名，全部注释只读")
-        } else {
-            None
-        }
+        self.data_write_restriction().or_else(|| {
+            self.has_signatures
+                .then_some("文档包含数字签名，全部注释只读")
+        })
     }
 
     pub(super) fn version_warning(&self) -> String {

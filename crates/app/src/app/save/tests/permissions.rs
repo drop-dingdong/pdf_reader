@@ -319,3 +319,26 @@ fn signed_pdf_rejects_annotation_edits_before_save() {
         "签名",
     );
 }
+
+#[test]
+fn signed_pdf_still_saves_independent_previews() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let pdf = dir.0.join("signed.pdf");
+    let bytes = backend_pdfium::fixtures::signature_field_pdf();
+    fs::write(&pdf, &bytes).unwrap();
+    let mut app = reader();
+    app.open(&pdf, None);
+    assert!(app.annotation_pdf.has_signatures);
+    assert!(app.save_blocker().is_none());
+    add_text_preview(&mut app, "独立笔记");
+    assert!(app.changes().data && !app.changes().pdf);
+    app.save_in_place_now().unwrap();
+    assert_eq!(fs::read(&pdf).unwrap(), bytes);
+    app.open(&pdf, None);
+    assert_eq!(app.custom_previews[0].text.as_deref(), Some("独立笔记"));
+    assert!(!app.is_dirty() && !app.annotation_page_writable(PageIndex::FIRST));
+}

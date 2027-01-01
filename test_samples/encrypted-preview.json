@@ -1,0 +1,14 @@
+{
+  "version": 6,
+  "pdf_sha256": "034578cc505cba58865f5cd171bea2f52e894d6cbbb21b2d57c26c70d4e87217",
+  "links": [
+    [{"rect": [40, 45, 102, 22], "dest": {"kind": "page", "page": 0, "offset": [365, 58]}}]
+  ],
+  "dest_marks": [
+    [{"point": [365, 58], "rect": [22, 30, 360, 60], "body": [360, 60], "scale": 1, "image_id": "dest-encrypted", "image_revision": 1}]
+  ],
+  "custom_previews": [
+    {"kind": "text", "page": 0, "point": [80, 160], "rect": [80, 160, 0, 0], "body": [320, 120], "scale": 1, "title": "只读文字", "image_id": "preview-encrypted", "image_revision": 0, "text": "这是一条已有笔记。\n\n[查看标题截图](pd-float://preview/custom-encrypted)"},
+    {"kind": "image", "page": 0, "point": [80, 230], "rect": [22, 30, 360, 60], "body": [360, 60], "scale": 1, "title": "标题截图", "image_id": "custom-encrypted", "image_revision": 1}
+  ]
+}
