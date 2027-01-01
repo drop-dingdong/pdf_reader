@@ -265,7 +265,7 @@ impl PdfReaderApp {
             ui.separator();
             ui.checkbox(&mut self.pin_hover_enabled, "Pin悬浮响应");
             ui.checkbox(&mut self.horizontal_scroll, "横向滚动")
-                .on_hover_text("勾选后纵向滚轮改为横向滚动（拖动不受影响）");
+                .on_hover_text("勾选后纵向滚轮改为横向滚动，按文件记忆（拖动不受影响）");
             ui.separator();
             if ui
                 .checkbox(&mut self.markdown_floats, "Markdown")
@@ -328,17 +328,17 @@ impl PdfReaderApp {
                         .selectable_label(!self.horizontal_layout, "纵向")
                         .clicked()
                     {
-                        self.horizontal_layout = false;
                         self.pending_layout = Some(false);
                     }
                     if ui
                         .selectable_label(self.horizontal_layout, "横向")
                         .clicked()
                     {
-                        self.horizontal_layout = true;
                         self.pending_layout = Some(true);
                     }
-                });
+                })
+                .response
+                .on_hover_text("页面排版方向，按文件记忆");
             ui.separator();
             // 上一页 / 页码（双击原位编辑） / 下一页
             if ui.button("上一页").clicked() {

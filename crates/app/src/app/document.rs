@@ -4,6 +4,8 @@ use crate::persist;
 use std::path::Path;
 
 mod annotations;
+#[cfg(test)]
+pub(super) use annotations::normalize_readback_geometry;
 mod notes;
 mod prepare;
 mod reading;
@@ -27,19 +29,26 @@ impl PdfReaderApp {
             self.request_open(path.to_owned());
             return;
         }
-        match PreparedDocument::read(
-            path,
-            self.session.as_mut(),
-            &mut self.search,
-            LoadRequest::Open { password },
-        ) {
+        let mut op = Operation::new(DocumentAction::Open, None);
+        let result = self.prepare_document(path, LoadRequest::Open { password }, &mut op);
+        let outcome = match &result {
+            Ok(document) if document.base.relinking() => Outcome::Relink,
+            Ok(_) => Outcome::Ok,
+            Err(CoreError::PasswordRequired | CoreError::IncorrectPassword) => Outcome::Password,
+            Err(_) => Outcome::Failed,
+        };
+        match result {
             Ok(document) if document.base.relinking() => {
                 self.password_for = None;
                 self.password_input.clear();
                 self.error = None;
                 self.sidecar_prompt = Some(SidecarPrompt::open(document));
             }
-            Ok(document) => self.install_document(document, Vec::new()),
+            Ok(document) => {
+                op.enter(Stage::Install);
+                self.install_document(document, Vec::new());
+                self.render.first_paint = op.first_paint();
+            }
             // 加密文档：不是故障，弹密码框后重试
             Err(CoreError::PasswordRequired) => {
                 self.password_for = Some(path.to_path_buf());
@@ -64,9 +73,28 @@ impl PdfReaderApp {
                 }
             }
         }
+        op.finish(outcome);
+    }
+
+    /// 旧会话的协调只在这里执行。候选文档不持有当前窗口或其搜索状态。
+    fn prepare_document(
+        &mut self,
+        path: &Path,
+        request: LoadRequest<'_>,
+        op: &mut Operation,
+    ) -> Result<PreparedDocument> {
+        PreparedDocument::read(path, request, op, |op| {
+            op.enter(Stage::SearchWait);
+            self.search.pause_for_readback();
+            op.enter(Stage::RenderWait);
+            if let Some(old) = &mut self.session {
+                old.cancel_and_wait_for_renders();
+            }
+        })
     }
 
     /// 在保存事务中重开。若读回不完整，调用方回滚文件，原会话保留。
+    #[cfg(test)]
     pub(super) fn reopen_after_save(
         &mut self,
         path: &Path,
@@ -74,24 +102,47 @@ impl PdfReaderApp {
         data: &str,
         expected: PdfSource,
     ) -> Result<()> {
-        #[cfg(test)]
-        crate::app::load_benchmark::mark("before_reopen");
+        self.reopen_saved(
+            path,
+            plan,
+            data,
+            expected,
+            &mut Operation::new(DocumentAction::Save, None),
+        )
+    }
+
+    pub(super) fn reopen_saved(
+        &mut self,
+        path: &Path,
+        plan: SavePlan,
+        data: &str,
+        expected: PdfSource,
+        op: &mut Operation,
+    ) -> Result<()> {
+        let original_pages = self
+            .session
+            .as_ref()
+            .ok_or_else(|| CoreError::Backend("缺少原文档会话".into()))?
+            .opened()
+            .document
+            .page_geometries()?;
         let request = LoadRequest::AfterSave {
+            original_pages,
             expected,
             plan,
             data,
         };
-        let document =
-            PreparedDocument::read(path, self.session.as_mut(), &mut self.search, request)?;
+        let document = self.prepare_document(path, request, op)?;
+        op.enter(Stage::Identity);
         let ids = self.verify_saved_annotations(&document)?;
+        op.enter(Stage::Install);
         self.install_document(document, ids);
+        self.render.first_paint = op.first_paint();
         Ok(())
     }
 
     /// 这里不再做会中断切换的操作。旧会话的阅读位置必须在替换 session 前读取。
     fn install_document(&mut self, document: PreparedDocument, external_ids: Vec<AnnotationId>) {
-        #[cfg(test)]
-        crate::app::load_benchmark::mark("identity");
         let PreparedDocument {
             path,
             source,
@@ -103,6 +154,7 @@ impl PdfReaderApp {
             transition,
         } = document;
         let reopening = matches!(transition, Transition::AfterSave(_));
+        let copy = matches!(transition, Transition::AfterSave(SavePlan::Copy(_)));
         let pending_data = self.apply_transition(transition, &path, &mut session, base);
         if self.horizontal_layout {
             session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
@@ -135,8 +187,9 @@ impl PdfReaderApp {
         self.document_path = Some(path);
         self.session = Some(session);
         self.reset_save_point(pending_data);
-        #[cfg(test)]
-        crate::app::load_benchmark::mark("install");
+        if copy {
+            self.remember_document_view();
+        }
     }
 
     fn describe_open(&mut self, title: &str, restored: usize, sidecar_migrated: bool) {

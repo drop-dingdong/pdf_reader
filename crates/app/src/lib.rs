@@ -27,6 +27,7 @@ pub(crate) mod ink;
 pub(crate) mod json;
 pub mod markdown;
 pub mod math;
+mod operation;
 pub mod persist;
 mod private_file;
 pub mod settings;

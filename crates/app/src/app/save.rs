@@ -8,6 +8,7 @@ use eframe::egui;
 use std::path::PathBuf;
 
 mod originals;
+mod pdf;
 mod sidecar;
 mod target;
 mod transaction;
@@ -365,10 +366,34 @@ impl PdfReaderApp {
         plan: SavePlan,
         plaintext_confirmed: bool,
     ) -> std::result::Result<(), String> {
+        let action = match plan {
+            SavePlan::Copy(_) => DocumentAction::SaveAs,
+            _ if !plan.writes_pdf() && plan.writes_source_data() => DocumentAction::Notes,
+            _ => DocumentAction::Save,
+        };
+        let mut op = Operation::new(action, None);
+        let result = self.perform_save(target, plan, plaintext_confirmed, &mut op);
+        op.finish(match &result {
+            Err(_) => Outcome::Failed,
+            Ok(()) if !plan.writes_pdf() && !plan.writes_source_data() => Outcome::Unchanged,
+            Ok(()) => Outcome::Ok,
+        });
+        result
+    }
+
+    fn perform_save(
+        &mut self,
+        target: PathBuf,
+        plan: SavePlan,
+        plaintext_confirmed: bool,
+        op: &mut Operation,
+    ) -> std::result::Result<(), String> {
+        op.enter(Stage::Prepare);
         let Some(source) = self.document_path.clone() else {
             return Err("没有打开的文档".to_string());
         };
         let opened = self.session.as_ref().ok_or("没有打开的文档")?.opened();
+        op.counts(opened.page_count(), self.annotations.len());
         if let Some(message) = self.draft_save_blocker() {
             return Err(message.into());
         }
@@ -463,6 +488,7 @@ impl PdfReaderApp {
         let notes = std::cell::LazyCell::new(|| self.custom_data());
         // 仅写笔记，或另存时同步原路径。原 PDF 的内容保持不变。
         if write_source && !(in_place && plan.writes_pdf()) {
+            op.enter(Stage::SourceNotes);
             let data = sidecar::encode(&notes, opened, &snapshot)?;
             files.push(StagedFile::notes(
                 &source_data,
@@ -471,7 +497,7 @@ impl PdfReaderApp {
                 backup_original_notes,
             )?);
             if !plan.writes_pdf() {
-                let backups = commit(files, source_guard, || snapshot.verify(&source))?;
+                let backups = commit(files, source_guard, op, |_| snapshot.verify(&source))?;
                 self.sidecar_base = SidecarState::Loaded(data);
                 self.save_point.data_saved(self.data_fingerprint());
                 // 后续一秒内的连续拖动不能覆盖已经保存的尺寸。
@@ -500,88 +526,12 @@ impl PdfReaderApp {
                 "原数据文件受保护或已被外部新建，不能单独替换 PDF。请另存到新路径。".into(),
             );
         }
-        let pages = opened.page_count();
-        let (mut ref_updates, ref_deletes) = self.pdf_ref_changes();
+        op.enter(Stage::Snapshot);
         let removed = self.removed_after_save(&snapshot.bytes)?;
-        let restored = self.restored_entries(&mut ref_updates)?;
-        let (inline_updates, inline_deletes) = self.inline_changes();
-        let inline = backend_pdfium::pdf_patch::InlineChanges {
-            updates: inline_updates,
-            deletes: inline_deletes,
-        };
-        let items = self.export_items()?;
-        let new_count = items.len() + restored.len();
-        let styles = self.style_changes();
-        let updated = Self::update_count(&ref_updates, &styles) + inline.updates.len();
-        let deleted = ref_deletes.len() + inline.deletes.len();
-        // 即使原路径已经被替换，写回子进程和纯复制也只能使用本次打开的字节。
-        let restored_bytes = (!restored.is_empty())
-            .then(|| backend_pdfium::pdf_patch::restore_annotations(&snapshot.bytes, &restored))
-            .transpose()?;
-        let source_bytes = restored_bytes.as_deref().unwrap_or(&snapshot.bytes);
-        pdf.write_pdf(source_bytes)?;
-        let expected = if !in_place
-            && restored.is_empty()
-            && items.is_empty()
-            && styles.is_empty()
-            && ref_updates.is_empty()
-            && ref_deletes.is_empty()
-            && inline.is_empty()
-        {
-            snapshot.clone()
-        } else {
-            let output = crate::export::stage_with_styles(
-                pdf.path(),
-                &items,
-                &ref_updates,
-                &ref_deletes,
-                &inline,
-                &styles,
-                pages,
-            )?;
-            pdf.use_temporary(output)?;
-            let written = document::PdfSource::read(pdf.path())
-                .map_err(|e| format!("无法读取暂存 PDF：{e}"))?;
-            let reference =
-                |r: pdfcore::annotation::PdfObjectRef| backend_pdfium::pdf_index::PdfObjectRef {
-                    num: r.num,
-                    gen: r.gen,
-                };
-            let base = if styles.is_empty() {
-                &*snapshot.bytes
-            } else {
-                if restored_bytes.is_some() {
-                    backend_pdfium::pdf_patch::verify_incremental(
-                        &snapshot.bytes,
-                        source_bytes,
-                        &[],
-                        &[],
-                        &Default::default(),
-                    )?;
-                }
-                backend_pdfium::pdf_patch::verify_style_prefix(
-                    source_bytes,
-                    &written.bytes,
-                    &styles,
-                )?
-            };
-            backend_pdfium::pdf_patch::verify_incremental(
-                base,
-                &written.bytes,
-                &ref_updates
-                    .iter()
-                    .map(|u| reference(u.reference))
-                    .collect::<Vec<_>>(),
-                &ref_deletes
-                    .iter()
-                    .copied()
-                    .map(reference)
-                    .collect::<Vec<_>>(),
-                &inline,
-            )
-            .map_err(|error| format!("PDF 增量校验失败，已停止保存（{error}）"))?;
-            written
-        };
+        let edits = self.pdf_edits()?;
+        let (new_count, updated, deleted) = edits.counts();
+        let expected = edits.stage(&mut pdf, &snapshot, opened.page_count(), in_place, op)?;
+        op.enter(Stage::PrepareFiles);
         // 即使只改了注释，增量写回也会改变 PDF 指纹。最终字节确定后再生成配套 JSON。
         let data = if plan.writes_target_data() {
             let target_base = if in_place {
@@ -626,11 +576,11 @@ impl PdfReaderApp {
         )?;
         pdf.expect_bytes(expected.bytes.clone());
         files.push(pdf);
-        let backups = commit(files, source_guard, || {
+        let backups = commit(files, source_guard, op, |op| {
             if !in_place && write_source {
                 snapshot.verify(&source)?;
             }
-            self.reopen_after_save(&target, plan, &data, expected)
+            self.reopen_saved(&target, plan, &data, expected, op)
                 .map_err(|e| format!("无法重开 {}：{e}", target.display()))
         })?;
         self.annotation_pdf.removed = removed;

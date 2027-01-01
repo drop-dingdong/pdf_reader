@@ -355,15 +355,6 @@ impl PdfReaderApp {
             // 注意仍然要跑 `apply_and_pump` —— 它负责 `pump`，瓦片加载得以继续。
             self.commands.clear();
         }
-        // 布局切换（纵向/横向）：拿到 &mut session 才能替换布局实现
-        if let Some(horizontal) = self.pending_layout.take() {
-            if horizontal {
-                session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
-            } else {
-                session.set_layout(Box::new(pdfcore::layout::VerticalLayout));
-            }
-            session.handle(ViewerCommand::RequestVisible, &mut self.events);
-        }
         self.apply_and_pump(&ctx, &mut session);
         let after_input = frame_start.elapsed();
 
@@ -400,6 +391,7 @@ impl PdfReaderApp {
                 _ => {}
             }
         }
+        let previous_scroll_mode = self.horizontal_scroll;
         self.draw_toolbar(ui, &session);
         self.draw_message_log(ui);
         // F11 切换全屏
@@ -438,6 +430,12 @@ impl PdfReaderApp {
             }
         }
 
+        // 工具栏在本帧才收到选择。绘制结束后立即重排，再保存新布局的锚点。
+        let layout_requested = self.pending_layout.take();
+        if let Some(horizontal) = layout_requested {
+            self.apply_document_layout(&mut session, horizontal);
+            ctx.request_repaint();
+        }
         let pending = if previewing {
             // 预览窗口内**不请求渲染**：把这一串中间比例的钱省下来，只画最终那一次。
             // 同波段和独立预览任务可以继续，静默期结束时统一取回剩余结果。
@@ -448,6 +446,9 @@ impl PdfReaderApp {
             session.pending_renders()
         };
         self.session = Some(session);
+        if layout_requested.is_some() || previous_scroll_mode != self.horizontal_scroll {
+            self.remember_document_view();
+        }
 
         // 预览窗口结束后必须自己醒一次，去请求最终比例的渲染
         if previewing {
@@ -463,7 +464,7 @@ impl PdfReaderApp {
         self.draw_edit_dialogs(&ctx);
         self.draw_external_link_dialog(&ctx);
         // 样式/视图改动不抢在拖动中写盘：指针空闲时再落一次。
-        // 这里**不要**再 remember_document_view：刚打开新文档时视图还在等两帧恢复，
+        // 这里不要无条件调用 remember_document_view：刚打开新文档时视图还在等两帧恢复，
         // 此时记下来会把"第 1 页"写进设置，反而把上次位置覆盖掉。
         if self.settings_dirty && !ctx.input(|input| input.pointer.any_down()) {
             self.flush_settings(Some(&ctx));

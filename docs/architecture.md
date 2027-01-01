@@ -102,20 +102,24 @@
 ### 4.1 打开文档
 
 ```text
-open / reopen_after_save → PreparedDocument::read
+open / reopen_saved → prepare_document → PreparedDocument::read
    → 创建候选会话，检查页数，构建 PDF 对象索引，读取同名 JSON
    → 停止旧会话的搜索并等待渲染空闲，读回注释，归一化页面坐标
    → Open 构建导航和笔记，AfterSave 核对页数、注释和本次写入的 JSON
    → install_document 提交会话，更新对象号、阅读位置、文档标识和保存点
 ```
 
-[`prepare.rs`](../crates/app/src/app/document/prepare.rs) 负责所有可失败的加载和校验步骤。原生注释接口调用前，
+[`operation.rs`](../crates/app/src/operation.rs) 用同一组阶段驱动可选通知、[本地计时](diagnostics.md#文档操作计时)和测试基准。接收方断开不影响保存。当前执行仍为同步。[`PdfiumBackend::load_shared`](../crates/backend-pdfium/src/backend.rs) 先打开快照取得页数和权限，`LoadedPdf::scan` 再采集几何与原生导航。两步共用同一 PDFium 文档，保留独立的页面数据获取入口。当前所有路径均从 PDF 采集，不读写磁盘解析缓存。
+
+[`save/pdf.rs`](../crates/app/src/app/save/pdf.rs) 将编辑提取为自有数据，暂存、子进程写回和增量验证不借用窗口。写回重开用原件的几何快照作比较，身份核验通过后才安装会话。安装仍在提交事务内，重开失败沿原路径回滚。
+
+[`prepare.rs`](../crates/app/src/app/document/prepare.rs) 通过回调协调旧会话，候选文档不直接持有旧会话或搜索状态。原生注释接口调用前，
 旧会话先断开搜索结果通道并等待搜索线程退出，再取消在途渲染并等待渲染线程空闲。前台记录已接收的页数，保留已有命中和当前序号。校验失败或取消打开后，旧搜索栏从首个未接收的页面继续。队列中尚未接收的页面会重新搜索。
 [`transition.rs`](../crates/app/src/app/document/transition.rs) 在安装新会话时集中处理交互、正式浮窗、搜索和历史。仅原地写 JSON 不重建会话。
 [`notes.rs`](../crates/app/src/app/document/notes.rs) 在普通打开时建立导航、链接和预览索引。
 保存重开保留内存中的预览、引用点和链接，防止目标目录中未参与保存的 JSON 替换笔记。
 [`annotations.rs`](../crates/app/src/app/document/annotations.rs) 负责读回配对和历史对象号更新。
-[`reading.rs`](../crates/app/src/app/document/reading.rs) 管理按文件记录的页码、缩放、滚动锚点和布局方向。
+[`reading.rs`](../crates/app/src/app/document/reading.rs) 管理按文件记录的页码、缩放、滚动锚点、布局方向和滚轮方向。
 
 ### 4.2 每帧（UI 线程）
 
@@ -354,7 +358,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-94 | 画布注释菜单省略「跳到位置」，侧栏和讨论串保留定位。各入口的操作按钮左对齐并占满菜单行 | `canvas_annotation_menu_omits_jump_and_accepts_click_at_right_edge`、`annotation_menu_shows_the_reason_on_the_disabled_action_only` |
 | INV-95 | [注释侧栏](../crates/app/src/app/sidebar/annotation_columns.rs)按整份文档实际状态的最大文字宽度留列，整列同步切换图标。筛选、折叠和缩进不改变模式，无状态行不留位。读回及增删注释时清空列信息缓存 | `annotation_columns_align_in_both_views_and_keep_the_menu_clear`、`annotation_status_switches_together_after_replies_and_undo` |
 | INV-96 | [版本判断](../crates/backend-pdfium/src/pdf_index/version.rs)与注释索引共用同一快照和交叉引用链。只有当前根目录顶层的有效版本声明可以提升文件头版本。单页配对与读回保护独立生效 | `version_and_pages_use_one_current_directory`、`invalid_or_unrelated_version_cannot_raise_the_header`、`version_inside_a_flate_object_stream_follows_its_xref` |
-| INV-97 | [加载计时](../crates/app/src/app/load_benchmark.rs)仅在显式运行的测试中采集。两版各自调用配套写回程序，单独记录 Linux 父线程耗时与子进程 CPU，同轮先求差再统计 | `loading_cpu_counters_are_interval_deltas`、[对照脚本测试](../scripts/test_measure_loading.py) |
+| INV-97 | [基准测试的 CPU 计时](../crates/app/src/app/load_benchmark.rs)仅在显式运行的测试中采集。两版各自调用配套写回程序，单独记录 Linux 父线程耗时与子进程 CPU，同轮先求差再统计 | `loading_cpu_counters_are_interval_deltas`、[对照脚本测试](../scripts/test_measure_loading.py) |
 | INV-98 | [注释集合](../crates/pdfcore/src/annotation.rs)的 ID 索引与添加顺序同步。侧栏只复用同一视图、筛选与展开状态下的行，编辑、撤销、重做和读回后失效 | `store_index_survives_shift_duplicate_restore_and_clear`、`long_thread_jumps_remeasure_the_destination_and_filter_tracks_undo` |
 | INV-99 | [长串浮窗](../crates/app/src/app/floats/thread.rs)屏幕外高度只作占位，实际正文、权限和交互按当前 ID 绘制。跳转前测量目标附近。历史裁剪不删除现存或可恢复的父子关系 | `scrolling_moves_the_visible_rows_in_both_lists`、`evicted_and_abandoned_replies_release_only_unreachable_edges`、`same_save_branches_survive_undo_save_redo_and_compaction` |
 | INV-100 | [非高亮不透明度实验](annotation-restyle.md#非高亮注释的五档不透明度)使用现有权限和正式写回链路。外观字段、应用绘图指令和第三方渲染分别验证 | `non_highlight_opacity_roundtrip`、`non_highlight_opacity_reaches_canvas_shapes`、[样式检查脚本](../scripts/check-annotation-restyle.py) |
@@ -365,6 +369,8 @@ app::compact::run_child → app --compact <in> <out>
 | INV-105 | 加密或检测到签名的文档从打开起禁止 PDF 注释编辑，重号条目不触发自动修复。正常文档不继承限制 | `encrypted_pdf_rejects_annotation_edits_before_save`、`signed_pdf_rejects_annotation_edits_before_save` |
 | INV-106 | 加密文档只写独立 JSON。仅在用户已确认本次明文写入或已明确关闭提示时允许提交。PDF 字节、加密状态和注释不变，取消或失败不消耗提示 | `encrypted_previews_persist_after_consent_without_modifying_pdf`、`encrypted_first_save_on_switch_warns_and_remembers_only_after_success`、`encrypted_migration_relink_and_rebuild_require_plaintext_consent`、`signed_pdf_still_saves_independent_previews` |
 | INV-107 | 打开后端时按页序共用一个页句柄采集几何与链接。空链接页保留下标，热区按来源页的渲染盒原点归一化，保留原始旋转与目标页。原生注释读回仍独立核验 | `linked_pages_keep_source_geometry_and_forward_and_backward_targets`、`linked_pages.json`、`document_loading` |
+| INV-108 | 加载候选文档不提前替换当前会话。阶段通知只包含枚举，计时默认关闭，接收方退出不影响读写。真实页面内容首次绘制与同步操作分别计时 | `preparing_a_candidate_reports_stages_without_installing_it`、`document_timing_is_opt_in_and_covers_open_write_and_first_content`、`disabled_timing_still_notifies_and_disconnect_is_harmless` |
+| INV-109 | 排版和滚轮方向按路径独立记忆。切换排版后不套用旧布局的待恢复坐标。更改阅读偏好不置脏 PDF 或笔记 | `legacy_wheel_setting_only_fills_missing_document_fields`、`layout_choice_is_written_for_one_file_before_closing_and_survives_restart`、`changing_layout_during_restore_discards_only_the_old_axes` |
 
 ## 9. 架构层面的已知限制
 

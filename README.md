@@ -312,9 +312,9 @@ cargo run -p app -- --compact in.pdf out.pdf
 
 - 窗口大小/侧栏宽度/主题（浅色/深色）；
 - 注释默认颜色/透明度/线宽；
-- 每文件阅读状态：页码、缩放、锚点、横向排版；
+- 每文件阅读状态包括页码、缩放、锚点、排版方向和独立的「横向滚动」开关。
 - 最近文件；
-- 顶栏开关：链接框、引用点、标注、Markdown、hover MD、Pin 悬浮响应、横向滚动；
+- 顶栏开关：链接框、引用点、标注、Markdown、hover MD、Pin 悬浮响应；
 - 原地保存前备份。
 
 逐项字段见 [docs/persistence.md](docs/persistence.md)。
@@ -380,6 +380,7 @@ cargo run -p app -- --replay "$work/tiling_800.json" --timing
 | 变量 | 作用 |
 | --- | --- |
 | `PDFIUM_PATH` | 指定 PDFium 库文件或所在目录 |
+| `PDF_READER_TIMING=1` | [本地文档计时](docs/diagnostics.md#文档操作计时)，记录打开、保存、另存为和首次画出页面内容的耗时 |
 | `PDF_READER_DIAGNOSE=1` | 运行期诊断（贴图/画法/波段/纹理与位图占用） |
 | `PDF_READER_TILE_BORDERS=1` | 给瓦片画红边（默认关；调试分块错位） |
 | `PDF_READER_TEXTURE_BUDGET_MB` | GPU 纹理预算（默认 256 MiB，软上限） |

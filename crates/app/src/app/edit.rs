@@ -460,10 +460,10 @@ impl PdfReaderApp {
 
     /// 把设置写到磁盘（`settings_path == None` 时什么也不做：回放/测试不碰用户配置）。
     pub(super) fn flush_settings(&mut self, ctx: Option<&egui::Context>) {
-        if self.settings_path.is_none() {
+        let Some(path) = self.settings_path.as_deref() else {
             self.settings_dirty = false;
             return;
-        }
+        };
         if let Some(ctx) = ctx {
             if let Some(rect) = ctx.input(|input| input.viewport().inner_rect) {
                 if rect.width() > 1.0 && rect.height() > 1.0 {
@@ -472,7 +472,7 @@ impl PdfReaderApp {
             }
         }
         self.settings.ui.sidebar_width = self.sidebar_width;
-        if let Err(error) = self.settings.save() {
+        if let Err(error) = self.settings.save_to(path) {
             eprintln!("[settings] 保存失败：{error}");
         }
         self.settings_dirty = false;
@@ -503,7 +503,6 @@ impl PdfReaderApp {
             window_size: self.settings.ui.window_size,
             sidebar_width: self.settings.ui.sidebar_width,
             pin_hover_enabled: self.pin_hover_enabled,
-            horizontal_scroll: self.horizontal_scroll,
             show_links: self.show_links,
             show_dest_points: self.show_dest_points,
             show_annotations: self.show_annotations,

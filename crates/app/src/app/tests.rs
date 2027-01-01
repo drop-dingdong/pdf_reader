@@ -387,7 +387,7 @@ mod annotation_body_tests {
             }],
             ..Default::default()
         };
-        PdfReaderApp::normalize_readback_geometry(&mut readback, &[Point::new(36.0, 36.0)]);
+        document::normalize_readback_geometry(&mut readback, &[Point::new(36.0, 36.0)]);
         let quad = readback.annotations[0].kind.quads()[0];
         assert!((quad.x - 143.0).abs() < 0.01);
         assert!((quad.y - 536.0).abs() < 0.01);

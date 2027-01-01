@@ -123,3 +123,75 @@ fn script_json_parses_actions() {
         "未知动作应报错"
     );
 }
+
+#[test]
+fn document_timing_is_opt_in_and_covers_open_write_and_first_content() {
+    if !backend_available() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("reader-timing-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let script = dir.join("probe.json");
+    std::fs::write(
+        &script,
+        r#"{"name":"timing","pdf":"private-title.pdf","actions":[
+        {"id":"wait","op":"wait","frames":12},
+        {"id":"ink","op":"seed_ink","page":0,"count":1},
+        {"id":"save","op":"save"},
+        {"id":"after","op":"wait","frames":12}
+    ]}"#,
+    )
+    .unwrap();
+    for enabled in [false, true] {
+        let pdf = dir.join("private-title.pdf");
+        std::fs::write(&pdf, backend_pdfium::fixtures::many_page_pdf(3, 595., 842.)).unwrap();
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_app"));
+        cmd.arg("--replay")
+            .arg(&script)
+            .env_remove("PDF_READER_TIMING")
+            .env_remove("PDF_READER_WRITEBACK_EXE");
+        if enabled {
+            cmd.env("PDF_READER_TIMING", "1");
+        }
+        let output = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let lines: Vec<_> = stderr
+            .lines()
+            .filter(|l| l.starts_with("[timing]"))
+            .collect();
+        if !enabled {
+            assert!(lines.is_empty());
+            continue;
+        }
+        assert!(lines
+            .iter()
+            .all(|l| !l.contains("private-title") && !l.contains("pdf_reader")));
+        for action in ["Open", "Save"] {
+            let prefix = format!("[timing] op={action} ");
+            let rows: Vec<_> = lines.iter().filter(|l| l.starts_with(&prefix)).collect();
+            assert_eq!(rows.len(), 2, "{lines:?}");
+            let summary = rows[0];
+            assert!(summary.contains("status=Ok") && summary.contains("pages=3"));
+            for key in [
+                "Pdfium_ms",
+                "PageScan_ms",
+                "Index_ms",
+                "Readback_ms",
+                "MatchIndex_ms",
+                "Install_ms",
+            ] {
+                assert!(summary.contains(key), "{summary}");
+            }
+            if action == "Save" {
+                assert!(
+                    summary.contains("annotations=1")
+                        && summary.contains("Writer_ms")
+                        && summary.contains("Smoke_ms")
+                );
+            }
+            assert!(rows[1].contains("first_content_ms=") && rows[1].contains("after_install_ms="));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

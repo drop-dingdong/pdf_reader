@@ -142,17 +142,17 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
 | 打开 PDF | 读 `<pdf>.json` → `migrate` → 用存档的链接**替换** `NavigationIndex.links_by_page`、覆盖被引用点的 `rect/body/scale`、重建 `custom_previews`（初始缓存为空，按需生成） |
 | 「保存」 | 数据脏时把当前内存数据写成 JSON（写 `CURRENT_VERSION`），成功后 `data_dirty = false` |
 | 置脏 | 改矩形/重截图/新建/删除/改题目/改正文/浮窗尺寸真的变化（带容差）/存档迁移 |
-| 切换文档 | 先清理 UI 与自定义数据，**再**读新文档的存档（顺序错会导致数据丢失） |
+| 切换文档 | 先验证候选文档及其存档，确认切换后记录旧阅读状态、清理旧交互并安装新会话 |
 
 ## 6. 用户设置（`settings.json`）
 
-与 PDF 无关的"使用者习惯"，**全局一份**：
+同一份设置文件保存全局习惯和按文件路径区分的阅读记录。
 
 ```json
 {
  "version": 1,
  "ui": { "window_size": [1100, 900], "sidebar_width": 260,
-     "pin_hover_enabled": true, "horizontal_scroll": false,
+     "pin_hover_enabled": true,
      "show_links": false, "show_dest_points": false, "show_annotations": true,
      "markdown_floats": false, "hover_preview_markdown": false },
  "save": { "backup_in_place": false },
@@ -162,7 +162,7 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
  },
  "documents": [
   { "path": "/data/a.pdf", "page": 3, "zoom": 1.25, "anchor": [0.0, 412.5],
-   "horizontal": false, "opened_at": 1762000000 }
+   "horizontal": false, "horizontal_scroll": false, "opened_at": 1762000000 }
  ]
 }
 ```
@@ -170,7 +170,7 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
 | 字段 | 含义 |
 | --- | --- |
 | `ui.window_size` / `sidebar_width` | 窗口与侧栏尺寸（逻辑像素）；只在**已有设置文件**时用于恢复窗口大小 |
-| `ui.pin_hover_enabled` / `horizontal_scroll` | 顶栏两个开关的持久化值 |
+| `ui.pin_hover_enabled` | 顶栏 Pin 悬浮响应开关 |
 | `ui.show_links` / `show_dest_points` / `show_annotations` | 引用显示样式（链接框 / 引用点 / 标注）的持久化值 |
 | `ui.markdown_floats` | 文字浮窗是否默认按 Markdown 渲染（顶栏「Markdown」，默认 `false`；只影响显示，不改源文本/`.json`） |
 | `ui.hover_preview_markdown` | 侧栏 hover 临时预览是否也按 Markdown 渲染（顶栏「hover MD」，默认 `false`；会触发公式/图片 owner 渲染） |
@@ -179,6 +179,7 @@ v3 不再写 `custom_images` / `custom_texts`，也不使用 `order` 字段；
 | `save.backup_in_place` | 原地保存前是否留一份 `.bak`（默认 `false`，文件菜单可切换） |
 | `annotation_defaults` | 新注释的默认样式（颜色、高亮透明度、墨迹线宽） |
 | `documents` | **每个文件一份**的阅读状态，同时充当"最近文件"（最多 12 条，按 `opened_at` 降序；文件菜单 →「最近打开」展示前 8 条） |
+| `documents[].horizontal` / `documents[].horizontal_scroll` | 分别表示页面横排和横向滚动。旧记录缺少滚轮字段时继承旧的 `ui.horizontal_scroll`，下次写入时迁移。未记录的路径两项均为 `false` |
 | `documents[].anchor` | ▲2026-11-01 **页面锚点**：视口左上角在内容空间的坐标 `[x, y]`（内容空间与缩放/排版一起保存，所以能回到原位置）；旧文件缺这个字段就只按页码恢复 |
 
 规则：

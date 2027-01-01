@@ -96,3 +96,124 @@ fn notes_pdf_copy_and_manual_open_keep_only_the_expected_state() {
     assert_eq!(app.custom_previews[0].text.as_deref(), Some("A"));
     assert_eq!(app.annotations.len(), 1);
 }
+
+#[test]
+fn layout_choice_is_written_for_one_file_before_closing_and_survives_restart() {
+    use crate::app::test_support::click;
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let b = dir.0.join("same-bytes.pdf");
+    fs::copy(&a, &b).unwrap();
+    let settings = dir.0.join("settings.json");
+    let mut app = reader();
+    app.settings_path = Some(settings.clone());
+    app.open(&a, None);
+    let ctx = egui::Context::default();
+    click(&mut app, &ctx, "纵向");
+    click(&mut app, &ctx, "横向");
+    let assert_layout = |app: &PdfReaderApp, horizontal: bool| {
+        let pages = &app.session.as_ref().unwrap().layout().placements;
+        assert_eq!(pages[1].rect.x > pages[0].rect.x, horizontal);
+        assert_eq!(app.horizontal_layout, horizontal);
+        assert!(!app.is_dirty());
+    };
+    assert_layout(&app, true);
+    assert!(!app.horizontal_scroll);
+    click(&mut app, &ctx, "横向滚动");
+    assert!(app.horizontal_scroll);
+    let (saved, warning) = crate::settings::load_from(&settings);
+    assert!(warning.is_none());
+    assert!(saved.document(&settings_key(&a)).unwrap().horizontal);
+    assert!(saved.document(&settings_key(&a)).unwrap().horizontal_scroll);
+    app.open(&b, None);
+    assert_layout(&app, false);
+    assert!(!app.horizontal_scroll);
+    click(&mut app, &ctx, "横向滚动");
+    assert!(app.horizontal_scroll);
+    assert_layout(&app, false);
+    click(&mut app, &ctx, "横向滚动");
+    app.open(&a, None);
+    assert_layout(&app, true);
+    drop(app);
+    let mut fresh = reader();
+    fresh.settings = saved;
+    fresh.open(&a, None);
+    assert_layout(&fresh, true);
+    assert!(fresh.horizontal_scroll);
+    fresh.open(&b, None);
+    assert_layout(&fresh, false);
+    assert!(!fresh.horizontal_scroll);
+    assert!(!persist::sidecar_path(&a).exists());
+}
+
+#[test]
+fn changing_layout_during_restore_discards_only_the_old_axes() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let path = Sample::A4.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.settings
+        .remember_document(crate::settings::DocumentState {
+            path: settings_key(&path),
+            page: 2,
+            zoom: 1.75,
+            horizontal: false,
+            horizontal_scroll: false,
+            anchor: Some([10., 3000.]),
+            opened_at: 1,
+        });
+    app.open(&path, None);
+    let mut session = app.session.take().unwrap();
+    app.apply_document_layout(&mut session, true);
+    app.session = Some(session);
+    app.remember_document_view();
+    let state = app.settings.document(&settings_key(&path)).unwrap();
+    assert!(state.horizontal);
+    assert_eq!((state.page, state.zoom, state.anchor), (2, 1.75, None));
+}
+
+#[test]
+fn preparing_a_candidate_reports_stages_without_installing_it() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() {
+        return;
+    }
+    let dir = Scratch::new();
+    let a = Sample::A4.write(&dir.0).unwrap();
+    let b = Sample::Rotated.write(&dir.0).unwrap();
+    let mut app = reader();
+    app.open(&a, None);
+    let token = app.document_load_token;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut op = Operation::new(DocumentAction::Open, Some(tx));
+    let candidate = app
+        .prepare_document(&b, LoadRequest::Open { password: None }, &mut op)
+        .unwrap();
+    assert_eq!(candidate.session.page_count(), 2);
+    assert_eq!(app.document_load_token, token);
+    assert_eq!(app.document_path.as_ref(), Some(&a));
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        [
+            Stage::Source,
+            Stage::Pdfium,
+            Stage::PageScan,
+            Stage::Session,
+            Stage::Index,
+            Stage::Sidecar,
+            Stage::SearchWait,
+            Stage::RenderWait,
+            Stage::Readback,
+            Stage::MatchIndex,
+            Stage::Validate,
+            Stage::Verify
+        ]
+    );
+}

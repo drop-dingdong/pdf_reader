@@ -4,7 +4,7 @@
 //!
 //! * **全局一份**：窗口尺寸、侧栏宽度、注释默认样式（颜色/透明度/墨迹线宽）——
 //!   这些是"使用者习惯"，与具体文件无关；
-//! * **每个文件一份**：页码、缩放、横/纵排——这些是"上次看到哪"。
+//! * **每个文件一份**：页码、缩放、横/纵排与滚轮方向——这些是"上次看到哪"。
 //!
 //! 同一个列表兼作"最近文件"：`documents[0]` 就是最近打开的文件，最多 [`RECENT_LIMIT`] 条。
 //! 这样不需要单独维护 `recent` 与"阅读状态"两份可能互相矛盾的数据。
@@ -59,8 +59,6 @@ pub struct UiSettings {
     pub sidebar_width: f32,
     /// 顶栏「Pin悬浮响应」开关。
     pub pin_hover_enabled: bool,
-    /// 顶栏「横向滚动」开关。
-    pub horizontal_scroll: bool,
     /// 引用显示：链接框。
     pub show_links: bool,
     /// 引用显示：引用点。
@@ -83,7 +81,6 @@ impl Default for UiSettings {
             window_size: [1100.0, 900.0],
             sidebar_width: 260.0,
             pin_hover_enabled: true,
-            horizontal_scroll: false,
             show_links: false,
             show_dest_points: false,
             show_annotations: true,
@@ -118,6 +115,8 @@ pub struct DocumentState {
     pub anchor: Option<[f32; 2]>,
     /// 是否横向排版。
     pub horizontal: bool,
+    /// 将纵向滚轮输入用于横向滚动，独立于该文件的排版方向。
+    pub horizontal_scroll: bool,
     /// 最近一次打开的时间（Unix 秒，排序/淘汰用）。
     pub opened_at: i64,
 }
@@ -153,12 +152,11 @@ impl Settings {
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\n  \"version\": 1,\n");
         out.push_str(&format!(
-            "  \"ui\": {{ \"window_size\": [{:.0}, {:.0}], \"sidebar_width\": {:.0},              \"pin_hover_enabled\": {}, \"horizontal_scroll\": {}, \"show_links\": {},              \"show_dest_points\": {}, \"show_annotations\": {}, \"markdown_floats\": {},              \"hover_preview_markdown\": {},              \"allow_external_annotation_links\": {},              \"dark_mode\": {} }},\n",
+            "  \"ui\": {{ \"window_size\": [{:.0}, {:.0}], \"sidebar_width\": {:.0},              \"pin_hover_enabled\": {}, \"show_links\": {},              \"show_dest_points\": {}, \"show_annotations\": {}, \"markdown_floats\": {},              \"hover_preview_markdown\": {},              \"allow_external_annotation_links\": {},              \"dark_mode\": {} }},\n",
             self.ui.window_size[0],
             self.ui.window_size[1],
             self.ui.sidebar_width,
             self.ui.pin_hover_enabled,
-            self.ui.horizontal_scroll,
             self.ui.show_links,
             self.ui.show_dest_points,
             self.ui.show_annotations,
@@ -198,7 +196,7 @@ impl Settings {
                 out.push(',');
             }
             out.push_str(&format!(
-                "\n    {{ \"path\": {}, \"page\": {}, \"zoom\": {:.3}{}, \"horizontal\": {}, \"opened_at\": {} }}",
+                "\n    {{ \"path\": {}, \"page\": {}, \"zoom\": {:.3}{}, \"horizontal\": {}, \"horizontal_scroll\": {}, \"opened_at\": {} }}",
                 quote(&document.path.to_string_lossy()),
                 document.page,
                 document.zoom,
@@ -207,6 +205,7 @@ impl Settings {
                     .map(|anchor| format!(", \"anchor\": [{:.2}, {:.2}]", anchor[0], anchor[1]))
                     .unwrap_or_default(),
                 document.horizontal,
+                document.horizontal_scroll,
                 document.opened_at
             ));
         }
@@ -223,6 +222,8 @@ impl Settings {
         };
         let root = root.as_slice();
         let mut settings = Settings::default();
+        // 老版的全局开关只迁移到已有阅读记录，首次打开的文件用默认值。
+        let mut legacy_scroll = false;
         if let Some(ui) = root.field("ui").and_then(|value| value.as_object()) {
             if let Some(size) = ui.field("window_size").and_then(|value| value.as_array()) {
                 let numbers: Vec<f32> = size.iter().filter_map(|value| value.as_number()).collect();
@@ -243,7 +244,7 @@ impl Settings {
                 .field("pin_hover_enabled")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true);
-            settings.ui.horizontal_scroll = ui
+            legacy_scroll = ui
                 .field("horizontal_scroll")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false);
@@ -347,6 +348,10 @@ impl Settings {
                     .field("horizontal")
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
+                let horizontal_scroll = object
+                    .field("horizontal_scroll")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(legacy_scroll);
                 let opened_at = object
                     .field("opened_at")
                     .and_then(|value| value.as_i64())
@@ -357,6 +362,7 @@ impl Settings {
                     zoom: clamp(zoom, 0.1, 10.0),
                     anchor,
                     horizontal,
+                    horizontal_scroll,
                     opened_at,
                 });
             }
@@ -400,7 +406,7 @@ impl Settings {
         self.save_to(&path)
     }
 
-    /// 写到指定路径（测试用）。
+    /// 写到当前实例选定的设置路径。
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -518,9 +524,30 @@ mod tests {
             zoom: 1.25,
             anchor: Some([10.0, 20.0]),
             horizontal: true,
+            horizontal_scroll: true,
             opened_at: 1_700_000_000,
         });
         settings
+    }
+
+    #[test]
+    fn legacy_wheel_setting_only_fills_missing_document_fields() {
+        let saved = Settings::from_json(
+            r#"{"ui":{"horizontal_scroll":true},"documents":[
+            {"path":"a.pdf","horizontal":false},
+            {"path":"b.pdf","horizontal":true,"horizontal_scroll":false}
+        ]}"#,
+        )
+        .unwrap();
+        let a = saved.document(Path::new("a.pdf")).unwrap();
+        let b = saved.document(Path::new("b.pdf")).unwrap();
+        assert!(!a.horizontal && a.horizontal_scroll);
+        assert!(b.horizontal && !b.horizontal_scroll);
+        let text = saved.to_json();
+        assert_eq!(text.matches("horizontal_scroll").count(), 2);
+        assert_eq!(Settings::from_json(&text).unwrap(), saved);
+        let old = Settings::from_json(r#"{"documents":[{"path":"a.pdf"}]}"#).unwrap();
+        assert!(!old.documents[0].horizontal_scroll);
     }
 
     #[test]
@@ -535,7 +562,6 @@ mod tests {
     fn ui_toggles_and_backup_round_trip() {
         let mut settings = sample();
         settings.ui.pin_hover_enabled = false;
-        settings.ui.horizontal_scroll = true;
         settings.ui.show_links = true;
         settings.ui.show_dest_points = true;
         settings.ui.show_annotations = false;
@@ -547,7 +573,6 @@ mod tests {
         settings.save.skip_plaintext_warning = true;
         let parsed = Settings::from_json(&settings.to_json()).expect("应能解析");
         assert!(!parsed.ui.pin_hover_enabled);
-        assert!(parsed.ui.horizontal_scroll);
         assert!(parsed.ui.show_links);
         assert!(parsed.ui.show_dest_points);
         assert!(!parsed.ui.show_annotations);
@@ -613,6 +638,7 @@ mod tests {
                 zoom: 1.0,
                 anchor: None,
                 horizontal: false,
+                horizontal_scroll: false,
                 opened_at: index,
             });
         }
@@ -630,6 +656,7 @@ mod tests {
             zoom: 1.0,
             anchor: None,
             horizontal: false,
+            horizontal_scroll: false,
             opened_at: 10,
         };
         settings.remember_document(state.clone());

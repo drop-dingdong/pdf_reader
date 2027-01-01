@@ -5,7 +5,7 @@
 
 ## 0. 输出去处
 
-所有运行期诊断都经过 [`Diagnostics`](../crates/app/src/diag.rs)：
+常规渲染诊断经过 [`Diagnostics`](../crates/app/src/diag.rs)：
 
 * 正常运行时按 `PDF_READER_DIAGNOSE` 决定是否写 **stderr**；
 * 回放模式（`--replay`）强制打开并**收集到内存**，按动作分组写进 JSONL（见
@@ -17,7 +17,8 @@
 
 | 环境变量 | 作用 | 默认 |
 | --- | --- | --- |
-| `PDF_READER_DIAGNOSE=1` | 打开全部运行期诊断（下文所有前缀） | 关 |
+| `PDF_READER_TIMING=1` | 独立输出文档阶段耗时到 stderr，前缀为 `[timing]` | 关 |
+| `PDF_READER_DIAGNOSE=1` | 打开常规渲染诊断 | 关 |
 | `PDF_READER_TILE_BORDERS=1`（或 `true`） | 给每块瓦片描 2px 红线，便于肉眼分辨块范围与接缝 | 关 |
 | `PDFIUM_PATH` | 指定 PDFium 动态库（见 [`../crates/backend-pdfium/README.md`](../crates/backend-pdfium/README.md)） | 自动查找 |
 | `CHECK_PDF_FILE` | 只要存在，就在每次保存替换目标前，把暂存 PDF 复制到系统临时目录并调用 `qpdf --check`；qpdf 缺失只记录跳过，检查失败则不替换 | 关 |
@@ -137,3 +138,31 @@ p9 画法=瓦片 块=18/18 网格=16 渲染比例=10.486 等待=187ms 预览=Who
 * 输出是 `eprintln!`，没有级别、没有落地文件、没有"上一次手势的完整轨迹"（拖动过程中看不了）。
 * 前缀与字段是多年迭代长出来的，不同前缀的命名风格不统一（`页=` 与 `pN` 混用）。
 * 没有结构化断言：只能人眼比对，无法进 CI。
+
+## 文档操作计时
+
+Linux 下可用下列命令测量自己的 PDF。建议用工作副本，首次打开、添加一笔墨迹后原地保存、另存为后分别等到页面重新显示。保存时仍执行正常的写入和核验。
+
+```bash
+PDF_READER_TIMING=1 cargo run -p app -- "/path/to/book.pdf"
+```
+
+[计时模块](../crates/app/src/operation.rs)只在环境变量为 `1` 时采样。每次同步调用结束时输出一行 `[timing]`，时间单位为毫秒。需要分享时只复制这个前缀的行。它们只包含固定的操作、状态、阶段名称、耗时以及已取得的页数和注释数。其他终端输出（例如 Cargo 启动命令、拖放或打开失败信息）可能包含文件路径。
+
+- `op` 可为 `Open`、`Save`、`SaveAs` 或 `Notes`（仅 JSON）。按实际写入方案分类，确认保存到原路径归原地保存。无改动时的保存返回 `Unchanged`。
+- `status` 为 `Ok`、`Failed`、`Password`、`Relink` 或 `Unchanged`。打开成功包含允许只读降级的情形。口令与重新关联提示在等待用户前结束本次计时。失败时保留已执行的阶段，进入回滚会记录 `Rollback_ms`。
+- `total_ms` 从本次操作开始到返回，排除编译、进程启动、用户选择文件和对话框等待。计时使用单调时钟，包含线程等待和 I/O。阶段只记录实际经过的部分。写回重开与保存共用一条记录。
+- 安装新会话后，首次在画布可见区域向 egui 提交整页纹理、瓦片或预览时另记一行。`first_content_ms` 从本次操作开始，`after_install_ms` 从安装完成开始。两项包含关系，不能加到 `total_ms` 上。白纸占位不计，统计值不保证最终清晰度、阅读位置恢复完毕或 GPU 已显示。新会话替换尚未绘制的会话时，旧计时随之清除。只保存 JSON 沿用原会话。
+
+| 阶段（字段后缀均为 `_ms`） | 包含的工作 |
+| --- | --- |
+| `Prepare`、`SourceNotes`、`Snapshot` | 保存前检查与加锁、暂存原件笔记、提取编辑与准备 PDF 临时副本 |
+| `Writer`、`Smoke`、`Incremental` | 等待写回子进程、暂存 PDF 重开与单页试渲染、读取输出与增量核验。纯复制可跳过 |
+| `PrepareFiles`、`Commit`、`Rollback` | 目标 JSON 及可选 qpdf 检查、备份与替换、失败时反序恢复 |
+| `Source`、`Pdfium`、`PageScan` | 读取或复用快照、载入 PDFium 文档及基本信息、逐页采集几何和链接并建立大纲 |
+| `Session`、`Index`、`Sidecar` | 创建候选会话和布局、解析 PDF 版本及注释对象索引、读取自定义数据并核对保存条件 |
+| `SearchWait`、`RenderWait` | 旧文档搜索与渲染任务退出或空闲前的显式等待 |
+| `Readback`、`MatchIndex`、`Validate` | 原生注释读取、核对对象索引、归一化坐标等处理 |
+| `Verify`、`Identity`、`Install` | 复核磁盘文件、写回后的注释身份核验、切换会话并恢复状态 |
+
+对照旧的[测试基准](testing.md#15-文档打开切换与保存后重开)时，`backend` 包含 `Pdfium` 和 `PageScan`，`readback` 包含 `Readback` 和 `MatchIndex`。基准的原始数据以微秒为单位。

@@ -44,13 +44,15 @@ impl SharedDocument {
         }
         .map_err(to_core_error)?;
 
-        Self::from_document(document)
+        let info = collect_info(&document, document.pages().len() as u32);
+        Self::from_document(document, info)
     }
 
-    pub(crate) fn from_document(document: PdfDocument<'static>) -> Result<Self> {
-        let page_count = document.pages().len() as u32;
-        let (geometries, navigation) = collect_pages(&document, page_count)?;
-        let info = collect_info(&document, page_count);
+    pub(crate) fn from_document(
+        document: PdfDocument<'static>,
+        info: DocumentInfo,
+    ) -> Result<Self> {
+        let (geometries, navigation) = collect_pages(&document, info.page_count)?;
 
         Ok(Self {
             document,
@@ -159,7 +161,7 @@ fn page_links(page: &PdfPage<'_>, origin: Point) -> Vec<Link> {
     links
 }
 
-fn collect_info(document: &PdfDocument<'static>, page_count: u32) -> DocumentInfo {
+pub(crate) fn collect_info(document: &PdfDocument<'static>, page_count: u32) -> DocumentInfo {
     let metadata = document.metadata();
     let tag =
         |kind: PdfDocumentMetadataTagType| metadata.get(kind).map(|tag| tag.value().to_string());

@@ -29,6 +29,7 @@ fn rapid_switch_keeps_each_files_position_and_drops_stale_work() {
             page: 2,
             zoom: 1.75,
             horizontal: true,
+            horizontal_scroll: true,
             anchor: Some([1540.0, 0.0]),
             opened_at: 1,
         });
@@ -183,6 +184,7 @@ fn save_and_reopen_retains_preview_identity_rotation_and_undo() {
     let next = app.next_preview_id.clone();
     let token = app.document_load_token;
     app.horizontal_layout = true;
+    app.horizontal_scroll = true;
     let session = app.session.as_mut().unwrap();
     session.handle(ViewerCommand::RotateClockwise, &mut Vec::new());
     session.handle(ViewerCommand::SetZoom(1.5), &mut Vec::new());
@@ -209,6 +211,24 @@ fn save_and_reopen_retains_preview_identity_rotation_and_undo() {
     assert_eq!(app.interaction.tool(), Tool::Select);
     assert_eq!(app.settings.document(&settings_key(&a)).unwrap().zoom, 1.5);
     assert_eq!(app.document_path.as_ref(), Some(&b));
+    for path in [&a, &b] {
+        let state = app.settings.document(&settings_key(path)).unwrap();
+        assert!(state.horizontal && state.horizontal_scroll);
+    }
+    app.horizontal_scroll = false;
+    app.remember_document_view();
+    assert!(
+        app.settings
+            .document(&settings_key(&a))
+            .unwrap()
+            .horizontal_scroll
+    );
+    assert!(
+        !app.settings
+            .document(&settings_key(&b))
+            .unwrap()
+            .horizontal_scroll
+    );
     assert_eq!(app.markdown.images.len(), 1);
     assert_eq!(app.custom_previews[0].image_id, id);
     assert_eq!(app.next_preview_id, next);
@@ -276,6 +296,7 @@ fn frame_switch_replaces_queued_view_commands_before_dispatch() {
             page: 2,
             zoom: 1.5,
             horizontal: true,
+            horizontal_scroll: true,
             anchor: None,
             opened_at: 1,
         });
@@ -445,13 +466,13 @@ fn empty_page_losing_its_index_cannot_replace_the_session() {
     let pdf = Sample::A4.write(&dir.0).unwrap();
     let mut app = reader();
     app.open(&pdf, None);
-    let mut candidate = PreparedDocument::read(
-        &pdf,
-        app.session.as_mut(),
-        &mut app.search,
-        LoadRequest::Open { password: None },
-    )
-    .unwrap();
+    let mut candidate = app
+        .prepare_document(
+            &pdf,
+            LoadRequest::Open { password: None },
+            &mut Operation::new(DocumentAction::Open, None),
+        )
+        .unwrap();
     assert!(app.verify_saved_annotations(&candidate).is_ok());
     candidate.ref_pages.as_mut().unwrap()[1] = Err("计数失败".into());
     let error = app.verify_saved_annotations(&candidate).unwrap_err();
@@ -477,13 +498,13 @@ fn candidate_with_broken_reply_is_rejected_even_when_both_bodies_match() {
     .unwrap();
     let mut app = reader();
     app.open(&pdf, None);
-    let mut candidate = PreparedDocument::read(
-        &pdf,
-        app.session.as_mut(),
-        &mut app.search,
-        LoadRequest::Open { password: None },
-    )
-    .unwrap();
+    let mut candidate = app
+        .prepare_document(
+            &pdf,
+            LoadRequest::Open { password: None },
+            &mut Operation::new(DocumentAction::Open, None),
+        )
+        .unwrap();
     assert!(app.verify_saved_annotations(&candidate).is_ok());
     let entry = candidate.ref_pages.as_mut().unwrap()[0]
         .as_mut()

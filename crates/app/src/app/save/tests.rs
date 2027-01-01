@@ -9,6 +9,27 @@ use std::fs;
 
 use crate::app::test_support::{add_text_preview, reader, Scratch};
 
+fn commit(
+    files: Vec<StagedFile>,
+    source: Option<(&std::path::Path, &document::PdfSource)>,
+    reopen: impl FnOnce() -> std::result::Result<(), String>,
+) -> std::result::Result<Vec<PathBuf>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut op = Operation::new(DocumentAction::Save, Some(tx));
+    let mut failed_reopen = false;
+    let result = transaction::commit(files, source, &mut op, |_| {
+        let result = reopen();
+        failed_reopen = result.is_err();
+        result
+    });
+    let stages = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(stages.first(), Some(&Stage::Commit));
+    if failed_reopen {
+        assert_eq!(stages.last(), Some(&Stage::Rollback));
+    }
+    result
+}
+
 #[test]
 fn failed_open_preserves_saved_revision_and_undo() {
     let _guard = crate::pdfium_test_lock();

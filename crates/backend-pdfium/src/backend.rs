@@ -59,10 +59,20 @@ impl PdfBackend for PdfiumBackend {
 impl PdfiumBackend {
     /// 与保存流程共享只读 PDF 快照。PDFium 后续的按需读取不会再访问原路径。
     pub fn open_shared(&self, bytes: Arc<[u8]>, password: Option<&str>) -> Result<OpenedDocument> {
+        self.load_shared(bytes, password)?.scan()
+    }
+
+    /// 打开快照、验证口令并读取文档信息，暂不逐页扫描。
+    pub fn load_shared(&self, bytes: Arc<[u8]>, password: Option<&str>) -> Result<LoadedPdf> {
         let document = crate::library::pdfium()?
             .load_pdf_from_reader(std::io::Cursor::new(bytes), password)
             .map_err(crate::to_core_error)?;
-        Ok(self.assemble(SharedDocument::from_document(document)?))
+        let info = crate::document::collect_info(&document, document.pages().len() as u32);
+        Ok(LoadedPdf {
+            backend: *self,
+            document,
+            info,
+        })
     }
 
     fn assemble(&self, document: SharedDocument) -> OpenedDocument {
@@ -77,5 +87,26 @@ impl PdfiumBackend {
             Some(Arc::new(PdfiumTextLayer(shared))),
             self.capabilities(),
         )
+    }
+}
+
+/// 已通过 PDFium 打开的快照。页面几何和原生导航在此边界统一取得。
+pub struct LoadedPdf {
+    backend: PdfiumBackend,
+    document: pdfium_render::prelude::PdfDocument<'static>,
+    info: DocumentInfo,
+}
+
+impl LoadedPdf {
+    /// 真实页数、加密及签名状态始终来自当前文档。
+    pub fn info(&self) -> &DocumentInfo {
+        &self.info
+    }
+
+    /// 从原件采集完整的页面和导航数据。保存核验也走这条路径。
+    pub fn scan(self) -> Result<OpenedDocument> {
+        Ok(self
+            .backend
+            .assemble(SharedDocument::from_document(self.document, self.info)?))
     }
 }

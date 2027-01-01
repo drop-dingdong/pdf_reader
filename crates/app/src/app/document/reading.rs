@@ -37,14 +37,35 @@ impl PdfReaderApp {
                     .scroll
                     .map(|scroll| [scroll.x.max(0.0), scroll.y.max(0.0)]),
                 horizontal: self.horizontal_layout,
+                horizontal_scroll: self.horizontal_scroll,
                 opened_at: unix_now(),
             });
         self.settings_dirty = true;
     }
 
+    pub(in crate::app) fn apply_document_layout(
+        &mut self,
+        session: &mut DocumentSession,
+        horizontal: bool,
+    ) {
+        if horizontal != self.horizontal_layout {
+            // 打开后的前两帧中切换布局时，旧的内容空间坐标已失效，保留页码及缩放。
+            if let Some(view) = &mut self.pending_view_restore {
+                view.scroll = None;
+            }
+        }
+        self.horizontal_layout = horizontal;
+        if horizontal {
+            session.set_layout(Box::new(pdfcore::layout::HorizontalLayout));
+        } else {
+            session.set_layout(Box::new(pdfcore::layout::VerticalLayout));
+        }
+    }
+
     pub(super) fn restore_reading_position(&mut self, path: &Path, page_count: u32) {
         let state = self.settings.document(&settings_key(path));
         self.horizontal_layout = state.is_some_and(|s| s.horizontal);
+        self.horizontal_scroll = state.is_some_and(|s| s.horizontal_scroll);
         self.pending_view_restore = state.map(|s| ReadingPosition {
             page: PageIndex::new(s.page.min(page_count.saturating_sub(1))),
             zoom: s.zoom,

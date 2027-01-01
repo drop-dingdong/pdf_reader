@@ -193,6 +193,15 @@ impl PdfReaderApp {
                 }
             }
 
+            if (drawn.0 > 0 || layers > 0)
+                && self.render.first_paint.is_some()
+                && canvas.intersects(screen)
+            {
+                if let Some(timer) = self.render.first_paint.take() {
+                    timer.record();
+                }
+            }
+
             // 画法记账：**无条件**更新（很便宜），供 `[画法]` 边沿触发与回放断言共用。
             let stamp = PlanStamp {
                 plan,

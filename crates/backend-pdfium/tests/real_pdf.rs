@@ -951,3 +951,22 @@ fn dotted_i_has_a_visible_glyph_inside_each_search_box() {
         assert!(ink > 30, "高亮内应有清晰笔画，实测 {ink} 像素 {hit:?}");
     }
 }
+
+#[test]
+fn shared_snapshot_metadata_precedes_the_same_geometry_and_navigation() {
+    let Some(backend) = backend() else { return };
+    let bytes: Arc<[u8]> = common::two_page_pdf().into();
+    let loaded = backend.load_shared(bytes.clone(), None).unwrap();
+    assert_eq!(loaded.info().page_count, 2);
+    assert!(!loaded.info().encrypted);
+    let scanned = loaded.scan().unwrap();
+    let ordinary = backend.open(Source::Bytes(&bytes), None).unwrap();
+    assert_eq!(
+        scanned.document.page_geometries().unwrap(),
+        ordinary.document.page_geometries().unwrap()
+    );
+    assert_eq!(
+        scanned.document.navigation().unwrap(),
+        ordinary.document.navigation().unwrap()
+    );
+}

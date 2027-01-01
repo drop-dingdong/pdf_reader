@@ -34,6 +34,44 @@ fn restore_properties(annotation: &mut Annotation, item: &ReadAnnotation) {
 
 mod verify;
 
+/// 读回注释的坐标也按 `MediaBox` 给出；PDF 渲染用的是 `MediaBox ∩ CropBox`。
+/// 文本/链接已在后端归一化，注释必须在进入模型前做同样处理，否则会整体偏移。
+pub(in crate::app) fn normalize_readback_geometry(readback: &mut Readback, origins: &[Point]) {
+    use pdfcore::annotation::AnnotationKind;
+    let shift_rect = |rect: &mut Rect, origin: Point| {
+        rect.x -= origin.x;
+        rect.y -= origin.y;
+    };
+    for annotation in &mut readback.annotations {
+        let origin = origins
+            .get(annotation.page.get() as usize)
+            .copied()
+            .unwrap_or(Point::ORIGIN);
+        match &mut annotation.kind {
+            AnnotationKind::Highlight { quads }
+            | AnnotationKind::Underline { quads }
+            | AnnotationKind::StrikeOut { quads } => {
+                for quad in quads {
+                    shift_rect(quad, origin);
+                }
+            }
+            AnnotationKind::Ink { points, .. } => {
+                for point in points {
+                    point.x -= origin.x;
+                    point.y -= origin.y;
+                }
+            }
+            AnnotationKind::Note { rect } => shift_rect(rect, origin),
+        }
+        for stroke in &mut annotation.ink_strokes {
+            for point in stroke {
+                point.x -= origin.x;
+                point.y -= origin.y;
+            }
+        }
+    }
+}
+
 impl PdfReaderApp {
     fn remember_rich_preview(&mut self, id: AnnotationId, item: &ReadAnnotation) {
         let preview = if let Some(text) = &item.rich_preview {
@@ -46,44 +84,6 @@ impl PdfReaderApp {
             return;
         };
         self.annotation_pdf.rich_previews.insert(id, preview);
-    }
-
-    /// 读回注释的坐标也按 `MediaBox` 给出；PDF 渲染用的是 `MediaBox ∩ CropBox`。
-    /// 文本/链接已在后端归一化，注释必须在进入模型前做同样处理，否则会整体偏移。
-    pub(in crate::app) fn normalize_readback_geometry(readback: &mut Readback, origins: &[Point]) {
-        use pdfcore::annotation::AnnotationKind;
-        let shift_rect = |rect: &mut Rect, origin: Point| {
-            rect.x -= origin.x;
-            rect.y -= origin.y;
-        };
-        for annotation in &mut readback.annotations {
-            let origin = origins
-                .get(annotation.page.get() as usize)
-                .copied()
-                .unwrap_or(Point::ORIGIN);
-            match &mut annotation.kind {
-                AnnotationKind::Highlight { quads }
-                | AnnotationKind::Underline { quads }
-                | AnnotationKind::StrikeOut { quads } => {
-                    for quad in quads {
-                        shift_rect(quad, origin);
-                    }
-                }
-                AnnotationKind::Ink { points, .. } => {
-                    for point in points {
-                        point.x -= origin.x;
-                        point.y -= origin.y;
-                    }
-                }
-                AnnotationKind::Note { rect } => shift_rect(rect, origin),
-            }
-            for stroke in &mut annotation.ink_strokes {
-                for point in stroke {
-                    point.x -= origin.x;
-                    point.y -= origin.y;
-                }
-            }
-        }
     }
 
     /// 把 PDF 读回的注释并进内存集合，并把对象号配对好。

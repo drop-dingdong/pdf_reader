@@ -586,9 +586,19 @@ pub fn stage_in_place_with_refs_and_inline(
     inline: &InlineChanges,
     expected_pages: u32,
 ) -> Result<PathBuf, String> {
-    stage_with_styles(pdf, items, updates, deletes, inline, &[], expected_pages)
+    stage_with_styles(
+        pdf,
+        items,
+        updates,
+        deletes,
+        inline,
+        &[],
+        expected_pages,
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn stage_with_styles(
     pdf: &Path,
     items: &[ExportItem],
@@ -597,6 +607,7 @@ pub(crate) fn stage_with_styles(
     inline: &InlineChanges,
     styles: &[StyleUpdate],
     expected_pages: u32,
+    mut op: Option<&mut crate::operation::Operation>,
 ) -> Result<PathBuf, String> {
     let pdf = absolute_path(pdf)?;
     if !pdf.is_file() {
@@ -611,8 +622,9 @@ pub(crate) fn stage_with_styles(
         .map_err(|error| format!("找不到自身可执行文件：{error}"))?;
     let temporary = temporary_path(&pdf);
     crate::private_file::create(&temporary).map_err(|e| format!("创建写回暂存文件失败：{e}"))?;
-    #[cfg(test)]
-    crate::app::load_benchmark::mark("before_writer");
+    if let Some(op) = &mut op {
+        op.enter(crate::operation::Stage::Writer);
+    }
     if let Err(error) = run_child_refs(
         &executable,
         &pdf,
@@ -627,14 +639,13 @@ pub(crate) fn stage_with_styles(
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    #[cfg(test)]
-    crate::app::load_benchmark::mark("writer");
+    if let Some(op) = op {
+        op.enter(crate::operation::Stage::Smoke);
+    }
     if let Err(error) = smoke_check(&temporary, expected_pages, items) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    #[cfg(test)]
-    crate::app::load_benchmark::mark("smoke");
     Ok(temporary)
 }
 

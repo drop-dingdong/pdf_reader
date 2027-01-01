@@ -21,6 +21,7 @@ use pdfcore::annotation::{AnnotationId, AnnotationStore};
 use pdfcore::prelude::*;
 
 use crate::ink::InkStroke;
+use crate::operation::{Action as DocumentAction, Operation, Outcome, Stage};
 use crate::persist::new_image_id;
 
 mod annotate;
@@ -418,7 +419,7 @@ impl PdfReaderApp {
             fullscreen: false,
             reveal_toolbar: false,
             horizontal_layout: false,
-            horizontal_scroll: ui_settings.horizontal_scroll,
+            horizontal_scroll: false,
             pending_layout: None,
             search_open: false,
             editing_title: None,

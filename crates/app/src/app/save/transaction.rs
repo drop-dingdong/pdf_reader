@@ -6,6 +6,7 @@ use super::{
     pdf_file_stamp, read_sidecar, Overwrite, PdfFileStamp,
 };
 use crate::export::{backup_path, staging_path_for};
+use crate::operation::{Operation, Stage};
 use crate::private_file;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -260,8 +261,10 @@ impl Drop for StagedFile {
 pub(super) fn commit(
     mut files: Vec<StagedFile>,
     source: Option<(&Path, &PdfSource)>,
-    reopen: impl FnOnce() -> Result<(), String>,
+    op: &mut Operation,
+    reopen: impl FnOnce(&mut Operation) -> Result<(), String>,
 ) -> Result<Vec<PathBuf>, String> {
+    op.enter(Stage::Commit);
     for file in &mut files {
         file.prepare()?;
     }
@@ -294,9 +297,10 @@ pub(super) fn commit(
                     file.verify_bytes(&file.target)?;
                 }
             }
-            reopen()
+            reopen(op)
         });
     if let Err(mut error) = result {
+        op.enter(Stage::Rollback);
         for file in files.iter_mut().rev() {
             if let Err(detail) = file.rollback() {
                 error.push_str(&format!("\n{detail}"));
