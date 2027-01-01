@@ -364,6 +364,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-104 | 新样式命令按当前讨论串层级判断。跨保存的撤销重做只允许核验通过的普通回复树，异常关联整组拒绝，顺序无关 | `nested_replies_do_not_strand_earlier_ink_or_style_history`、`style_history_requires_an_unambiguous_tree_in_any_array_order` |
 | INV-105 | 加密或检测到签名的文档从打开起禁止 PDF 注释编辑，重号条目不触发自动修复。正常文档不继承限制 | `encrypted_pdf_rejects_annotation_edits_before_save`、`signed_pdf_rejects_annotation_edits_before_save` |
 | INV-106 | 加密文档只写独立 JSON。仅在用户已确认本次明文写入或已明确关闭提示时允许提交。PDF 字节、加密状态和注释不变，取消或失败不消耗提示 | `encrypted_previews_persist_after_consent_without_modifying_pdf`、`encrypted_first_save_on_switch_warns_and_remembers_only_after_success`、`encrypted_migration_relink_and_rebuild_require_plaintext_consent`、`signed_pdf_still_saves_independent_previews` |
+| INV-107 | 打开后端时按页序共用一个页句柄采集几何与链接。空链接页保留下标，热区按来源页的渲染盒原点归一化，保留原始旋转与目标页。原生注释读回仍独立核验 | `linked_pages_keep_source_geometry_and_forward_and_backward_targets`、`linked_pages.json`、`document_loading` |
 
 ## 9. 架构层面的已知限制
 

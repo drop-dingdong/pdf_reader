@@ -24,7 +24,7 @@ cargo test -p pdfcore --lib tiling   # 单模块
 - 保存测试模拟一条正文漏写，核对回滚，再用真实子进程重试，重开后逐条验证正文和对象号。
 - 整组回放逐项验证无违规、实际绘制和动作稳定。完成列表必须与 `scripts/replay` 中的脚本一一对应，忽略样本的配套数据文件。
 
-随后在临时目录生成样本并用命令行逐项比较 `perf/baseline` 的结构基线。当前有 18 个脚本，其中 10 个要求结构基线。
+随后在临时目录生成样本并用命令行逐项比较 `perf/baseline` 的结构基线。当前有 19 个脚本，其中 10 个要求结构基线。
 新增脚本时同步更新 [CASES](../crates/app/tests/replay_scripts.rs)，新增必备基线时将名称加入 `release_checks.py` 的 `REQUIRED`。
 脚本故障测试可单独运行 `python3 -B scripts/test_release_checks.py`。
 
@@ -421,6 +421,7 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 | 样本 | 内容 |
 | --- | --- |
 | `small`、`lines120`、`lines2000` | 3、120、2,000 页横线和页码，页面结构相同 |
+| `links2000` | 2,000 页，每页一个链接，轮换四种旋转和 15 种裁剪原点，最后一页返回首页 |
 | `notes100` | 100 页，每页一条外部便签，注释和数组各有独立对象 |
 | `text500` | 500 页，每页一个标题和 40 行正文 |
 | `large500` | 与 `text500` 相同的页面，另带一份 32 MiB 的未压缩附件，页面不绘制附件 |
@@ -429,11 +430,36 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 
 - `first` 包含进程内首次加载 PDFium。样本已经写入临时目录，操作系统可能缓存文件。计时排除启动测试进程、生成样本、首帧绘制和 GPU 上传。
 - `idle` 从另一份 500 页正文切换到目标。仅 `text500` 再测三组，在旧文档中提交全文搜索 `fox`、提交第一页 400% 区域渲染、同时提交两者后立即切换，对应 `search`、`render`、`both`。任务可能在准备候选文档期间完成。显式等待只统计退出搜索线程和取消、等待渲染的调用，较早发生的 PDFium 锁竞争也可能计入 `backend`。
-- `source` 在打开时包含读取快照，重开时包含准备核验数据和复用快照。`backend` 包含打开 PDF、几何、元数据与导航。独立的 `document_page_passes` 测试对同样的几何和导航函数分段计时，跳过一轮预热后输出七轮微秒值。
+- `source` 在打开时包含读取快照，重开时包含准备核验数据和复用快照。`backend` 包含打开 PDF、几何、元数据与导航。独立的 `document_page_passes` 分别记录文档加载、几何与导航合计（`pages_and_navigation`）、文档信息采集，跳过一轮预热后输出 30 轮配对微秒值，每轮交换先后顺序。
 - `session` 为创建会话及布局，`index` 合并统计有效版本判断和注释对象索引，与旧记录比较时取同一轮的 `version` 加 `index`，`readback` 为原生读回及与索引核对，`verify` 为再次比较文件与快照。
 - `save` 计时前已在第一页添加一笔墨迹。`total` 覆盖整个原地保存，包含 `writer` 子进程写回、`smoke` 暂存文件打开与单页试渲染、`reopen` 最终重开核验和安装，以及文件操作等开销。重开中的各字段是 `reopen` 的组成部分。
 
 这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
+
+### 页面几何与链接同轮对照
+
+[合并采集前后对照](architecture-review.md#页面几何与链接合并采集)使用相同的计时探针和样本生成器。在仓库根目录执行，确保两边能加载同一份 PDFium，必要时将 `PDFIUM_PATH` 设为动态库的绝对路径。两版使用独立的 Cargo 输出目录。
+
+```bash
+base=$(mktemp -d)
+git archive 1b3252a | tar -xf - -C "$base"
+cp --parents crates/app/src/app/load_benchmark.rs crates/backend-pdfium/src/fixtures.rs "$base/"
+export CARGO_PROFILE_DEV_DEBUG=0
+python3 scripts/measure-loading.py --debug --cases lines2000 links2000 text500 --runs 10 --baseline-dir "$base"
+# Linux 单核复查，按本机允许的 CPU 编号替换 2
+taskset -c 2 python3 scripts/measure-loading.py --debug --cases links2000 lines2000 --runs 12 --baseline-dir "$base"
+taskset -c 2 cargo test --offline --locked -p backend-pdfium --lib document_page_passes -- --ignored --nocapture
+```
+
+预热和配对方法见下节。`links2000` 在首次打开、切换和保存重开后逐页核对链接数量、热区和目标页，核对耗时不计入加载。常规检查中的 [linked_pages.json](../scripts/replay/linked_pages.json) 还会通过视图点击验证跳转。
+
+如需手工抽查，可在 100% 缩放下点击第 1、1,000、2,000 页的 `Page … to …` 文字，依次应跳到第 2、1,001、1 页。页面本身有旋转，首尾两页方向不同。
+
+```bash
+d=$(mktemp -d)
+cargo run -p app -- --sample links2000 "$d/book.pdf"
+cargo run -p app -- "$d/book.pdf"
+```
 
 ### 2,000 页同轮对照
 
@@ -442,7 +468,7 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 ```bash
 base=$(mktemp -d)
 git archive e3dfcd9 | tar -xf - -C "$base"
-cp --parents Cargo.lock crates/app/Cargo.toml crates/app/src/app/load_benchmark.rs "$base/"
+cp --parents Cargo.lock crates/app/Cargo.toml crates/app/src/app/load_benchmark.rs crates/backend-pdfium/src/fixtures.rs "$base/"
 export CARGO_PROFILE_DEV_DEBUG=0
 python3 scripts/measure-loading.py --debug --cases lines2000 --runs 12 --baseline-dir "$base"
 ```

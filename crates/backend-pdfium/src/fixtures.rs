@@ -408,6 +408,42 @@ fn search_book(attachment: bool) -> Vec<u8> {
     assemble_pdf(objects)
 }
 
+/// 每页一个到下一页的链接，末页回到首页。裁剪原点和旋转逐页变化。
+pub fn linked_pages_pdf(count: usize) -> Vec<u8> {
+    assert!(count > 0);
+    let page = |i: usize| 4 + 3 * i;
+    let kids = (0..count)
+        .map(|i| format!("{} 0 R", page(i)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    for i in 0..count {
+        let left = (i % 5) * 10;
+        let bottom = (i % 3) * 15;
+        let angle = (i % 4) * 90;
+        let next = (i + 1) % count;
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [{left} {bottom} 600 780] /Rotate {angle} \
+             /Resources << /Font << /F 3 0 R >> >> /Contents {} 0 R /Annots [{} 0 R] >>",
+            page(i) + 1, page(i) + 2
+        ));
+        objects.push(stream_object(&format!(
+            "BT /F 18 Tf 80 500 Td (Page {} to {}) Tj ET\n",
+            i + 1,
+            next + 1
+        )));
+        objects.push(format!(
+            "<< /Type /Annot /Subtype /Link /Rect [75 490 300 525] /Border [0 0 1] /Dest [{} 0 R /Fit] >>",
+            page(next)
+        ));
+    }
+    assemble_pdf(objects)
+}
+
 /// 100 页，每页一条外部便签，/Annots 数组与便签均使用独立对象。
 pub fn batch_notes_pdf() -> Vec<u8> {
     let count = 100;

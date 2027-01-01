@@ -112,6 +112,7 @@ fn document_loading() {
         "notes100" => (Sample::BatchNotes.pdf_bytes(), 100, 100),
         "text500" => (Sample::SearchLong.pdf_bytes(), 500, 0),
         "large500" => (backend_pdfium::fixtures::large_search_pdf(), 500, 0),
+        "links2000" => (backend_pdfium::fixtures::linked_pages_pdf(2000), 2000, 0),
         "lines2000" => (
             backend_pdfium::fixtures::many_page_pdf(2000, 595.28, 841.89),
             2000,
@@ -133,6 +134,29 @@ fn document_loading() {
         assert!(app.error.is_none(), "{:?}", app.error);
         assert_eq!(app.document_path.as_ref(), Some(&target));
         assert_eq!(app.session.as_ref().unwrap().page_count(), pages);
+        if case == "links2000" {
+            let links = &app.navigation.as_ref().unwrap().links_by_page;
+            assert_eq!(links.len(), pages as usize);
+            for (i, row) in links.iter().enumerate() {
+                assert_eq!(row.len(), 1);
+                assert_eq!(
+                    row[0].rect,
+                    Rect::new(
+                        75. - (i % 5) as f32 * 10.,
+                        490. - (i % 3) as f32 * 15.,
+                        225.,
+                        35.
+                    )
+                );
+                assert_eq!(
+                    row[0].destination,
+                    Destination::Page {
+                        page: PageIndex::new((i as u32 + 1) % pages),
+                        offset: None
+                    }
+                );
+            }
+        }
         assert_eq!(app.annotations.len(), expected);
         assert!(app.annotation_pdf.index_error.is_none());
         assert!(!app.is_dirty());

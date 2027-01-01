@@ -38,7 +38,10 @@ class LoadingMeasurements(unittest.TestCase):
         def measure(binary, env, case, *, warmup=False):
             self.assertEqual(env["PDF_READER_WRITEBACK_EXE"], binary.parent / "app")
             runs.append((binary.parent == baseline, warmup))
-            yield "idle", {"total": 1000 if binary.parent == baseline else 800}
+            yield "idle", {
+                "total": 1000 if binary.parent == baseline else 800,
+                "backend": 500 if binary.parent == baseline else 400,
+            }
 
         with tempfile.TemporaryDirectory() as tmp:
             baseline = Path(tmp).resolve()
@@ -58,6 +61,7 @@ class LoadingMeasurements(unittest.TestCase):
             self.assertEqual(runs, [(True, True), (False, True), (True, False),
                                     (False, False), (False, False), (True, False)])
             self.assertIn("median_delta_ms=-0.200 lower=2/2", out.getvalue())
+            self.assertIn("metric=backend median_delta_ms=-0.100 lower=2/2", out.getvalue())
 
 
 if __name__ == "__main__":

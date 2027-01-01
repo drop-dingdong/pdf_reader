@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-CASES = ("small", "notes100", "lines120", "text500", "large500", "lines2000")
+CASES = ("small", "notes100", "lines120", "text500", "large500", "lines2000", "links2000")
 TEST = "app::load_benchmark::document_loading"
 
 
@@ -130,7 +130,8 @@ def main():
         print(f"MEDIAN_MS {tag}case={case} action={action} {fields}")
         if args.baseline_dir and label == "current":
             baseline = groups["baseline", case, action]
-            for key in ("total", "total_cpu", "total_offcpu", "version_index", "writer_child_cpu"):
+            for key in ("total", "total_cpu", "total_offcpu", "backend", "backend_cpu",
+                        "version_index", "smoke", "reopen", "writer_child_cpu"):
                 if key in rows[0]:
                     delta, faster = paired(rows, baseline, key)
                     print(f"PAIRED case={case} action={action} metric={key} "

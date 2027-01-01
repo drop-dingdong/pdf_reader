@@ -1,6 +1,5 @@
 //! 文档适配：共享状态、页几何批量表、导航索引预解析。
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdfcore::prelude::*;
@@ -50,15 +49,14 @@ impl SharedDocument {
 
     pub(crate) fn from_document(document: PdfDocument<'static>) -> Result<Self> {
         let page_count = document.pages().len() as u32;
-        let geometries = collect_geometries(&document, page_count)?;
+        let (geometries, navigation) = collect_pages(&document, page_count)?;
         let info = collect_info(&document, page_count);
-        let navigation = Arc::new(collect_navigation(&document, page_count, &geometries));
 
         Ok(Self {
             document,
             info,
             geometries,
-            navigation,
+            navigation: Arc::new(navigation),
         })
     }
 
@@ -97,39 +95,68 @@ impl Document for PdfiumDocument {
 
 // ------------------------------------------------------------------ 采集
 
-fn collect_geometries(
-    document: &PdfDocument<'static>,
+/// 每个页句柄只打开一次，读取几何和链接后立即释放。空链接页也占据对应下标。
+fn collect_pages(
+    document: &PdfDocument<'_>,
     page_count: u32,
-) -> Result<Arc<[PageGeometry]>> {
+) -> Result<(Arc<[PageGeometry]>, NavigationIndex)> {
     let mut geometries = Vec::with_capacity(page_count as usize);
+    let mut links_by_page = Vec::with_capacity(page_count as usize);
     for index in 0..page_count {
         let page = document
             .pages()
             .get(index as PdfPageIndex)
             .map_err(to_core_error)?;
-        let rotation = to_rotation(page.rotation().map_err(to_core_error)?);
-        // 关键：PDFium 的 FPDF_GetPageWidthF/HeightF 返回的是**已应用 /Rotate 的显示尺寸**，
-        // 而 pdfcore 的 PageGeometry.size 约定为"未旋转的 MediaBox 尺寸"（旋转由布局叠加）。
-        // 因此这里在旋转 90°/270° 时把宽高换回来。
-        let displayed = Size::new(points(page.width()), points(page.height()));
-        let size = if rotation.swaps_dimensions() {
-            Size::new(displayed.height, displayed.width)
-        } else {
-            displayed
-        };
-        // 渲染盒原点（MediaBox ∩ CropBox 的左下角）：文本/注释坐标按 MediaBox 给出，
-        // 而渲染按这个盒子 —— 原点不为 0 的 PDF 上，所有页面空间几何都会整体偏移，
-        // 因此这里记录下来，供文本与链接坐标归一化（见 PageGeometry::origin）。
-        let origin = match page.boundaries().bounding() {
-            Ok(boundary) => Point::new(
-                points(boundary.bounds.left()),
-                points(boundary.bounds.bottom()),
-            ),
-            Err(_) => Point::ORIGIN,
-        };
-        geometries.push(PageGeometry::with_origin(size, rotation, origin));
+        let geometry = page_geometry(&page)?;
+        links_by_page.push(page_links(&page, geometry.origin));
+        geometries.push(geometry);
     }
-    Ok(geometries.into())
+    let navigation = NavigationIndex {
+        outline: collect_outline(document),
+        links_by_page,
+        ..Default::default()
+    };
+    Ok((geometries.into(), navigation))
+}
+
+fn page_geometry(page: &PdfPage<'_>) -> Result<PageGeometry> {
+    let rotation = to_rotation(page.rotation().map_err(to_core_error)?);
+    // 关键：PDFium 的 FPDF_GetPageWidthF/HeightF 返回的是**已应用 /Rotate 的显示尺寸**，
+    // 而 pdfcore 的 PageGeometry.size 约定为"未旋转的 MediaBox 尺寸"（旋转由布局叠加）。
+    // 因此这里在旋转 90°/270° 时把宽高换回来。
+    let displayed = Size::new(points(page.width()), points(page.height()));
+    let size = if rotation.swaps_dimensions() {
+        Size::new(displayed.height, displayed.width)
+    } else {
+        displayed
+    };
+    // 渲染盒原点（MediaBox ∩ CropBox 的左下角）：文本/注释坐标按 MediaBox 给出，
+    // 而渲染按这个盒子 —— 原点不为 0 的 PDF 上，所有页面空间几何都会整体偏移，
+    // 因此这里记录下来，供文本与链接坐标归一化（见 PageGeometry::origin）。
+    let origin = match page.boundaries().bounding() {
+        Ok(boundary) => Point::new(
+            points(boundary.bounds.left()),
+            points(boundary.bounds.bottom()),
+        ),
+        Err(_) => Point::ORIGIN,
+    };
+    Ok(PageGeometry::with_origin(size, rotation, origin))
+}
+
+/// 热区用来源页的渲染盒原点归一化。目标可能在后面的页，保留 PDFium 解析出的目标。
+fn page_links(page: &PdfPage<'_>, origin: Point) -> Vec<Link> {
+    let mut links = Vec::new();
+    for link in page.links().iter() {
+        let Some(destination) = link.destination().and_then(|dest| to_destination(&dest)) else {
+            continue;
+        };
+        let Ok(rect) = link.rect() else { continue };
+        let mut rect = to_rect(rect);
+        rect.x -= origin.x;
+        rect.y -= origin.y;
+        links.push(Link { rect, destination });
+    }
+    links
 }
 
 fn collect_info(document: &PdfDocument<'static>, page_count: u32) -> DocumentInfo {
@@ -179,30 +206,13 @@ fn collect_info(document: &PdfDocument<'static>, page_count: u32) -> DocumentInf
     }
 }
 
-/// 采集导航索引：大纲树 + 逐页链接。
+/// 采集大纲树。
 ///
 /// **命名目标不需要额外解析**：PDFium 在提供 link/bookmark 的 destination 时已经把
 /// `/Named`、`/Dests` 名称解析成了具体页（[`PdfDestination::page_index`] 直接给页号）。
 /// pdfium-render 没有暴露"名称 → 目标"的独立查询，因此 `named_destinations` 保持为空，
 /// 这也符合 D-08 的目标：**UI 永远不会拿到"未解析"的目标**。
-fn collect_navigation(
-    document: &PdfDocument<'static>,
-    page_count: u32,
-    geometries: &[PageGeometry],
-) -> NavigationIndex {
-    /// 把页面空间的矩形归一化到"渲染盒"坐标系（减去该页原点）。
-    fn normalize(rect: Rect, geometries: &[PageGeometry], page: PageIndex) -> Rect {
-        match geometries.get(page.get() as usize) {
-            Some(geometry) if geometry.origin != Point::ORIGIN => Rect::new(
-                rect.x - geometry.origin.x,
-                rect.y - geometry.origin.y,
-                rect.width,
-                rect.height,
-            ),
-            _ => rect,
-        }
-    }
-
+fn collect_outline(document: &PdfDocument<'_>) -> Vec<OutlineNode> {
     // 只从**顶层**开始：`bookmarks().iter()` 是整棵树的先序遍历，深处节点会被
     // 祖先的 `iter_direct_children()` 再收集一次（深度 d 的节点出现 d 次）。
     let mut outline = Vec::new();
@@ -212,33 +222,7 @@ fn collect_navigation(
         current = bookmark.next_sibling();
     }
 
-    let mut links_by_page = Vec::with_capacity(page_count as usize);
-    for index in 0..page_count {
-        let mut links = Vec::new();
-        if let Ok(page) = document.pages().get(index as PdfPageIndex) {
-            for link in page.links().iter() {
-                let Some(destination) = link.destination().and_then(|dest| to_destination(&dest))
-                else {
-                    continue;
-                };
-                let Ok(rect) = link.rect() else { continue };
-                // 归一化到渲染盒坐标系，否则原点不为 0 的 PDF 上热区会整体偏移
-                let normalized = normalize(to_rect(rect), geometries, PageIndex::new(index));
-                links.push(Link {
-                    rect: normalized,
-                    destination,
-                });
-            }
-        }
-        links_by_page.push(links);
-    }
-
-    NavigationIndex {
-        outline,
-        links_by_page,
-        named_destinations: HashMap::new(),
-        unresolved: Vec::new(),
-    }
+    outline
 }
 
 fn bookmark_to_node(bookmark: &PdfBookmark<'_>) -> OutlineNode {
@@ -315,45 +299,78 @@ pub(crate) fn to_rect(rect: PdfRect) -> Rect {
 mod tests {
     use super::*;
 
-    /// 隔离 open_shared 中两次逐页访问。每轮新建 PDFium 文档，避免复用已加载的页。
+    // 仅用于对照。复用同一套字段解析，让两组的区别限于是否重新打开每一页。
+    fn separate_passes(
+        doc: &PdfDocument<'_>,
+        count: u32,
+    ) -> (Arc<[PageGeometry]>, NavigationIndex) {
+        let mut geometries = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let page = doc.pages().get(i as PdfPageIndex).unwrap();
+            geometries.push(page_geometry(&page).unwrap());
+        }
+        let outline = collect_outline(doc);
+        let mut links_by_page = Vec::with_capacity(count as usize);
+        for (i, geometry) in geometries.iter().enumerate() {
+            let page = doc.pages().get(i as PdfPageIndex).unwrap();
+            links_by_page.push(page_links(&page, geometry.origin));
+        }
+        (
+            geometries.into(),
+            NavigationIndex {
+                outline,
+                links_by_page,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// 同一进程交替对照，每次新建文档。计时结束后逐项比较几何和导航。
     #[test]
-    #[ignore = "手动分解页面几何与导航耗时，需 PDFium"]
+    #[ignore = "手动测量页面几何与导航合并耗时，需 PDFium"]
     fn document_page_passes() {
         use std::time::Instant;
 
         let pdfium = crate::pdfium().unwrap();
         for (case, bytes) in [
             ("text500", crate::fixtures::long_search_pdf()),
+            ("links2000", crate::fixtures::linked_pages_pdf(2000)),
             (
                 "lines2000",
                 crate::fixtures::many_page_pdf(2000, 595.28, 841.89),
             ),
         ] {
             let bytes: Arc<[u8]> = bytes.into();
-            for run in 0..8 {
+            let measure = |run: usize, merged: bool| {
                 let start = Instant::now();
                 let document = pdfium
                     .load_pdf_from_reader(std::io::Cursor::new(bytes.clone()), None)
                     .unwrap();
                 let count = document.pages().len() as u32;
                 let loaded = Instant::now();
-                let geometries = collect_geometries(&document, count).unwrap();
-                let geometry = Instant::now();
+                let result = if merged {
+                    collect_pages(&document, count).unwrap()
+                } else {
+                    separate_passes(&document, count)
+                };
+                let pages = Instant::now();
                 let info = collect_info(&document, count);
-                let metadata = Instant::now();
-                let navigation = collect_navigation(&document, count, &geometries);
                 let end = Instant::now();
-                assert_eq!(info.page_count as usize, geometries.len());
-                assert_eq!(navigation.links_by_page.len(), geometries.len());
+                assert_eq!(info.page_count as usize, result.0.len());
+                assert_eq!(result.1.links_by_page.len(), result.0.len());
                 if run > 0 {
                     println!(
-                        "PASSES case={case} run={run} load={} geometry={} info={} navigation={}",
+                        "PASSES case={case} run={run} merged={merged} load={} pages_and_navigation={} info={}",
                         (loaded - start).as_micros(),
-                        (geometry - loaded).as_micros(),
-                        (metadata - geometry).as_micros(),
-                        (end - metadata).as_micros()
+                        (pages - loaded).as_micros(),
+                        (end - pages).as_micros()
                     );
                 }
+                result
+            };
+            for run in 0..=30 {
+                let merged_first = run % 2 == 0;
+                assert_eq!(measure(run, merged_first), measure(run, !merged_first));
             }
         }
     }

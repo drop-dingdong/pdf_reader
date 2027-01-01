@@ -26,6 +26,7 @@ const CASES: &[(&str, Sample)] = &[
     ("whole_pages.json", Sample::A4),
     // S0：交互动作（点击跳链接 / 拖拽平移）—— 注释功能的自动化基础
     ("click_link.json", Sample::Rotated),
+    ("linked_pages.json", Sample::LinkedPages),
     ("drag_pan.json", Sample::A4),
     // S1：标注的几何必须只与文本层有关、与缩放无关
     ("annotate_zoom.json", Sample::Rotated),
@@ -517,6 +518,12 @@ fn every_script_finishes_with_no_violations() {
                 "{script} 的动作 {} 在帧数上限内没稳定：{:?}",
                 action.id, action.notes
             );
+        }
+        if *script == "linked_pages.json" {
+            for (id, target) in [("first", 1), ("middle", 1000), ("last", 0)] {
+                let click = report.actions.iter().find(|a| a.id == id).unwrap();
+                assert_eq!(click.page_after, target, "链接跳转 {id}");
+            }
         }
         completed.push(*script);
     }

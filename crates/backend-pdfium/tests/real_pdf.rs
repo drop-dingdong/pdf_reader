@@ -221,6 +221,53 @@ fn opens_from_bytes_and_pre_resolves_navigation() {
 }
 
 #[test]
+fn linked_pages_keep_source_geometry_and_forward_and_backward_targets() {
+    let Some(backend) = backend() else { return };
+    // 60 页覆盖四种旋转与 5 × 3 个裁剪原点的所有组合。
+    let bytes = common::linked_pages_pdf(60);
+    let opened = backend.open_shared(bytes.into(), None).unwrap();
+    let geometry = opened.document.page_geometries().unwrap();
+    let navigation = opened.document.navigation().unwrap();
+    assert_eq!(geometry.len(), 60);
+    assert_eq!(navigation.links_by_page.len(), 60);
+    let raster = opened.raster.clone();
+    let session = DocumentSession::new(
+        opened,
+        Arc::new(MemoryCache::new()),
+        Arc::new(ImmediateScheduler::new(raster)),
+        Box::new(VerticalLayout),
+        Box::new(RangeSelection::new()),
+    )
+    .unwrap();
+    for i in 0..60 {
+        let page = PageIndex::new(i);
+        let rotation = [
+            Rotation::None,
+            Rotation::Clockwise90,
+            Rotation::Clockwise180,
+            Rotation::Clockwise270,
+        ][i as usize % 4];
+        let x = (i % 5) as f32 * 10.;
+        let y = (i % 3) as f32 * 15.;
+        assert_eq!(
+            geometry[i as usize],
+            PageGeometry::with_origin(Size::new(600. - x, 780. - y), rotation, Point::new(x, y))
+        );
+        let links = navigation.links_on(page);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].rect, Rect::new(75. - x, 490. - y, 225., 35.));
+        assert_eq!(
+            session.link_at(page, Point::new(76. - x, 491. - y)),
+            Some(Destination::Page {
+                page: PageIndex::new((i + 1) % 60),
+                offset: None
+            })
+        );
+        assert_eq!(session.link_at(page, Point::new(74. - x, 491. - y)), None);
+    }
+}
+
+#[test]
 fn renders_whole_page_and_detects_ink() {
     let Some(backend) = backend() else { return };
     let opened = backend

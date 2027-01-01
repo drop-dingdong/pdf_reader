@@ -1,0 +1,15 @@
+{
+  "name": "linked_pages",
+  "pdf": "links2000.pdf",
+  "actions": [
+    { "id": "resize", "op": "resize", "width": 1300, "height": 920 },
+    { "id": "zoom", "op": "zoom", "value": 1.0 },
+    { "id": "p0", "op": "go_to_page", "page": 0 },
+    { "id": "first", "op": "click", "page": 0, "x": 110, "y": 508 },
+    { "id": "p999", "op": "go_to_page", "page": 999 },
+    { "id": "middle", "op": "click", "page": 999, "x": 50, "y": 508 },
+    { "id": "p1999", "op": "go_to_page", "page": 1999 },
+    { "id": "last", "op": "click", "page": 1999, "x": 50, "y": 480 },
+    { "id": "after", "op": "wait", "frames": 5 }
+  ]
+}
