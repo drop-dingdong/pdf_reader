@@ -519,7 +519,7 @@ impl PdfReaderApp {
             self.message = format!("已跳到第 {} 页", page.display_number());
             ui.close();
         }
-        let restriction = self.annotation_pdf.data_write_restriction();
+        let restriction = self.data_write_restriction();
         let edit_button = |ui: &mut egui::Ui, label: &str| {
             let button = ui.add_enabled(restriction.is_none(), egui::Button::new(label));
             if let Some(reason) = restriction {

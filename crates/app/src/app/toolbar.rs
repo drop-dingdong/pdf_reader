@@ -114,13 +114,17 @@ impl PdfReaderApp {
                 let marker = if self.is_dirty() { " *" } else { "" };
                 ui.menu_button(format!("文件{marker}"), |ui| {
                     let blocked = self.save_blocker();
-                    let can_save_as = self.document_path.is_some() && blocked.is_none();
-                    let can_write = can_save_as && self.is_dirty();
+                    let can_save = self.document_path.is_some() && blocked.is_none();
+                    let copy_blocked = self.annotation_pdf.copy_restriction().or(blocked);
+                    let can_save_as = self.document_path.is_some() && copy_blocked.is_none();
+                    let can_write = can_save && self.is_dirty();
                     let save = ui.add_enabled(can_write, egui::Button::new("保存"));
                     let save = if can_write {
-                        save.on_hover_text(
-                            "把注释写进原 PDF、自定义数据写进 .json（原子替换；Ctrl+S）",
-                        )
+                        save.on_hover_text(if self.annotation_pdf.encrypted {
+                            "仅保存明文 JSON，不修改加密 PDF（Ctrl+S）"
+                        } else {
+                            "把注释写进原 PDF、自定义数据写进 .json（原子替换；Ctrl+S）"
+                        })
                     } else {
                         save.on_disabled_hover_text(blocked.unwrap_or("没有需要保存的改动"))
                     };
@@ -133,7 +137,7 @@ impl PdfReaderApp {
                     let save_as = if can_save_as {
                         save_as.on_hover_text("另存为新的 PDF（可带注释），当前文件保持不变")
                     } else {
-                        save_as.on_disabled_hover_text(blocked.unwrap_or("需要先打开一个 PDF"))
+                        save_as.on_disabled_hover_text(copy_blocked.unwrap_or("需要先打开一个 PDF"))
                     };
                     if save_as.clicked() {
                         self.open_save_as_dialog();
@@ -141,7 +145,7 @@ impl PdfReaderApp {
                     }
                     if self.sidecar_base.skipped()
                         && ui
-                            .add_enabled(can_save_as, egui::Button::new("重新建立数据文件…"))
+                            .add_enabled(can_save, egui::Button::new("重新建立数据文件…"))
                             .on_disabled_hover_text(blocked.unwrap_or("需要先打开一个 PDF"))
                             .clicked()
                     {
@@ -178,6 +182,14 @@ impl PdfReaderApp {
                     ui.checkbox(&mut self.backup_before_inplace, "原地保存时保留 .bak 备份")
                         .on_hover_text("默认关闭。重新关联或重建数据文件时始终备份旧 JSON。");
                     ui.separator();
+                    if self.settings.save.skip_plaintext_warning
+                        && ui.button("恢复加密文档明文保存提示").clicked()
+                    {
+                        self.settings.save.skip_plaintext_warning = false;
+                        self.save_flow.plaintext_acknowledged = false;
+                        self.settings_dirty = true;
+                        ui.close();
+                    }
                     ui.menu_button("最近打开", |ui| {
                         let documents = self.settings.documents.clone();
                         if documents.is_empty() {
@@ -221,7 +233,7 @@ impl PdfReaderApp {
                 .on_hover_text("显示/隐藏最近 100 条消息");
             ui.separator();
             ui.label("添加预览：");
-            let restriction = self.annotation_pdf.data_write_restriction();
+            let restriction = self.data_write_restriction();
             ui.add_enabled_ui(restriction.is_none(), |ui| {
                 for (icon, label, kind) in [
                     (icons::Icon::TextPreview, "添加文字预览", CustomKind::Text),

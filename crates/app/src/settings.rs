@@ -100,6 +100,8 @@ impl Default for UiSettings {
 pub struct SaveSettings {
     /// 原地保存前是否留一份 `.bak` 副本（默认关闭）。
     pub backup_in_place: bool,
+    /// 用户明确选择以后不再提示加密文档的明文笔记。
+    pub skip_plaintext_warning: bool,
 }
 
 /// 一个文件的阅读状态（同时充当"最近文件"条目）。
@@ -166,8 +168,8 @@ impl Settings {
             self.ui.dark_mode
         ));
         out.push_str(&format!(
-            "  \"save\": {{ \"backup_in_place\": {} }},\n",
-            self.save.backup_in_place
+            "  \"save\": {{ \"backup_in_place\": {}, \"skip_plaintext_warning\": {} }},\n",
+            self.save.backup_in_place, self.save.skip_plaintext_warning
         ));
         out.push_str("  \"annotation_defaults\": {\n");
         out.push_str(&format!(
@@ -298,6 +300,10 @@ impl Settings {
         if let Some(save) = root.field("save").and_then(|value| value.as_object()) {
             settings.save.backup_in_place = save
                 .field("backup_in_place")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            settings.save.skip_plaintext_warning = save
+                .field("skip_plaintext_warning")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false);
         }
@@ -538,6 +544,7 @@ mod tests {
         settings.ui.allow_external_annotation_links = true;
         settings.ui.dark_mode = true;
         settings.save.backup_in_place = true;
+        settings.save.skip_plaintext_warning = true;
         let parsed = Settings::from_json(&settings.to_json()).expect("应能解析");
         assert!(!parsed.ui.pin_hover_enabled);
         assert!(parsed.ui.horizontal_scroll);
@@ -549,6 +556,7 @@ mod tests {
         assert!(parsed.ui.allow_external_annotation_links);
         assert!(parsed.ui.dark_mode);
         assert!(parsed.save.backup_in_place);
+        assert!(parsed.save.skip_plaintext_warning);
     }
 
     #[test]

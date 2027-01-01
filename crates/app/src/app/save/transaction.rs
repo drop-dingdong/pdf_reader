@@ -170,7 +170,10 @@ impl StagedFile {
             Original::Notes(old) => read_sidecar(&self.target)? == *old,
         };
         if !same {
-            return Err(format!("文件已被外部修改、新建或删除：{}。已停止覆盖，请另存为新路径并取消写入原数据文件。", self.target.display()));
+            return Err(format!(
+                "文件已被外部修改、新建或删除：{}。已停止覆盖，请先核对外部改动。",
+                self.target.display()
+            ));
         }
         Ok(current.is_some())
     }

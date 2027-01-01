@@ -4,7 +4,7 @@ use crate::view::{float_size_for_body, FLOAT_TITLE_HEIGHT};
 
 impl PdfReaderApp {
     pub(super) fn require_data_write(&mut self) -> bool {
-        if let Some(reason) = self.annotation_pdf.data_write_restriction() {
+        if let Some(reason) = self.data_write_restriction() {
             self.message = reason.into();
             return false;
         }

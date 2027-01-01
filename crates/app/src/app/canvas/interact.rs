@@ -265,9 +265,9 @@ impl PdfReaderApp {
         }
     }
 
-    // 加密文档仍允许临时调整窗口，尺寸只跟随当前浮窗，不回写预览或引用点。
+    // 数据文件只读时仍允许临时调整窗口，不回写预览或引用点。
     fn record_float_sizes(&mut self) {
-        if self.annotation_pdf.data_write_restriction().is_some() {
+        if self.data_write_restriction().is_some() {
             return;
         }
         // 浮窗尺寸变化 → 回写正文尺寸到来源数据（用户要求：改大小即记住正文面积）

@@ -8,7 +8,7 @@
     [{"point": [365, 58], "rect": [22, 30, 360, 60], "body": [360, 60], "scale": 1, "image_id": "dest-encrypted", "image_revision": 1}]
   ],
   "custom_previews": [
-    {"kind": "text", "page": 0, "point": [80, 160], "rect": [80, 160, 0, 0], "body": [320, 120], "scale": 1, "title": "只读文字", "image_id": "preview-encrypted", "image_revision": 0, "text": "这是一条已有笔记。\n\n[查看标题截图](pd-float://preview/custom-encrypted)"},
+    {"kind": "text", "page": 0, "point": [80, 160], "rect": [80, 160, 0, 0], "body": [320, 120], "scale": 1, "title": "文字笔记", "image_id": "preview-encrypted", "image_revision": 0, "text": "这是一条已有笔记。\n\n[查看标题截图](pd-float://preview/custom-encrypted)"},
     {"kind": "image", "page": 0, "point": [80, 230], "rect": [22, 30, 360, 60], "body": [360, 60], "scale": 1, "title": "标题截图", "image_id": "custom-encrypted", "image_revision": 1}
   ]
 }

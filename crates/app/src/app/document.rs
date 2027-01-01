@@ -134,35 +134,26 @@ impl PdfReaderApp {
         self.pdf_source = Some(source);
         self.document_path = Some(path);
         self.session = Some(session);
-        // 旧版或指纹不符的笔记可以只读查看，不产生无法保存的升级或关联任务。
-        self.reset_save_point(
-            pending_data && self.annotation_pdf.data_write_restriction().is_none(),
-        );
+        self.reset_save_point(pending_data);
         #[cfg(test)]
         crate::app::load_benchmark::mark("install");
     }
 
     fn describe_open(&mut self, title: &str, restored: usize, sidecar_migrated: bool) {
         self.message = format!("已打开：{title}");
-        let read_only = self.annotation_pdf.data_write_restriction().is_some();
         match &self.sidecar_base {
-            SidecarState::Relinking(_) => self.message.push_str(if read_only {
-                "（PDF 指纹不符，仅本次加载旧笔记，请核对位置和截图）"
-            } else {
-                "（已加载旧笔记，请核对位置和截图。保存时将备份原数据文件并重新关联）"
-            }),
-            SidecarState::Skipped(_) => self.message.push_str(if read_only {
-                "（PDF 指纹不符，已跳过旧笔记）"
+            SidecarState::Relinking(_) => self
+                .message
+                .push_str("（已加载旧笔记，请核对位置和截图。保存时将备份原数据文件并重新关联）"),
+            SidecarState::Skipped(_) => self.message.push_str(if self.annotation_pdf.encrypted {
+                "（PDF 指纹不符，已跳过旧笔记。可在「文件」菜单重新建立数据文件）"
             } else {
                 "（PDF 指纹不符，已跳过旧笔记。请另存为或在「文件」菜单重新建立数据文件）"
             }),
             SidecarState::Protected(error) => {
-                let hint = if read_only { "" } else { "，请另存为" };
+                let hint = self.data_write_restriction().unwrap_or("请另存为");
                 self.message
-                    .push_str(&format!("（{error}，已保护原数据文件{hint}）"));
-            }
-            _ if sidecar_migrated && read_only => {
-                self.message.push_str("（旧存档没有 PDF 指纹，请核对笔记）")
+                    .push_str(&format!("（{error}，已保护原数据文件，{hint}）"));
             }
             _ if sidecar_migrated => self.message.push_str(&format!(
                 "（旧存档没有 PDF 指纹，请核对笔记。保存后将绑定当前 PDF 并升级到 v{}）",

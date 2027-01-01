@@ -11,6 +11,7 @@ pub(in crate::app) struct PdfSource {
     fingerprint: Arc<OnceLock<persist::PdfSha256>>,
     // 仅记录最近一次通过内容检查的文件属性。失败后保留冲突提示，允许主动重试。
     verified: Cell<Option<PdfFileStamp>>,
+    pub(in crate::app) conflict_message: &'static str,
 }
 
 impl PdfSource {
@@ -21,6 +22,7 @@ impl PdfSource {
             bytes,
             fingerprint: Arc::default(),
             verified: Cell::new(Some(stamp)),
+            conflict_message: PDF_CONFLICT_MESSAGE,
         })
     }
 
@@ -41,7 +43,7 @@ impl PdfSource {
         self.verified.set(current);
         current
             .map(|_| ())
-            .ok_or_else(|| PDF_CONFLICT_MESSAGE.to_owned())
+            .ok_or_else(|| self.conflict_message.to_owned())
     }
 }
 

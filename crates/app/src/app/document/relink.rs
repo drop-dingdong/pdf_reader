@@ -106,16 +106,18 @@ impl PdfReaderApp {
                 self.install_document(*document, Vec::new());
             }
             (PromptKind::Rebuild, Decision::Rebuild) => {
-                if let Err(error) = self.rebuild_sidecar() {
+                if let Err(error) = self.save_confirmed(SavePlan::Rebuild) {
                     self.message = format!("无法重新建立数据文件：{error}");
                 }
             }
+            (PromptKind::Rebuild, _) => self.save_flow.remember_plaintext = false,
             _ => {}
         }
     }
 
     /// 等待决定时暂停其余帧操作，防止拖放、保存或快捷键作用到原文档。
     pub(in crate::app) fn draw_sidecar_prompt(&mut self, ctx: &egui::Context) -> bool {
+        let warn = self.needs_plaintext_warning();
         let Some(prompt) = self.sidecar_prompt.as_mut() else {
             return false;
         };
@@ -143,11 +145,7 @@ impl PdfReaderApp {
                                 data.dest_marks.iter().map(Vec::len).sum::<usize>()));
                         }
                         ui.label("外部添加注释、填写表单或替换 PDF 都可能改变指纹。请核对是否为同一文档，页码、预览位置和截图可能已过时。");
-                        if doc.session.opened().document.info().encrypted {
-                            ui.label("加密文档仅支持查看，无法保存关联或重建数据文件。");
-                        } else {
-                            ui.label("加载后可先检查。首次保存到原数据文件时会自动备份旧文件并更新关联。跳过后原数据文件受保护。");
-                        }
+                        ui.label("加载后可先检查。首次保存到原数据文件时会自动备份旧文件并更新关联。跳过后原数据文件受保护。");
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
                             let skip = ui.button("不加载，继续阅读");
@@ -165,6 +163,9 @@ impl PdfReaderApp {
                             });
                         }
                         ui.label("将先备份旧数据文件，再用当前会话的预览和引用点替换它。已跳过的旧笔记只保留在备份中。PDF 和待保存的注释不变。");
+                        if warn {
+                            dialogs::plaintext_notice(ui, &mut self.save_flow.remember_plaintext);
+                        }
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
                             let cancel = ui.button("取消");

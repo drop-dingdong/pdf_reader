@@ -247,6 +247,7 @@ pub(super) const CLICK_HIGHLIGHT: std::time::Duration = std::time::Duration::fro
 /// 注释列表点击后，中性定位轮廓的持续时间。
 pub(super) const ANNOTATION_FOCUS: std::time::Duration = std::time::Duration::from_millis(1200);
 
+pub(super) const ENCRYPTED_CONFLICT_MESSAGE: &str = "原 PDF 已被其他程序修改、删除或无法核验。当前修改仍在编辑器中。请先恢复打开时的加密 PDF 再保存笔记。";
 /// 写回前发现 PDF 被外部修改时的统一提示。
 pub(super) const PDF_CONFLICT_MESSAGE: &str = "原 PDF 已被其他程序修改、删除或无法核验。当前修改仍在编辑器中。请选择“另存为”并使用新路径，保持勾选“写入新 PDF 的数据文件”。";
 /// 滚动/缩放之后多久内不显示悬停预览（避免滚动时预览不断闪现）。

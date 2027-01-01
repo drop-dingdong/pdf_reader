@@ -114,7 +114,11 @@ pub(super) struct SaveFlowState {
     pub(super) compact_dialog: Option<String>,
     /// 整理副本的错误提示。
     pub(super) compact_error: Option<String>,
-    /// 是否正在等“原地写入 PDF”的确认。
+    /// 每次手动打开文档重新确认，只有写入成功才在本次会话内生效。
+    pub(super) plaintext_acknowledged: bool,
+    /// 确认框内的临时选择，取消或写入失败不更改全局偏好。
+    pub(super) remember_plaintext: bool,
+    /// 是否正在等原地保存确认。
     pub(super) pending_in_place: bool,
     /// 保存确认框里的错误。
     pub(super) in_place_error: Option<String>,
@@ -259,18 +263,18 @@ impl MarkdownState {
 }
 
 impl AnnotationPdfState {
-    /// 只有加密文档连独立数据文件也不能写。签名和 PDF 版本限制只影响原件。
-    pub(super) fn data_write_restriction(&self) -> Option<&'static str> {
-        self.encrypted
-            .then_some("加密文档暂不支持写入，注释、自定义预览和引用点只读")
+    pub(super) fn copy_restriction(&self) -> Option<&'static str> {
+        self.encrypted.then_some("加密文档不能另存 PDF 副本")
     }
 
-    /// PDF 原件不能改写时，编辑入口与命令执行都应提前拒绝。
+    /// 注释权限独立于数据文件，签名文档仍可逐字节复制。
     pub(super) fn write_restriction(&self) -> Option<&'static str> {
-        self.data_write_restriction().or_else(|| {
+        if self.encrypted {
+            Some("加密文档的 PDF 注释只读")
+        } else {
             self.has_signatures
                 .then_some("文档包含数字签名，全部注释只读")
-        })
+        }
     }
 
     pub(super) fn version_warning(&self) -> String {

@@ -15,10 +15,38 @@ pub(super) use target::CopyVersion;
 use transaction::{commit, StagedFile};
 
 impl PdfReaderApp {
+    /// 普通 PDF 的坏存档可以另存到新路径。加密 PDF 没有这条退路。
+    pub(super) fn data_write_restriction(&self) -> Option<&'static str> {
+        (self.annotation_pdf.encrypted && matches!(self.sidecar_base, SidecarState::Protected(_)))
+            .then_some("自定义数据只读，请先检查同名 JSON 并重新打开 PDF")
+    }
+
+    fn plaintext_allowed(&self) -> bool {
+        self.save_flow.plaintext_acknowledged || self.settings.save.skip_plaintext_warning
+    }
+
+    pub(super) fn needs_plaintext_warning(&self) -> bool {
+        self.annotation_pdf.encrypted && !self.plaintext_allowed()
+    }
+
+    /// 跳过错配存档后，加密文档只能通过明确的备份重建操作保存新笔记。
+    pub(super) fn confirmation_plan(&self) -> SavePlan {
+        if self.annotation_pdf.encrypted && self.sidecar_base.skipped() {
+            SavePlan::Rebuild
+        } else {
+            SavePlan::InPlace(self.in_place_writes())
+        }
+    }
+
+    pub(super) fn pdf_conflict_message(&self) -> &'static str {
+        self.pdf_source
+            .as_ref()
+            .map_or(PDF_CONFLICT_MESSAGE, |source| source.conflict_message)
+    }
+
     /// 文件菜单、快捷键和重建入口共用。切换文档只需检查草稿。
     pub(super) fn save_blocker(&self) -> Option<&'static str> {
-        self.annotation_pdf
-            .data_write_restriction()
+        self.data_write_restriction()
             .or_else(|| self.draft_save_blocker())
     }
 
@@ -158,12 +186,22 @@ impl PdfReaderApp {
 
     pub(super) fn save_in_place_now(&mut self) -> std::result::Result<(), String> {
         let pdf = self.document_path.clone().ok_or("没有打开的文档")?;
-        self.write_document(pdf, SavePlan::InPlace(self.in_place_writes()))
+        self.write_document(pdf, SavePlan::InPlace(self.in_place_writes()), false)
     }
 
-    pub(super) fn rebuild_sidecar(&mut self) -> std::result::Result<(), String> {
+    /// 仅由显示了明文说明的保存、关闭前保存或重建确认框调用。
+    pub(super) fn save_confirmed(&mut self, plan: SavePlan) -> std::result::Result<(), String> {
         let pdf = self.document_path.clone().ok_or("没有打开的文档")?;
-        self.write_document(pdf, SavePlan::Rebuild)
+        let remember = std::mem::take(&mut self.save_flow.remember_plaintext);
+        self.write_document(pdf, plan, true)?;
+        if self.needs_plaintext_warning() && plan.writes_source_data() {
+            self.save_flow.plaintext_acknowledged = true;
+            if remember {
+                self.settings.save.skip_plaintext_warning = true;
+                self.settings_dirty = true;
+            }
+        }
+        Ok(())
     }
 
     /// 副本可能只写了 PDF。笔记仍在内存时，必须保留关闭或切换请求，等待用户决定。
@@ -197,6 +235,17 @@ impl PdfReaderApp {
     }
 
     pub(super) fn save_all(&mut self) {
+        if self.in_place_writes().data && self.save_blocker().is_none() {
+            if matches!(self.confirmation_plan(), SavePlan::Rebuild) {
+                self.request_rebuild();
+                return;
+            }
+            if self.needs_plaintext_warning() {
+                self.save_flow.pending_in_place = true;
+                self.save_flow.in_place_error = None;
+                return;
+            }
+        }
         if let Err(error) = self.save_in_place_now() {
             self.message = error;
         }
@@ -260,7 +309,8 @@ impl PdfReaderApp {
 
     /// 打开「另存为」对话框，默认同目录 `<stem>-另存为.pdf`。
     pub(super) fn open_save_as_dialog(&mut self) {
-        if !self.require_data_write() {
+        if let Some(reason) = self.annotation_pdf.copy_restriction() {
+            self.message = reason.into();
             return;
         }
         let Some(pdf) = self.document_path.as_ref() else {
@@ -306,13 +356,14 @@ impl PdfReaderApp {
     ) -> std::result::Result<(), String> {
         let source = self.document_path.as_deref().ok_or("没有打开的文档")?;
         let plan = SavePlan::for_target(source, &target, self.in_place_writes(), options)?;
-        self.write_document(target, plan)
+        self.write_document(target, plan, false)
     }
 
     fn write_document(
         &mut self,
         target: PathBuf,
         plan: SavePlan,
+        plaintext_confirmed: bool,
     ) -> std::result::Result<(), String> {
         let Some(source) = self.document_path.clone() else {
             return Err("没有打开的文档".to_string());
@@ -349,7 +400,13 @@ impl PdfReaderApp {
             );
         }
         if opened.document.info().encrypted {
-            return Err("加密文档暂不支持写入".to_string());
+            // 密码只用来打开文档。数据文件使用当前会话和原始加密字节的指纹。
+            if plan.writes_pdf() || !in_place || target != source || !plan.writes_source_data() {
+                return Err("加密文档只允许保存独立数据文件，不能写入或另存 PDF".into());
+            }
+            if !plaintext_confirmed && !self.plaintext_allowed() {
+                return Err("保存前请确认自定义数据将以明文写入 JSON".into());
+            }
         }
         let write_source = plan.writes_source_data();
         let snapshot = self
@@ -394,7 +451,11 @@ impl PdfReaderApp {
                 .baseline()
                 .map(|text| text.map(str::to_owned))
                 .map_err(|error| {
-                    format!("{error}。已保护原数据文件，请另存为新路径并只写新数据文件。")
+                    if opened.document.info().encrypted {
+                        format!("{error}。已保护原数据文件。")
+                    } else {
+                        format!("{error}。已保护原数据文件，请另存为新路径并只写新数据文件。")
+                    }
                 })?
         } else {
             None

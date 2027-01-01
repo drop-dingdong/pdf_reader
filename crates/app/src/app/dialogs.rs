@@ -16,9 +16,19 @@ fn copy_target(draft: &str) -> PathBuf {
     target
 }
 
+pub(super) fn plaintext_notice(ui: &mut egui::Ui, remember: &mut bool) {
+    ui.separator();
+    ui.strong("自定义数据将以明文保存");
+    ui.label("预览正文、标题、链接和引用点将保存在同目录的 JSON 文件中。该文件及其备份不受 PDF 密码保护，原 PDF 的加密状态不变。");
+    ui.checkbox(remember, "以后不再提示")
+        .on_hover_text("对所有加密文档生效，可在「文件」菜单恢复提示");
+}
+
 impl PdfReaderApp {
     fn show_relink_notice(&self, ui: &mut egui::Ui) {
-        if self.sidecar_base.relinking() {
+        if matches!(self.confirmation_plan(), SavePlan::Rebuild) {
+            ui.label("旧笔记未加载。重建会先备份旧 JSON，再用当前预览和引用点替换它。");
+        } else if self.sidecar_base.relinking() {
             ui.label("首次更新原数据文件时，会自动保留旧 JSON 备份并关联当前 PDF。");
         }
     }
@@ -35,13 +45,17 @@ impl PdfReaderApp {
         let sidecar = persist::sidecar_path(&path);
         let Changes { pdf, data } = self.in_place_writes();
         if !pdf && !data {
+            self.save_flow.remember_plaintext = false;
             self.save_flow.pending_in_place = false;
             self.message = "无改动".to_string();
             return;
         }
         let conflict = self.pdf_conflict();
+        let warn = data && self.needs_plaintext_warning();
+        let plan = self.confirmation_plan();
+        let rebuild = matches!(plan, SavePlan::Rebuild);
         let error = self.save_flow.in_place_error.clone();
-        let mut decision: Option<u8> = None;
+        let mut decision = ctx.input(|i| i.key_pressed(Key::Escape)).then_some(0u8);
         egui::Modal::new(Id::unique("in-place-confirm")).show(ctx, |ui| {
             ui.set_width(520.0);
             let heading = match (pdf, data) {
@@ -70,8 +84,11 @@ impl PdfReaderApp {
                 }
             }
             self.show_relink_notice(ui);
+            if warn && !conflict {
+                plaintext_notice(ui, &mut self.save_flow.remember_plaintext);
+            }
             if conflict {
-                ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
+                ui.colored_label(Color32::from_rgb(200, 60, 60), self.pdf_conflict_message());
             }
             if let Some(error) = &error {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), error);
@@ -81,16 +98,27 @@ impl PdfReaderApp {
                 if ui.button("取消").clicked() {
                     decision = Some(0);
                 }
-                if ui.button("另存为…").clicked() {
+                if !self.annotation_pdf.encrypted && ui.button("另存为…").clicked() {
                     decision = Some(1);
                 }
-                if !conflict && ui.button("保存").clicked() {
+                if !conflict
+                    && ui
+                        .button(if rebuild {
+                            "备份并重新建立"
+                        } else if warn {
+                            "继续保存"
+                        } else {
+                            "保存"
+                        })
+                        .clicked()
+                {
                     decision = Some(2);
                 }
             });
         });
         match decision {
             Some(0) => {
+                self.save_flow.remember_plaintext = false;
                 self.save_flow.pending_in_place = false;
                 self.save_flow.in_place_error = None;
             }
@@ -99,12 +127,12 @@ impl PdfReaderApp {
                 self.save_flow.in_place_error = None;
                 self.open_save_as_dialog();
             }
-            Some(2) => match self.save_in_place_now() {
+            Some(2) => match self.save_confirmed(plan) {
                 Ok(()) => {
                     self.save_flow.pending_in_place = false;
                     self.save_flow.in_place_error = None;
                 }
-                // 失败/冲突：保留对话框与错误，用户可以直接改走另存为。
+                // 失败后保留对话框与错误，允许排除冲突后重试。
                 Err(error) => self.save_flow.in_place_error = Some(error),
             },
             _ => {}
@@ -120,13 +148,19 @@ impl PdfReaderApp {
         if self.save_flow.save_as.is_some() {
             return;
         }
+        // 关闭或切换请求接管原地保存框，避免两份确认同时响应。
+        self.save_flow.pending_in_place = false;
+        self.save_flow.in_place_error = None;
         let action = match &pending.kind {
             PendingActionKind::Quit => "关闭窗口".to_string(),
             PendingActionKind::Open(path) => format!("打开 {}", path.display()),
         };
         let Changes { pdf, data } = self.changes();
         let conflict = self.pdf_conflict();
-        let mut decision: Option<u8> = None;
+        let warn = data && self.needs_plaintext_warning();
+        let plan = self.confirmation_plan();
+        let rebuild = matches!(plan, SavePlan::Rebuild);
+        let mut decision = ctx.input(|i| i.key_pressed(Key::Escape)).then_some(4u8);
         egui::Modal::new(Id::unique("pending-action")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.heading("有未保存的改动");
@@ -140,18 +174,29 @@ impl PdfReaderApp {
                 ui.label("保存注释时将同步更新数据文件中的 PDF 指纹。");
             }
             self.show_relink_notice(ui);
+            if warn && !conflict {
+                plaintext_notice(ui, &mut self.save_flow.remember_plaintext);
+            }
             if conflict {
-                ui.colored_label(Color32::from_rgb(200, 60, 60), PDF_CONFLICT_MESSAGE);
+                ui.colored_label(Color32::from_rgb(200, 60, 60), self.pdf_conflict_message());
             }
             if let Some(error) = &self.save_flow.pending_action_error {
                 ui.colored_label(Color32::from_rgb(200, 60, 60), error);
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if !conflict && ui.button("保存并继续").clicked() {
+                if !conflict
+                    && ui
+                        .button(if rebuild {
+                            "备份并重建后继续"
+                        } else {
+                            "保存并继续"
+                        })
+                        .clicked()
+                {
                     decision = Some(0);
                 }
-                if ui.button("另存为…").clicked() {
+                if !self.annotation_pdf.encrypted && ui.button("另存为…").clicked() {
                     decision = Some(2);
                 }
                 if ui.button("不保存").clicked() {
@@ -163,13 +208,14 @@ impl PdfReaderApp {
             });
         });
         match decision {
-            Some(0) => match self.save_in_place_now() {
+            Some(0) => match self.save_confirmed(plan) {
                 Ok(()) => self.resume_after_save(ctx),
                 Err(error) => self.save_flow.pending_action_error = Some(error),
             },
             Some(2) => self.open_save_as_dialog(),
             Some(3) => self.continue_pending_action(ctx),
             Some(4) => {
+                self.save_flow.remember_plaintext = false;
                 self.save_flow.pending_action = None;
                 self.save_flow.pending_action_error = None;
             }

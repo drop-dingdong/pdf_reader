@@ -58,7 +58,7 @@ impl PreparedDocument {
             LoadRequest::Open { password } => *password,
             LoadRequest::AfterSave { .. } => None,
         };
-        let source = match &request {
+        let mut source = match &request {
             LoadRequest::Open { .. } => PdfSource::read(path)?,
             LoadRequest::AfterSave { expected, .. } => expected.clone(),
         };
@@ -166,6 +166,9 @@ impl PreparedDocument {
             LoadRequest::AfterSave { plan, .. } => Transition::AfterSave(plan),
         };
         let info = session.opened().document.info();
+        if info.encrypted {
+            source.conflict_message = ENCRYPTED_CONFLICT_MESSAGE;
+        }
         if version_read_only(version) || info.has_signatures || info.encrypted {
             // 文档只读时不能触发 /NM 重建。核对原始索引后，重号的后续条目沿用外部
             // 注释的会话 ID 和原件校验，另存副本也不会把它们误认成待删除的旧对象。
