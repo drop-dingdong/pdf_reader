@@ -64,17 +64,50 @@ impl SharedDocument {
 
     /// 取某页，并做边界检查（越界返回 [`CoreError::PageOutOfRange`]）。
     pub(crate) fn page(&self, index: PageIndex) -> Result<PdfPage<'_>> {
-        let page_count = self.geometries.len() as u32;
-        if index.get() >= page_count {
-            return Err(CoreError::PageOutOfRange {
-                page: index,
-                page_count,
-            });
-        }
-        self.document
-            .pages()
-            .get(index.get() as PdfPageIndex)
+        load_page(&self.document, self.geometries.len() as u32, index)
+    }
+}
+
+fn load_page<'a>(
+    document: &'a PdfDocument<'_>,
+    page_count: u32,
+    index: PageIndex,
+) -> Result<PdfPage<'a>> {
+    if index.get() >= page_count {
+        return Err(CoreError::PageOutOfRange {
+            page: index,
+            page_count,
+        });
+    }
+    document
+        .pages()
+        .get(index.get() as PdfPageIndex)
+        .map_err(to_core_error)
+}
+
+/// 暂存 PDF 的只读检查句柄。只加载指定页，不建立阅读会话或导航索引。
+pub struct PdfProbe(PdfDocument<'static>);
+
+impl PdfProbe {
+    /// 打开写回结果。调用方应在移动或删除暂存文件之前释放句柄。
+    pub fn open(path: &std::path::Path) -> Result<Self> {
+        crate::pdfium()?
+            .load_pdf_from_file(path, None)
+            .map(Self)
             .map_err(to_core_error)
+    }
+
+    /// 从文档直接取得页数。
+    pub fn page_count(&self) -> u32 {
+        self.0.pages().len() as u32
+    }
+
+    /// 试渲染指定页的无注释底图，使用与阅读器相同的整页渲染路径。
+    pub fn render_page(&self, index: PageIndex, scale: Scale) -> Result<Arc<RasterImage>> {
+        let page = load_page(&self.0, self.page_count(), index)?;
+        let geometry = page_geometry(&page)?;
+        let request = RenderRequest::new(index, scale, Rotation::None);
+        crate::raster::PdfiumRaster::render_page(&page, geometry, &request, false)
     }
 }
 
@@ -121,7 +154,14 @@ fn collect_pages(
     Ok((geometries.into(), navigation))
 }
 
+#[cfg(test)]
+thread_local! {
+    static GEOMETRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn page_geometry(page: &PdfPage<'_>) -> Result<PageGeometry> {
+    #[cfg(test)]
+    GEOMETRY_READS.set(GEOMETRY_READS.get() + 1);
     let rotation = to_rotation(page.rotation().map_err(to_core_error)?);
     // 关键：PDFium 的 FPDF_GetPageWidthF/HeightF 返回的是**已应用 /Rotate 的显示尺寸**，
     // 而 pdfcore 的 PageGeometry.size 约定为"未旋转的 MediaBox 尺寸"（旋转由布局叠加）。
@@ -300,6 +340,47 @@ pub(crate) fn to_rect(rect: PdfRect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_reads_only_selected_geometry_and_matches_full_render() {
+        if let Err(error) = crate::pdfium() {
+            assert_ne!(
+                std::env::var("PDF_READER_REQUIRE_PDFIUM").as_deref(),
+                Ok("1"),
+                "{error}"
+            );
+            return;
+        }
+        use std::io::Write;
+        let bytes = crate::fixtures::linked_pages_pdf(32);
+        let path = std::env::temp_dir().join(format!("pdf-probe-{}.pdf", std::process::id()));
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .write_all(&bytes)
+            .unwrap();
+        let index = PageIndex::new(31); // 非零裁剪原点，固有旋转 270°
+        let scale = Scale(0.5);
+        GEOMETRY_READS.set(0);
+        let probe = PdfProbe::open(&path).unwrap();
+        assert_eq!(probe.page_count(), 32);
+        assert_eq!(GEOMETRY_READS.get(), 0);
+        let actual = probe.render_page(index, scale).unwrap();
+        assert_eq!(GEOMETRY_READS.get(), 1);
+        drop(probe);
+        std::fs::remove_file(path).unwrap();
+
+        let full = crate::PdfiumBackend::new()
+            .open(Source::Bytes(&bytes), None)
+            .unwrap();
+        assert_eq!(GEOMETRY_READS.get(), 33);
+        let request = RenderRequest::new(index, scale, Rotation::None);
+        let expected = full.raster.render(&request).unwrap();
+        assert_eq!(
+            (actual.width, actual.height),
+            (expected.width, expected.height)
+        );
+        assert_eq!(actual.data(), expected.data());
+    }
 
     // 仅用于对照。复用同一套字段解析，让两组的区别限于是否重新打开每一页。
     fn separate_passes(

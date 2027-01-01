@@ -432,9 +432,23 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 - `idle` 从另一份 500 页正文切换到目标。仅 `text500` 再测三组，在旧文档中提交全文搜索 `fox`、提交第一页 400% 区域渲染、同时提交两者后立即切换，对应 `search`、`render`、`both`。任务可能在准备候选文档期间完成。显式等待只统计退出搜索线程和取消、等待渲染的调用，较早发生的 PDFium 锁竞争也可能计入 `backend`。
 - `source` 在打开时包含读取快照，重开时包含准备核验数据和复用快照。`backend` 包含打开 PDF、几何、元数据与导航。独立的 `document_page_passes` 分别记录文档加载、几何与导航合计（`pages_and_navigation`）、文档信息采集，跳过一轮预热后输出 30 轮配对微秒值，每轮交换先后顺序。
 - `session` 为创建会话及布局，`index` 合并统计有效版本判断和注释对象索引，与旧记录比较时取同一轮的 `version` 加 `index`，`readback` 为原生读回及与索引核对，`verify` 为再次比较文件与快照。
-- `save` 计时前已在第一页添加一笔墨迹。`total` 覆盖整个原地保存，包含 `writer` 子进程写回、`smoke` 暂存文件打开与单页试渲染、`reopen` 最终重开核验和安装，以及文件操作等开销。重开中的各字段是 `reopen` 的组成部分。
+- `save` 计时前已在第一页添加一笔墨迹。`total` 覆盖整个原地保存，包含 `writer` 子进程写回、`smoke` 暂存文件打开、页数检查与指定页试渲染（不扫描全书）、`reopen` 最终重开核验和安装，以及文件操作等开销。重开中的各字段是 `reopen` 的组成部分。
 
 这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
+
+### 暂存检查同轮对照
+
+在本轮分支根目录执行，`PDFIUM_PATH` 指向同一动态库。比较 `action=save` 的 `smoke` 和 `total`，并检查 `writer`、`reopen` 的波动。Linux 下按本机允许的 CPU 编号替换 2。
+
+```bash
+base=$(mktemp -d)
+git archive ddeffa3 | tar -xf - -C "$base"
+export PDFIUM_PATH="$(realpath vendor/pdfium-linux-x64/lib/libpdfium.so)"
+python3 scripts/measure-loading.py --debug --cases small lines2000 links2000 --runs 7 --baseline-dir "$base"
+taskset -c 2 python3 scripts/measure-loading.py --debug --cases links2000 lines2000 --runs 10 --baseline-dir "$base"
+```
+
+在真实文档副本上用 `PDF_READER_TIMING=1 cargo run --release -p app -- "$pdf"` 打开，新增一笔后原地保存，再新增一笔另存为。比较 `Save` 和 `SaveAs` 的 `Smoke_ms` 与 `total_ms`，确认重开后两份文件各自的注释正确。只改自定义数据或直接复制未修改的 PDF 不经过这项试渲染。
 
 ### 页面几何与链接同轮对照
 

@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use pdfcore::prelude::*;
-use pdfium_render::prelude::{PdfBitmap, PdfBitmapFormat, PdfRenderConfig};
+use pdfium_render::prelude::{PdfBitmap, PdfBitmapFormat, PdfPage, PdfRenderConfig};
 
 use crate::document::{to_pdfium_rotation, SharedDocument};
 use crate::error::to_core_error;
@@ -46,7 +46,18 @@ impl PageRaster for PdfiumRaster {
                 page_count,
             })?;
         let page = self.shared.page(request.page)?;
+        Self::render_page(&page, geometry, request, self.render_annotations)
+    }
+}
 
+impl PdfiumRaster {
+    /// 保存试渲染与阅读共用位图尺寸、固有旋转和 PDFium 配置。
+    pub(crate) fn render_page(
+        page: &PdfPage<'_>,
+        geometry: PageGeometry,
+        request: &RenderRequest,
+        render_annotations: bool,
+    ) -> Result<Arc<RasterImage>> {
         let scale = request.scale.0;
         if !(scale > 0.0) {
             return Err(CoreError::Internal(format!("非法渲染比例：{scale}")));
@@ -109,7 +120,7 @@ impl PageRaster for PdfiumRaster {
         // 红蓝就对调了（实测现象：黄色页显示成青色、蓝色字显示成红色）。
         // 关掉它，`PdfBitmapFormat::BGRA` 才真的是 B,G,R,A，与 `PixelFormat::Bgra8` 一致。
         let config = PdfRenderConfig::new()
-            .render_annotations(self.render_annotations)
+            .render_annotations(render_annotations)
             .set_reverse_byte_order(false)
             .set_fixed_size(page_px.0, page_px.1)
             .set_origin(origin.0, origin.1)

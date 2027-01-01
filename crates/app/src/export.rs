@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 
 use crate::json::quote;
 
+use backend_pdfium::document::PdfProbe;
 use backend_pdfium::pdf_patch::{InlineChanges, StyleUpdate};
-use backend_pdfium::PdfiumBackend;
 use pdfcore::annotation::{AnnotationKind, PdfObjectRef};
-use pdfcore::prelude::{PageIndex, PdfBackend, Point, RenderRequest, Rotation, Scale, Source};
+use pdfcore::prelude::{PageIndex, Point, Scale};
 
 /// 一条要导出的标注（已从 overlay 与正文表里取好）。
 #[derive(Debug, Clone)]
@@ -689,11 +689,8 @@ fn finalize(
 
 /// 主进程侧的冒烟校验：能重开、页数一致、能渲染一页。
 fn smoke_check(path: &Path, expected_pages: u32, items: &[ExportItem]) -> Result<(), String> {
-    let backend = PdfiumBackend::new();
-    let opened = backend
-        .open(Source::Path(path), None)
-        .map_err(|error| format!("导出的文件打不开：{error}"))?;
-    let pages = opened.document.info().page_count;
+    let probe = PdfProbe::open(path).map_err(|error| format!("导出的文件打不开：{error}"))?;
+    let pages = probe.page_count();
     if pages != expected_pages {
         return Err(format!("页数变了：{expected_pages} → {pages}"));
     }
@@ -702,9 +699,8 @@ fn smoke_check(path: &Path, expected_pages: u32, items: &[ExportItem]) -> Result
         .first()
         .map(|item| item.page)
         .unwrap_or(PageIndex::FIRST);
-    opened
-        .raster
-        .render(&RenderRequest::new(page, Scale(0.5), Rotation::None))
+    probe
+        .render_page(page, Scale(0.5))
         .map_err(|error| format!("导出的文件渲染失败：{error}"))?;
     Ok(())
 }
@@ -922,6 +918,40 @@ mod tests {
             "不能动已有文件"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn smoke_checks_selected_page_before_rename() {
+        let _guard = crate::pdfium_test_lock();
+        if backend_pdfium::pdfium().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "pdf-smoke-{}-{}",
+            std::process::id(),
+            unique_suffix()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let staged = dir.join("staged.pdf");
+        let output = dir.join("final.pdf");
+        std::fs::write(&staged, b"broken").unwrap();
+        let error = finalize(&staged, &output, 2, &[]).unwrap_err();
+        assert!(error.contains("打不开"), "{error}");
+        assert!(!output.exists());
+
+        std::fs::write(&staged, backend_pdfium::fixtures::two_page_pdf()).unwrap();
+        smoke_check(&staged, 2, &[]).unwrap();
+        let mut item = highlight();
+        item.page = PageIndex::new(1); // 带 /Rotate 90
+        smoke_check(&staged, 2, std::slice::from_ref(&item)).unwrap();
+
+        // 必须验证第一条新增注释所在页，越界不能退回首页或截断页号。
+        item.page = PageIndex::new(65536);
+        let items = [item, highlight()];
+        let error = finalize(&staged, &output, 2, &items).unwrap_err();
+        assert!(error.contains("渲染失败"), "{error}");
+        assert!(staged.exists() && !output.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
