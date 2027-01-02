@@ -159,7 +159,11 @@ impl PdfReaderApp {
 
     /// 请求打开另一个文件：脏就先弹提示，干净就直接延后打开。
     pub(super) fn request_open(&mut self, path: PathBuf) {
-        if self.sidecar_prompt.is_some() || self.document_path.as_ref() == Some(&path) {
+        if self.opening.is_some()
+            || self.pending_open.is_some()
+            || self.sidecar_prompt.is_some()
+            || self.document_path.as_ref() == Some(&path)
+        {
             return;
         }
         if !self.defer_document_action(PendingActionKind::Open(path.clone())) {
@@ -366,6 +370,9 @@ impl PdfReaderApp {
         plan: SavePlan,
         plaintext_confirmed: bool,
     ) -> std::result::Result<(), String> {
+        if self.opening.is_some() {
+            return Err("正在打开文档，请稍后保存".into());
+        }
         let action = match plan {
             SavePlan::Copy(_) => DocumentAction::SaveAs,
             _ if !plan.writes_pdf() && plan.writes_source_data() => DocumentAction::Notes,

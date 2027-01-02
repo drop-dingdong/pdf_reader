@@ -66,6 +66,8 @@ use state::{AnnotationPdfState, MarkdownState, RuntimeState, SaveFlowState};
 
 /// 应用状态。
 pub struct PdfReaderApp {
+    // 必须先于 session 析构，确保退出时原生读回已结束。
+    opening: Option<document::OpenTask>,
     session: Option<DocumentSession>,
     navigation: Option<Arc<NavigationIndex>>,
     render: textures::PageRenderState,
@@ -345,6 +347,10 @@ impl PdfReaderApp {
             None,
             None,
         );
+        // 回放和同步测试没有事件循环，构造时就需要可用会话。
+        if let Some(path) = app.pending_open.take() {
+            app.open(&path, None);
+        }
         // 无窗口时没有窗口尺寸，给一个明确的默认视口（回放脚本也可以覆盖它）。
         app.commands
             .push(ViewerCommand::ResizeViewport(Size::new(1100.0, 900.0)));
@@ -364,6 +370,7 @@ impl PdfReaderApp {
         let ui_settings = settings.ui.clone();
         let save_settings = settings.save.clone();
         let mut app = Self {
+            opening: None,
             session: None,
             navigation: None,
             render: textures::PageRenderState::new(texture_budget_bytes()),
@@ -385,7 +392,8 @@ impl PdfReaderApp {
             settings_path,
             settings_dirty: false,
             pending_window_size: None,
-            pending_open: None,
+            // 窗口初始化不访问 PDF，首帧才启动打开任务。
+            pending_open: initial,
             open_path_input: String::new(),
             pending_view_restore: None,
             backup_before_inplace: save_settings.backup_in_place,
@@ -474,9 +482,6 @@ impl PdfReaderApp {
             app.message = warning;
         }
         app.reset_save_point(false);
-        if let Some(path) = initial {
-            app.open(&path, None);
-        }
         app
     }
 }

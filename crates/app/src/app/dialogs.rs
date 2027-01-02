@@ -876,9 +876,17 @@ impl PdfReaderApp {
         let Some(path) = self.password_for.clone() else {
             return;
         };
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let mut cancel = close || ctx.input(|i| i.key_pressed(Key::Escape));
         egui::Modal::new(Id::unique("pdf-password")).show(ctx, |ui| {
             ui.set_width(320.0);
             ui.heading("文档已加密");
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
             ui.label(format!("{}", path.display()));
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.password_input)
@@ -888,16 +896,21 @@ impl PdfReaderApp {
             let submitted =
                 response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             ui.horizontal(|ui| {
-                if ui.button("打开").clicked() || submitted {
-                    let password = self.password_input.clone();
-                    self.open(&path, Some(&password));
-                    ctx.request_repaint();
-                }
-                if ui.button("取消").clicked() {
+                if (ui.button("打开").clicked() || submitted) && !cancel {
+                    let password = std::mem::take(&mut self.password_input);
                     self.password_for = None;
-                    self.message = "已取消打开加密文档".to_string();
+                    self.error = None;
+                    self.start_open(path, Some(password), ctx);
                 }
+                cancel |= ui.button("取消").clicked();
             });
         });
+        if cancel {
+            self.password_for = None;
+            self.password_input.clear();
+            self.error = None;
+            self.message = "已取消打开加密文档".to_string();
+            ctx.request_repaint();
+        }
     }
 }

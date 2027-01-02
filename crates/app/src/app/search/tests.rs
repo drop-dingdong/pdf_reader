@@ -348,7 +348,8 @@ fn cancelling_sidecar_prompt_resumes_search_but_accepting_discards_it() {
     app.open(&original, None);
     start_partial_search(&mut app, &ctx);
     let partial = app.search.progress().unwrap();
-    app.open(&candidate, None);
+    app.start_open(candidate.clone(), None, &ctx);
+    crate::app::test_support::finish_opening(&mut app, &ctx);
     assert!(app.sidecar_prompt.is_some() && app.search.worker.is_none());
     frame(&mut app, &ctx, Default::default());
     assert_eq!(app.search.progress(), Some(partial));
@@ -360,7 +361,8 @@ fn cancelling_sidecar_prompt_resumes_search_but_accepting_discards_it() {
     assert_eq!(app.visible_search_hits().1, Some(1));
 
     start_partial_search(&mut app, &ctx);
-    app.open(&candidate, None);
+    app.start_open(candidate.clone(), None, &ctx);
+    crate::app::test_support::finish_opening(&mut app, &ctx);
     app.skip_sidecar();
     assert_eq!(app.document_path.as_ref(), Some(&candidate));
     assert!(app.search.progress().is_none() && app.search.worker.is_none());

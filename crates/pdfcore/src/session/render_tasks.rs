@@ -162,11 +162,14 @@ impl RenderTasks {
         self.failures.clear();
     }
 
-    pub(super) fn stop_and_wait(&mut self) {
+    pub(super) fn stop(&mut self) -> impl FnOnce() + Send + 'static {
         self.invalidate();
-        self.scheduler.wait_idle();
-        // 候选文档打开失败后旧会话还会继续使用。切换前的完成通知不能带到这时。
-        self.scheduler.drain_completions(usize::MAX);
+        let scheduler = self.scheduler.clone();
+        move || {
+            scheduler.wait_idle();
+            // 候选文档打开失败后旧会话还会继续使用。切换前的完成通知不能带到这时。
+            scheduler.drain_completions(usize::MAX);
+        }
     }
 
     pub(super) fn pump(&mut self, cache: &dyn RenderCache, events: &mut Vec<SessionEvent>) {
@@ -274,7 +277,8 @@ mod tests {
         for col in 0..65 {
             jobs.request(&cache, tile(col), Consumer::View);
         }
-        jobs.stop_and_wait();
+        let wait = jobs.stop();
+        std::thread::spawn(wait).join().unwrap();
         assert_eq!(jobs.pending(), 0);
         assert!(jobs.request(&cache, tile(0), Consumer::View));
         let mut events = Vec::new();

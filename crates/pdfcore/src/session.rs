@@ -358,7 +358,13 @@ impl DocumentSession {
 
     /// 文档切换期间暂停提交，并等待后端空闲。保留会话，以便切换失败后继续使用。
     pub fn cancel_and_wait_for_renders(&mut self) {
-        self.renders.stop_and_wait();
+        let wait = self.cancel_renders_for_switch();
+        wait();
+    }
+
+    /// 取消旧任务，返回可移交后台的等待操作。调用方须在等待结束前暂停提交和取回渲染。
+    pub fn cancel_renders_for_switch(&mut self) -> impl FnOnce() + Send + 'static {
+        self.renders.stop()
     }
 
     /// 该页当前**波段**的渲染比例（≥ 显示比例）。

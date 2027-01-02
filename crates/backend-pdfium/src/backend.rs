@@ -6,7 +6,7 @@ use pdfcore::prelude::*;
 
 use crate::document::{PdfiumDocument, SharedDocument};
 use crate::raster::PdfiumRaster;
-use crate::readback::{read_with_pages, PageData, Readback};
+use crate::readback::{read_with_pages, PageData, Readback, ScanControl};
 use crate::text::PdfiumTextLayer;
 
 /// PDFium 后端。
@@ -132,8 +132,17 @@ impl LoadedPdf<'_> {
     /// 从同一快照一次逐页加载，获取页面、导航和注释。
     /// 与 readback::read_bytes 一样，调用方必须先暂停其他 PDFium 调用。
     pub fn scan_with_annotations(self) -> Result<ScannedPdf> {
+        self.scan_with_control(&ScanControl::default())
+    }
+
+    /// 同 scan_with_annotations，允许打开任务按页取消。调用方须独占 PDFium。
+    pub fn scan_with_control(self, control: &ScanControl) -> Result<ScannedPdf> {
         let mut pages = PageData::default();
-        let readback = read_with_pages(&self.bytes, self.password, &mut pages);
+        let readback = read_with_pages(&self.bytes, self.password, &mut pages, control);
+        // 取消留下的半张页表不能触发独立扫描或只读降级。
+        if control.cancelled() {
+            return Err(CoreError::Cancelled);
+        }
         self.finish_scan(pages, readback)
     }
 

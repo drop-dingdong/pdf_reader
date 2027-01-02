@@ -15,6 +15,7 @@ pub(crate) enum Action {
 pub(crate) enum Outcome {
     Ok,
     Failed,
+    Cancelled,
     Password,
     Relink,
     Unchanged,
@@ -42,6 +43,7 @@ pub(crate) enum Stage {
     MatchIndex,
     Validate,
     Verify,
+    Handoff,
     Identity,
     Install,
 }

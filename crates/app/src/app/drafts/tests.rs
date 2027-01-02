@@ -286,9 +286,12 @@ fn submitting_a_new_preview_then_saving_reopens_exactly_one_copy() {
     assert!(app.pending_open.is_none() && app.save_flow.pending_action.is_some());
     assert_eq!(app.history.len(), 1);
     click(&mut app, &ctx, "保存并继续");
-    frame(&mut app, &ctx, Default::default());
+    assert!(app.opening.is_some());
+    crate::app::test_support::finish_opening(&mut app, &ctx);
     assert_eq!(app.document_path.as_ref(), Some(&b));
     frame(&mut app, &ctx, drop_pdf(&a));
+    crate::app::test_support::finish_opening(&mut app, &ctx);
+    assert_eq!(app.document_path.as_ref(), Some(&a));
     assert_eq!(app.custom_previews.len(), 1);
     assert_eq!(app.custom_previews[0].title, "新标题");
     assert_eq!(app.custom_previews[0].text.as_deref(), Some("正文"));

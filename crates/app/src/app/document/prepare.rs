@@ -53,19 +53,41 @@ impl PreparedDocument {
         path: &Path,
         request: LoadRequest<'_>,
         op: &mut Operation,
+        control: &backend_pdfium::readback::ScanControl,
         pause_for_readback: impl FnOnce(&mut Operation),
     ) -> Result<Self> {
+        let check_cancel = || {
+            if control.cancelled() {
+                Err(CoreError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        check_cancel()?;
         let password = match &request {
             LoadRequest::Open { password } => *password,
             LoadRequest::AfterSave { .. } => None,
         };
         op.enter(Stage::Source);
         let mut source = match &request {
-            LoadRequest::Open { .. } => PdfSource::read(path)?,
+            LoadRequest::Open { .. } => PdfSource::read(path).map_err(|error| {
+                let reason = match error.kind() {
+                    std::io::ErrorKind::NotFound => "文件不存在".to_string(),
+                    _ if path.is_dir() => "路径指向目录，请选择 PDF 文件".to_string(),
+                    _ => error.to_string(),
+                };
+                CoreError::Io(reason)
+            })?,
             LoadRequest::AfterSave { expected, .. } => expected.clone(),
         };
+        check_cancel()?;
         op.enter(Stage::Pdfium);
-        let loaded = PdfiumBackend::new().load_shared(source.bytes.clone(), password)?;
+        let loaded = PdfiumBackend::new()
+            .load_shared(source.bytes.clone(), password)
+            .map_err(|error| match error {
+                CoreError::PasswordRequired if password.is_some() => CoreError::IncorrectPassword,
+                other => other,
+            })?;
         // PDFium 可能“打开成功但页数为 0”（空页树、损坏对象、未启用的过滤器）。
         // 必须在建 DocumentSession / 访问第 1 页之前拒绝，否则会报 page#1/0。
         if loaded.info().page_count == 0 {
@@ -83,7 +105,8 @@ impl PreparedDocument {
         // 原生读回绕过 pdfium-render 全局锁。旧会话归还 PDFium 后才可逐页扫描。
         pause_for_readback(op);
         op.enter(Stage::ScanWithAnnotations);
-        let scan = loaded.scan_with_annotations()?;
+        check_cancel()?;
+        let scan = loaded.scan_with_control(control)?;
         op.record_scan(scan.combined);
         let opened = scan.opened;
         op.enter(Stage::Session);
@@ -105,9 +128,11 @@ impl PreparedDocument {
             Box::new(RangeSelection::new()),
         )?;
 
+        check_cancel()?;
         op.enter(Stage::Index);
         let (version, index) =
             backend_pdfium::pdf_index::annotation_index_with_version(&source.bytes);
+        check_cancel()?;
         op.enter(Stage::Sidecar);
         let sidecar = load_notes(path, session.opened(), &source, &request);
         let (base, saved) = match sidecar {
@@ -177,6 +202,7 @@ impl PreparedDocument {
             }
         }
         annotations::normalize_readback_geometry(&mut readback, &origins);
+        check_cancel()?;
         op.enter(Stage::Verify);
         // 打开期间发生变化，或替换后目标与暂存结果不同，都不能接管会话。
         source

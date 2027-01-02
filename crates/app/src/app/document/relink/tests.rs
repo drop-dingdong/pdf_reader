@@ -375,6 +375,9 @@ fn encrypted_first_save_on_switch_warns_and_remembers_only_after_success() {
         fs::remove_file(notes).unwrap();
         click(app, &ctx, "以后不再提示");
         click(app, &ctx, "保存并继续");
+        assert!(app.opening.is_some());
+        assert_eq!(app.document_path.as_deref(), Some(pdf));
+        crate::app::test_support::finish_opening(app, &ctx);
         assert_eq!(app.document_path.as_ref(), Some(&other));
         assert!(app.settings.save.skip_plaintext_warning);
         assert!(!app.settings.to_json().contains("\"reader\""));

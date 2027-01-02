@@ -96,3 +96,16 @@ pub(super) fn click(app: &mut PdfReaderApp, ctx: &egui::Context, label: &str) {
         );
     }
 }
+
+/// 只驱动等待帧，完成后不再向新会话提交输入。
+pub(super) fn finish_opening(app: &mut PdfReaderApp, ctx: &egui::Context) {
+    let start = std::time::Instant::now();
+    while app.opening.is_some() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "后台打开超时"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        frame(app, ctx, Default::default());
+    }
+}

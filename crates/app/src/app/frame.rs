@@ -13,7 +13,8 @@ impl PdfReaderApp {
     }
 
     pub(super) fn modal_owns_keyboard(&self, ctx: &egui::Context) -> bool {
-        self.editing_title.is_some()
+        self.opening.is_some()
+            || self.editing_title.is_some()
             || self.note_dialog.is_some()
             || self.custom_dialog.is_some()
             || self.password_for.is_some()
@@ -292,6 +293,14 @@ impl PdfReaderApp {
             egui::Theme::Light
         });
         self.apply_pending_window_size(&ctx);
+        if self.opening_frame(ui) {
+            return;
+        }
+        if self.password_for.is_some() {
+            self.draw_open_background(ui);
+            self.draw_password_prompt(&ctx);
+            return;
+        }
         if self.draw_sidecar_prompt(&ctx) {
             return;
         }
@@ -318,8 +327,9 @@ impl PdfReaderApp {
         // 拖放/菜单请求的文件必须在“空状态提前返回”之前真正打开；否则
         // pending_open 只会在已有 session 的帧末尾消费，启动后拖入 PDF 没反应。
         if let Some(path) = self.pending_open.take() {
-            self.open(&path, None);
-            ctx.request_repaint();
+            self.start_open(path, None, &ctx);
+            self.draw_open_background(ui);
+            return;
         }
         if self.draw_sidecar_prompt(&ctx) {
             return;
@@ -330,7 +340,6 @@ impl PdfReaderApp {
         let Some(mut session) = self.session.take() else {
             self.draw_message_log(ui);
             self.draw_empty(ui);
-            self.draw_password_prompt(&ctx);
             return;
         };
 
@@ -460,7 +469,6 @@ impl PdfReaderApp {
         } else if pending > 0 {
             ctx.request_repaint();
         }
-        self.draw_password_prompt(&ctx);
         self.draw_edit_dialogs(&ctx);
         self.draw_external_link_dialog(&ctx);
         // 样式/视图改动不抢在拖动中写盘：指针空闲时再落一次。
@@ -477,8 +485,7 @@ impl PdfReaderApp {
         // 菜单里请求的"打开另一个文件"放在最后：此时 `self.session` 已经放回，
         // 打开新文档不会被旧 session 覆盖，也不会把新文件的阅读状态写坏。
         if let Some(path) = self.pending_open.take() {
-            self.open(&path, None);
-            ctx.request_repaint();
+            self.start_open(path, None, &ctx);
         }
     }
 

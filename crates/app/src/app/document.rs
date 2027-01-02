@@ -4,8 +4,10 @@ use crate::persist;
 use std::path::Path;
 
 mod annotations;
+mod background;
 #[cfg(test)]
 pub(super) use annotations::normalize_readback_geometry;
+pub(super) use background::OpenTask;
 mod notes;
 mod prepare;
 mod reading;
@@ -20,17 +22,29 @@ pub(super) use source::{matching_stamp, PdfSource};
 use transition::Transition;
 
 impl PdfReaderApp {
-    pub(super) fn open(&mut self, path: &Path, password: Option<&str>) {
-        if self.sidecar_prompt.is_some() {
-            return;
+    fn can_start_open(&mut self, path: &Path) -> bool {
+        if self.opening.is_some() || self.sidecar_prompt.is_some() {
+            return false;
         }
         // 延迟打开和密码重试时，输入可能已在排队后发生变化。
         if self.draft_save_blocker().is_some() {
             self.request_open(path.to_owned());
+            return false;
+        }
+        true
+    }
+
+    /// 无窗口回放、基准和直接调用的测试同步执行。窗口入口使用 start_open。
+    pub(super) fn open(&mut self, path: &Path, password: Option<&str>) {
+        if !self.can_start_open(path) {
             return;
         }
         let mut op = Operation::new(DocumentAction::Open, None);
         let result = self.prepare_document(path, LoadRequest::Open { password }, &mut op);
+        self.finish_open(path, result, op);
+    }
+
+    fn finish_open(&mut self, path: &Path, result: Result<PreparedDocument>, mut op: Operation) {
         let outcome = match &result {
             Ok(document) if document.base.relinking() => Outcome::Relink,
             Ok(_) => Outcome::Ok,
@@ -53,6 +67,7 @@ impl PdfReaderApp {
             Err(CoreError::PasswordRequired) => {
                 self.password_for = Some(path.to_path_buf());
                 self.password_input.clear();
+                self.error = None;
             }
             Err(CoreError::IncorrectPassword) => {
                 self.password_for = Some(path.to_path_buf());
@@ -60,12 +75,7 @@ impl PdfReaderApp {
             }
             Err(error) => {
                 let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-                let reason = match std::fs::metadata(path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => "文件不存在".to_string(),
-                    Ok(meta) if meta.is_dir() => "路径指向目录，请选择 PDF 文件".to_string(),
-                    _ => error.to_string(),
-                };
-                let message = format!("无法打开 {}：{reason}", absolute.display());
+                let message = format!("无法打开 {}：{error}", absolute.display());
                 eprintln!("[open] {message}");
                 self.error = Some(message);
                 if self.session.is_none() {
@@ -76,14 +86,14 @@ impl PdfReaderApp {
         op.finish(outcome);
     }
 
-    /// 旧会话的协调只在这里执行。候选文档不持有当前窗口或其搜索状态。
+    /// 保存后重开及无窗口测试同步等待旧任务退出。窗口打开把等待操作移交后台。
     fn prepare_document(
         &mut self,
         path: &Path,
         request: LoadRequest<'_>,
         op: &mut Operation,
     ) -> Result<PreparedDocument> {
-        PreparedDocument::read(path, request, op, |op| {
+        PreparedDocument::read(path, request, op, &Default::default(), |op| {
             op.enter(Stage::SearchWait);
             self.search.pause_for_readback();
             op.enter(Stage::RenderWait);

@@ -13,6 +13,7 @@ pub use index::CheckedIndex;
 
 use std::ffi::{c_uint, c_ulong, c_void, CString};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use pdfcore::annotation::{Annotation, AnnotationKind};
 use pdfcore::prelude::{PageIndex, Point, Rect};
@@ -66,25 +67,53 @@ pub struct Readback {
     pub extra_ink_strokes: usize,
 }
 
+/// 单次打开任务的取消标记和当前扫描页。进度不持有任何 PDFium 句柄。
+#[derive(Default)]
+pub struct ScanControl {
+    cancelled: AtomicBool,
+    page: AtomicU32,
+    total: AtomicU32,
+}
+
+impl ScanControl {
+    /// 当前页完成后退出。取消不可撤销。
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// 是否应丢弃本次候选结果。
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// 从 1 开始的当前页和总页数，尚未开始时返回 None。
+    pub fn progress(&self) -> Option<(u32, u32)> {
+        let page = self.page.load(Ordering::Acquire);
+        (page != 0).then(|| (page, self.total.load(Ordering::Relaxed)))
+    }
+}
+
 /// 打开 `path`，逐页读回五种注释；`password` 用于加密文档。
 pub fn read(path: &Path, password: Option<&str>) -> Result<Readback, String> {
-    read_source(pdfcore::prelude::Source::Path(path), password, None)
+    read_source(pdfcore::prelude::Source::Path(path), password, None, None)
 }
 
 /// 从会话快照读回注释，避免路径在解析索引后指向另一份文件。
 pub fn read_bytes(bytes: &[u8], password: Option<&str>) -> Result<Readback, String> {
-    read_source(pdfcore::prelude::Source::Bytes(bytes), password, None)
+    read_source(pdfcore::prelude::Source::Bytes(bytes), password, None, None)
 }
 
 pub(crate) fn read_with_pages(
     bytes: &[u8],
     password: Option<&str>,
     pages: &mut PageData,
+    control: &ScanControl,
 ) -> Result<Readback, String> {
     read_source(
         pdfcore::prelude::Source::Bytes(bytes),
         password,
         Some(pages),
+        Some(control),
     )
 }
 
@@ -92,6 +121,7 @@ fn read_source(
     source: pdfcore::prelude::Source<'_>,
     password: Option<&str>,
     pages: Option<&mut PageData>,
+    control: Option<&ScanControl>,
 ) -> Result<Readback, String> {
     use pdfcore::prelude::Source;
     crate::library::pdfium().map_err(|error| error.to_string())?;
@@ -117,7 +147,7 @@ fn read_source(
             return Err("打不开 PDF（密码错误或文件损坏）".into());
         }
         let collector = pages.and_then(|out| pages::Collector::new(&ffi._library, out));
-        let result = read_document(&ffi, document, collector);
+        let result = read_document(&ffi, document, collector, control);
         (ffi.close_document)(document);
         result
     }
@@ -127,13 +157,24 @@ unsafe fn read_document(
     ffi: &Ffi,
     document: *mut c_void,
     mut collector: Option<pages::Collector<'_>>,
+    control: Option<&ScanControl>,
 ) -> Result<Readback, String> {
     let page_count = (ffi.page_count)(document);
     if page_count <= 0 {
         return Err("注释读回无法取得有效页数".into());
     }
     let mut out = Readback::default();
+    if let Some(control) = control {
+        control.total.store(page_count as u32, Ordering::Relaxed);
+    }
     for page_index in 0..page_count {
+        if let Some(control) = control {
+            // 上一页的全部句柄已经归还。read_source 仍负责关闭文档。
+            if control.cancelled() {
+                return Err("已取消页面扫描".into());
+            }
+            control.page.store(page_index as u32 + 1, Ordering::Release);
+        }
         let skipped = out.skipped;
         let page = (ffi.load_page)(document, page_index);
         if page.is_null() {

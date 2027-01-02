@@ -41,8 +41,18 @@ impl SearchState {
     /// 候选文档尚未通过核验，不能把等待原生接口当作用户取消查询。
     /// 若安装成功，整个 SearchState 会被替换。否则旧搜索栏下一帧继续。
     pub(super) fn pause_for_readback(&mut self) {
+        let wait = self.pause_for_switch();
+        wait();
+    }
+
+    /// 立即断开旧队列，把可能阻塞的线程回收交给打开任务。
+    pub(super) fn pause_for_switch(&mut self) -> impl FnOnce() + Send + 'static {
         self.paused = self.progress();
-        self.worker = None;
+        let mut worker = self.worker.take();
+        if let Some(worker) = &mut worker {
+            worker.cancel();
+        }
+        move || drop(worker)
     }
 
     fn stop(&mut self) {

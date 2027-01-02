@@ -15,6 +15,23 @@ fn combined_scan_preserves_geometry_navigation_and_raw_annotations() {
         return;
     }
     let backend = PdfiumBackend::new();
+    let control = readback::ScanControl::default();
+    let bytes: Arc<[u8]> = fixtures::linked_pages_pdf(8).into();
+    let loaded = backend.load_shared(bytes.clone(), None).unwrap();
+    control.cancel();
+    assert!(matches!(
+        loaded.scan_with_control(&control),
+        Err(CoreError::Cancelled)
+    ));
+    assert_eq!(control.progress(), None);
+    let next = readback::ScanControl::default();
+    let scan = backend
+        .load_shared(bytes, None)
+        .unwrap()
+        .scan_with_control(&next)
+        .unwrap();
+    assert_eq!(next.progress(), Some((8, 8)));
+    assert!(scan.combined);
     for bytes in [
         fixtures::two_page_pdf(),
         fixtures::linked_pages_pdf(32),

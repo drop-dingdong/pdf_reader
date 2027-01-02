@@ -306,12 +306,17 @@ fn frame_switch_replaces_queued_view_commands_before_dispatch() {
     // 恰在 A 的延迟跳页即将执行时切到 B。
     app.request_open(b.clone());
     frame(&mut app);
+    assert!(app.opening.is_some());
+    assert_eq!(app.document_path.as_ref(), Some(&a));
+    crate::app::test_support::finish_opening(&mut app, &ctx);
     frame(&mut app);
     assert_eq!(app.document_path.as_ref(), Some(&b));
     let state = app.session.as_ref().unwrap().state();
     assert_eq!(state.current_page, PageIndex::FIRST);
     assert_eq!(state.zoom, 1.0);
     app.request_open(a.clone());
+    frame(&mut app);
+    crate::app::test_support::finish_opening(&mut app, &ctx);
     for _ in 0..5 {
         frame(&mut app);
     }

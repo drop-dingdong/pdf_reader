@@ -30,6 +30,25 @@ pub(super) struct CanvasPaint {
 }
 
 impl PdfReaderApp {
+    /// 仅访问内存布局与已有纹理。等待期间不提交渲染、不访问文本层或处理输入。
+    pub(super) fn draw_open_background(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let canvas = self.canvas_rect;
+            if !canvas.is_positive() || self.render.visible.is_empty() {
+                return;
+            }
+            if let Some(session) = self.session.take() {
+                let paint = CanvasPaint {
+                    painter: ui.painter_at(canvas),
+                    canvas,
+                    scroll: session.viewport().scroll,
+                };
+                self.paint_pages(&session, &paint, &self.render.visible.clone());
+                self.session = Some(session);
+            }
+        });
+    }
+
     /// 画布：页面（纹理或白底页框）+ 高亮 + 鼠标交互。
     pub(super) fn draw_canvas(
         &mut self,

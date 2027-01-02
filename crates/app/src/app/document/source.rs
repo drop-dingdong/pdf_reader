@@ -49,6 +49,13 @@ impl PdfSource {
             .get_or_init(|| persist::PdfSha256::compute(&self.bytes))
     }
 
+    /// 后台完成逐字节复核后，交接时只检查文件属性，避免在窗口线程再读整份 PDF。
+    pub(super) fn unchanged_since_verify(&self, path: &Path) -> bool {
+        self.verified
+            .get()
+            .is_some_and(|stamp| pdf_file_stamp(path).ok() == Some(stamp))
+    }
+
     pub(in crate::app) fn conflict_hint(&self, path: &Path) -> bool {
         // 仅时间戳变化时核验一次，避免阻止保存内容未变的文件。
         self.verified.get().is_none_or(|stamp| {

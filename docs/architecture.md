@@ -102,19 +102,23 @@
 ### 4.1 打开文档
 
 ```text
-open / reopen_saved → prepare_document → PreparedDocument::read
-   → 创建候选会话，检查页数，构建 PDF 对象索引，读取同名 JSON
-   → 停止旧会话的搜索并等待渲染空闲，读回注释，归一化页面坐标
-   → Open 构建导航和笔记，AfterSave 核对页数、注释和本次写入的 JSON
+窗口 start_open → OpenTask 读取文件，回放 open 和保存 reopen_saved 同步准备
+   → PreparedDocument::read 校验快照、口令与页数
+   → 等待旧搜索退出和渲染空闲，逐页采集几何、链接和注释
+   → 创建候选会话，构建 PDF 对象索引，读取同名 JSON，核对索引和源文件
+   → 普通打开由 UI 接收结果，必要时等待密码重试或存档选择
+   → 保存后重开在事务内另行核对原件几何、写入内容和注释身份
    → install_document 提交会话，更新对象号、阅读位置、文档标识和保存点
 ```
 
-[`operation.rs`](../crates/app/src/operation.rs) 用同一组阶段驱动可选通知、[本地计时](diagnostics.md#文档操作计时)和测试基准。接收方断开不影响保存。当前执行仍为同步。[`PdfiumBackend::load_shared`](../crates/backend-pdfium/src/backend.rs) 先打开快照取得页数和权限，`LoadedPdf::scan` 再采集几何与原生导航。两步共用同一 PDFium 文档，保留独立的页面数据获取入口。当前所有路径均从 PDF 采集，不读写磁盘解析缓存。
+[后台打开](../crates/app/src/app/document/background.rs)同一时间只有一个任务。旧文档和未保存编辑留在窗口，后台只接收目标、口令、等待旧任务退出的操作以及本次进度和取消标记。进入原生接口前暂停一切新的文档调用。等候帧只绘制已有页面纹理和对话框。正常运行时，UI 仅在线程已结束后接收结果，检查取消状态并核对后台全文复核时记录的 PDF 文件属性。文件属性变化或不可读时拒绝安装。关闭窗口时先取消加载，再对原会话执行退出检查。宿主直接销毁应用时，先回收打开线程再释放原文档。
+
+[`operation.rs`](../crates/app/src/operation.rs) 用同一组阶段驱动可选通知、[本地计时](diagnostics.md#文档操作计时)和测试基准。接收方断开不影响保存。[`PdfiumBackend::load_shared`](../crates/backend-pdfium/src/backend.rs) 读取文档信息，`LoadedPdf::scan_with_control` 从同一快照采集页面、链接与注释。页面间检查取消标记，丢弃未完成的读回结果。当前不读写磁盘解析缓存。
 
 [`save/pdf.rs`](../crates/app/src/app/save/pdf.rs) 将编辑提取为自有数据，暂存、子进程写回和增量验证不借用窗口。写回重开用原件的几何快照作比较，身份核验通过后才安装会话。安装仍在提交事务内，重开失败沿原路径回滚。
 
 [`prepare.rs`](../crates/app/src/app/document/prepare.rs) 通过回调协调旧会话，候选文档不直接持有旧会话或搜索状态。原生注释接口调用前，
-旧会话先断开搜索结果通道并等待搜索线程退出，再取消在途渲染并等待渲染线程空闲。前台记录已接收的页数，保留已有命中和当前序号。校验失败或取消打开后，旧搜索栏从首个未接收的页面继续。队列中尚未接收的页面会重新搜索。
+旧会话断开搜索结果通道并取消在途渲染。普通打开在后台等待搜索退出和渲染空闲。前台记录已接收的页数，保留已有命中和当前序号。校验失败或取消打开后，旧搜索栏从首个未接收的页面继续。队列中尚未接收的页面会重新搜索。
 [`transition.rs`](../crates/app/src/app/document/transition.rs) 在安装新会话时集中处理交互、正式浮窗、搜索和历史。仅原地写 JSON 不重建会话。
 [`notes.rs`](../crates/app/src/app/document/notes.rs) 在普通打开时建立导航、链接和预览索引。
 保存重开保留内存中的预览、引用点和链接，防止目标目录中未参与保存的 JSON 替换笔记。
@@ -240,7 +244,8 @@ app::compact::run_child → app --compact <in> <out>
 
 | 谁 | 跑什么 | 约束 |
 | --- | --- | --- |
-| UI 线程 | `handle/pump`、纹理上传、绘制 | 不直接碰后端 |
+| UI 线程 | `handle/pump`、纹理上传、绘制、会话安装 | 打开中不发起新的 PDFium 调用。保存和写回重开仍同步 |
+| 打开线程 | 快照读取、等待旧任务、原生扫描、构造并核验候选会话 | 不持有窗口或 GPU 资源，不提交渲染，不写回 PDF 或 JSON |
 | 搜索线程 | `TextLayer::search_page` | 按需创建，每会话复用一个线程，与渲染共用 pdfium-render 的线程安全绑定。在直接调用原生注释接口前退出 |
 | 渲染线程 ×N | `PageRaster::render` | `N = capabilities.max_concurrency`，PDFium 为 1；按 `RenderKey` 去重 |
 | 子进程 | `--writeback` / `--compact` | 裸 FFI 不与渲染线程同进程；主进程只做编排/校验 |
@@ -369,11 +374,12 @@ app::compact::run_child → app --compact <in> <out>
 | INV-105 | 加密或检测到签名的文档从打开起禁止 PDF 注释编辑，重号条目不触发自动修复。正常文档不继承限制 | `encrypted_pdf_rejects_annotation_edits_before_save`、`signed_pdf_rejects_annotation_edits_before_save` |
 | INV-106 | 加密文档只写独立 JSON。仅在用户已确认本次明文写入或已明确关闭提示时允许提交。PDF 字节、加密状态和注释不变，取消或失败不消耗提示 | `encrypted_previews_persist_after_consent_without_modifying_pdf`、`encrypted_first_save_on_switch_warns_and_remembers_only_after_success`、`encrypted_migration_relink_and_rebuild_require_plaintext_consent`、`signed_pdf_still_saves_independent_previews` |
 | INV-107 | 打开后端时按页序共用一个页句柄采集几何与链接。空链接页保留下标，热区按来源页的渲染盒原点归一化，保留原始旋转与目标页。原生注释仍与独立对象索引核验 | `linked_pages_keep_source_geometry_and_forward_and_backward_targets`、`linked_pages.json`、`document_loading` |
-| INV-108 | 加载候选文档不提前替换当前会话。阶段通知只包含枚举，计时默认关闭，接收方退出不影响读写。真实页面内容首次绘制与同步操作分别计时 | `preparing_a_candidate_reports_stages_without_installing_it`、`document_timing_is_opt_in_and_covers_open_write_and_first_content`、`disabled_timing_still_notifies_and_disconnect_is_harmless` |
+| INV-108 | 加载候选文档不提前替换当前会话。阶段通知只包含枚举，计时默认关闭，接收方退出不影响读写。真实页面内容首次绘制与会话准备分别计时 | `preparing_a_candidate_reports_stages_without_installing_it`、`document_timing_is_opt_in_and_covers_open_write_and_first_content`、`disabled_timing_still_notifies_and_disconnect_is_harmless` |
 | INV-109 | 排版和滚轮方向按路径独立记忆。切换排版后不套用旧布局的待恢复坐标。更改阅读偏好不置脏 PDF 或笔记 | `legacy_wheel_setting_only_fills_missing_document_fields`、`layout_choice_is_written_for_one_file_before_closing_and_survives_restart`、`changing_layout_during_restore_discards_only_the_old_axes` |
 | INV-110 | [暂存 PDF 检查](../crates/backend-pdfium/src/document.rs)核对页数并只试渲染指定页，不采集全书几何与导航。失败时禁止替换目标。保存后重开仍完整核验 | `probe_reads_only_selected_geometry_and_matches_full_render`、`smoke_checks_selected_page_before_rename`、`finalize_checks_and_moves_a_real_written_file_into_place` |
 | INV-111 | [逐页计数](writeback.md#写回校验)只跟随已核验的原始 PDF 快照。增量写回核对输入全文摘要、页数和各页原始条目数后才能复用，缺失或不符须重数。输出仍由 PDFium 逐页独立核验 | `raw_counts_follow_the_installed_snapshot_through_saves_and_switches`、`writer_scans_when_the_hint_is_absent_stale_or_incomplete`、`mixed_deletes_and_inline_update_use_original_positions` |
 | INV-112 | [候选文档](../crates/app/src/app/document/prepare.rs)先等待搜索、渲染归还 PDFium，再[逐页读取几何、链接和注释](../crates/backend-pdfium/src/readback/pages.rs)。只采用完整页表，回退重建页表不能覆盖原始读回错误。保存后仍以新快照核验 | `combined_scan_preserves_geometry_navigation_and_raw_annotations`、`incomplete_page_table_falls_back_without_masking_read_errors`、`preparing_a_candidate_reports_stages_without_installing_it` |
+| INV-113 | [窗口打开](../crates/app/src/app/document/background.rs)只在首帧或后续帧启动。等待与接收结果的帧均阻断文档输入。取消、失败和过期结果不能替换原会话。关闭请求仍保护原文档 | `initial_path_waits_for_a_frame_and_stale_results_cannot_install`、`waiting_frames_are_modal_before_and_after_the_spinner_delay`、`failed_cancelled_and_closed_switches_protect_unsaved_edits`、`password_retry_uses_the_same_background_path` |
 
 ## 9. 架构层面的已知限制
 

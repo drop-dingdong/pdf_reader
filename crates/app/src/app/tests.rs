@@ -3311,7 +3311,7 @@ mod external_annotation_tests {
 #[cfg(test)]
 mod open_window_tests {
     use super::super::*;
-    use crate::app::replay::samples::Sample;
+    use crate::app::{replay::samples::Sample, test_support::finish_opening};
 
     fn frame(
         app: &mut PdfReaderApp,
@@ -3379,6 +3379,8 @@ mod open_window_tests {
             },
         )
         .drop_without_applying_deltas();
+        assert!(app.opening.is_some());
+        finish_opening(&mut app, &ctx);
         assert!(app.error.is_some());
         assert_eq!(app.open_path_input, path.to_string_lossy());
         app.open_path_input.clear();
@@ -3403,6 +3405,8 @@ mod open_window_tests {
         )
         .drop_without_applying_deltas();
         frame(&mut app, &ctx, egui::RawInput::default()).drop_without_applying_deltas();
+        assert!(app.opening.is_some());
+        finish_opening(&mut app, &ctx);
         assert!(app.error.is_none(), "{:?}", app.error);
         assert_eq!(app.session.as_ref().unwrap().page_count(), 3);
         assert_eq!(app.document_path.as_ref(), Some(&path));
