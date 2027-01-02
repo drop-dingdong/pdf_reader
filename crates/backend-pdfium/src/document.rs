@@ -163,15 +163,6 @@ fn page_geometry(page: &PdfPage<'_>) -> Result<PageGeometry> {
     #[cfg(test)]
     GEOMETRY_READS.set(GEOMETRY_READS.get() + 1);
     let rotation = to_rotation(page.rotation().map_err(to_core_error)?);
-    // 关键：PDFium 的 FPDF_GetPageWidthF/HeightF 返回的是**已应用 /Rotate 的显示尺寸**，
-    // 而 pdfcore 的 PageGeometry.size 约定为"未旋转的 MediaBox 尺寸"（旋转由布局叠加）。
-    // 因此这里在旋转 90°/270° 时把宽高换回来。
-    let displayed = Size::new(points(page.width()), points(page.height()));
-    let size = if rotation.swaps_dimensions() {
-        Size::new(displayed.height, displayed.width)
-    } else {
-        displayed
-    };
     // 渲染盒原点（MediaBox ∩ CropBox 的左下角）：文本/注释坐标按 MediaBox 给出，
     // 而渲染按这个盒子 —— 原点不为 0 的 PDF 上，所有页面空间几何都会整体偏移，
     // 因此这里记录下来，供文本与链接坐标归一化（见 PageGeometry::origin）。
@@ -182,7 +173,24 @@ fn page_geometry(page: &PdfPage<'_>) -> Result<PageGeometry> {
         ),
         Err(_) => Point::ORIGIN,
     };
-    Ok(PageGeometry::with_origin(size, rotation, origin))
+    let displayed = Size::new(points(page.width()), points(page.height()));
+    Ok(page_geometry_from_display(displayed, rotation, origin))
+}
+
+pub(crate) fn page_geometry_from_display(
+    displayed: Size,
+    rotation: Rotation,
+    origin: Point,
+) -> PageGeometry {
+    // 关键：PDFium 的 FPDF_GetPageWidthF/HeightF 返回的是**已应用 /Rotate 的显示尺寸**，
+    // 而 pdfcore 的 PageGeometry.size 约定为"未旋转的 MediaBox 尺寸"（旋转由布局叠加）。
+    // 因此这里在旋转 90°/270° 时把宽高换回来。
+    let size = if rotation.swaps_dimensions() {
+        Size::new(displayed.height, displayed.width)
+    } else {
+        displayed
+    };
+    PageGeometry::with_origin(size, rotation, origin)
 }
 
 /// 热区用来源页的渲染盒原点归一化。目标可能在后面的页，保留 PDFium 解析出的目标。
@@ -254,7 +262,7 @@ pub(crate) fn collect_info(document: &PdfDocument<'static>, page_count: u32) -> 
 /// `/Named`、`/Dests` 名称解析成了具体页（[`PdfDestination::page_index`] 直接给页号）。
 /// pdfium-render 没有暴露"名称 → 目标"的独立查询，因此 `named_destinations` 保持为空，
 /// 这也符合 D-08 的目标：**UI 永远不会拿到"未解析"的目标**。
-fn collect_outline(document: &PdfDocument<'_>) -> Vec<OutlineNode> {
+pub(crate) fn collect_outline(document: &PdfDocument<'_>) -> Vec<OutlineNode> {
     // 只从**顶层**开始：`bookmarks().iter()` 是整棵树的先序遍历，深处节点会被
     // 祖先的 `iter_direct_children()` 再收集一次（深度 d 的节点出现 d 次）。
     let mut outline = Vec::new();

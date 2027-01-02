@@ -80,9 +80,12 @@ impl PreparedDocument {
             };
             return Err(CoreError::CorruptDocument(reason.to_string()));
         }
-        // 后续缓存只在普通打开、非加密且确认指纹后查询。现在始终从原件扫描。
-        op.enter(Stage::PageScan);
-        let opened = loaded.scan()?;
+        // 原生读回绕过 pdfium-render 全局锁。旧会话归还 PDFium 后才可逐页扫描。
+        pause_for_readback(op);
+        op.enter(Stage::ScanWithAnnotations);
+        let scan = loaded.scan_with_annotations()?;
+        op.record_scan(scan.combined);
+        let opened = scan.opened;
         op.enter(Stage::Session);
         let origins: Vec<Point> = opened
             .document
@@ -144,16 +147,12 @@ impl PreparedDocument {
             }
         }
 
-        // 新会话尚未提交渲染。原生注释接口不受 pdfium-render 全局锁保护。
-        pause_for_readback(op);
-        op.enter(Stage::Readback);
-        let native = backend_pdfium::readback::read_bytes(&source.bytes, password);
         op.enter(Stage::MatchIndex);
         let (mut readback, ref_pages) = check_annotations(
             session.page_count(),
             &source.bytes,
             index,
-            native,
+            scan.readback,
             matches!(request, LoadRequest::AfterSave { .. }),
         )?;
         source.set_checked_counts(&ref_pages);

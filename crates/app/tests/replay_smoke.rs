@@ -192,9 +192,9 @@ fn document_timing_is_opt_in_and_covers_open_write_and_first_content() {
             assert!(summary.contains("status=Ok") && summary.contains("pages=3"));
             for key in [
                 "Pdfium_ms",
-                "PageScan_ms",
+                "scan=combined",
+                "ScanWithAnnotations_ms",
                 "Index_ms",
-                "Readback_ms",
                 "MatchIndex_ms",
                 "Install_ms",
             ] {

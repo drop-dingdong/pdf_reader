@@ -58,6 +58,10 @@ def metrics(row):
         key = "index" + suffix
         if key in row:
             row["version_index" + suffix] = row[key] + row.get("version" + suffix, 0)
+        # 合并扫描前 backend 包含 PDFium 打开，readback 包含注释索引匹配。
+        parts = ("pdfium", "scan", "match_index") if "scan" in row else ("backend", "readback")
+        if all(part + suffix in row for part in parts):
+            row["scan_and_match" + suffix] = sum(row[part + suffix] for part in parts)
     return row
 
 
@@ -130,7 +134,7 @@ def main():
         print(f"MEDIAN_MS {tag}case={case} action={action} {fields}")
         if args.baseline_dir and label == "current":
             baseline = groups["baseline", case, action]
-            for key in ("total", "total_cpu", "total_offcpu", "backend", "backend_cpu",
+            for key in ("total", "total_cpu", "total_offcpu", "scan_and_match", "scan_and_match_cpu",
                         "version_index", "smoke", "reopen", "writer_child_cpu"):
                 if key in rows[0]:
                     delta, faster = paired(rows, baseline, key)

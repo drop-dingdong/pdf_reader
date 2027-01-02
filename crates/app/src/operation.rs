@@ -33,13 +33,12 @@ pub(crate) enum Stage {
     Rollback,
     Source,
     Pdfium,
-    PageScan,
+    SearchWait,
+    RenderWait,
+    ScanWithAnnotations,
     Session,
     Index,
     Sidecar,
-    SearchWait,
-    RenderWait,
-    Readback,
     MatchIndex,
     Validate,
     Verify,
@@ -80,6 +79,7 @@ pub(crate) struct Operation {
     timing: Option<Timing>,
     stage: Option<Stage>,
     counts: Option<(u32, usize)>,
+    combined_scan: Option<bool>,
 }
 
 impl Operation {
@@ -105,7 +105,12 @@ impl Operation {
             }),
             stage: None,
             counts: None,
+            combined_scan: None,
         }
+    }
+
+    pub fn record_scan(&mut self, combined: bool) {
+        self.combined_scan = Some(combined);
     }
 
     pub fn counts(&mut self, pages: u32, annotations: usize) {
@@ -127,7 +132,7 @@ impl Operation {
         }
     }
 
-    // 旧基准按阶段终点采样，保持 backend 和 readback 的历史统计口径。
+    // 基准按阶段终点采样，跨版本比较由脚本合并扫描与匹配时间。
     // 仅测试二进制采集线程 CPU 时间，产品诊断只读单调时钟。
     #[cfg(test)]
     fn benchmark_boundary(&self, next: Stage) {
@@ -138,13 +143,14 @@ impl Operation {
             Stage::Incremental => mark("smoke"),
             Stage::Source if self.stage == Some(Stage::Commit) => mark("before_reopen"),
             Stage::Pdfium => mark("source"),
-            Stage::Session => mark("backend"),
+            Stage::Session => mark("scan"),
             Stage::Index => mark("session"),
             Stage::Sidecar => mark("index"),
-            Stage::SearchWait => mark("sidecar"),
+            Stage::SearchWait => mark("pdfium"),
             Stage::RenderWait => mark("search_wait"),
-            Stage::Readback => mark("render_wait"),
-            Stage::Validate => mark("readback"),
+            Stage::ScanWithAnnotations => mark("render_wait"),
+            Stage::MatchIndex => mark("sidecar"),
+            Stage::Validate => mark("match_index"),
             Stage::Verify => mark("validate"),
             Stage::Identity => mark("verify"),
             Stage::Install => {
@@ -192,6 +198,13 @@ impl Operation {
         if let Some((pages, annotations)) = self.counts {
             write!(line, " pages={pages} annotations={annotations}").unwrap();
         }
+        if let Some(combined) = self.combined_scan {
+            line.push_str(if combined {
+                " scan=combined"
+            } else {
+                " scan=separate"
+            });
+        }
         for (stage, duration) in timing.durations {
             write!(line, " {stage:?}_ms={:.3}", ms(duration)).unwrap();
         }
@@ -211,6 +224,17 @@ mod tests {
         drop(rx);
         op.enter(Stage::Smoke);
         assert!(op.report(Outcome::Ok).is_none());
+    }
+
+    #[test]
+    fn fallback_scan_has_one_duration_and_explicit_mode() {
+        let mut op = Operation::with_timing(Action::Open, None, true);
+        op.enter(Stage::ScanWithAnnotations);
+        op.record_scan(false);
+        op.enter(Stage::Session);
+        let line = op.report(Outcome::Ok).unwrap();
+        assert!(line.contains(" scan=separate "));
+        assert_eq!(line.matches(" ScanWithAnnotations_ms=").count(), 1);
     }
 
     #[test]

@@ -368,11 +368,12 @@ app::compact::run_child → app --compact <in> <out>
 | INV-104 | 新样式命令按当前讨论串层级判断。跨保存的撤销重做只允许核验通过的普通回复树，异常关联整组拒绝，顺序无关 | `nested_replies_do_not_strand_earlier_ink_or_style_history`、`style_history_requires_an_unambiguous_tree_in_any_array_order` |
 | INV-105 | 加密或检测到签名的文档从打开起禁止 PDF 注释编辑，重号条目不触发自动修复。正常文档不继承限制 | `encrypted_pdf_rejects_annotation_edits_before_save`、`signed_pdf_rejects_annotation_edits_before_save` |
 | INV-106 | 加密文档只写独立 JSON。仅在用户已确认本次明文写入或已明确关闭提示时允许提交。PDF 字节、加密状态和注释不变，取消或失败不消耗提示 | `encrypted_previews_persist_after_consent_without_modifying_pdf`、`encrypted_first_save_on_switch_warns_and_remembers_only_after_success`、`encrypted_migration_relink_and_rebuild_require_plaintext_consent`、`signed_pdf_still_saves_independent_previews` |
-| INV-107 | 打开后端时按页序共用一个页句柄采集几何与链接。空链接页保留下标，热区按来源页的渲染盒原点归一化，保留原始旋转与目标页。原生注释读回仍独立核验 | `linked_pages_keep_source_geometry_and_forward_and_backward_targets`、`linked_pages.json`、`document_loading` |
+| INV-107 | 打开后端时按页序共用一个页句柄采集几何与链接。空链接页保留下标，热区按来源页的渲染盒原点归一化，保留原始旋转与目标页。原生注释仍与独立对象索引核验 | `linked_pages_keep_source_geometry_and_forward_and_backward_targets`、`linked_pages.json`、`document_loading` |
 | INV-108 | 加载候选文档不提前替换当前会话。阶段通知只包含枚举，计时默认关闭，接收方退出不影响读写。真实页面内容首次绘制与同步操作分别计时 | `preparing_a_candidate_reports_stages_without_installing_it`、`document_timing_is_opt_in_and_covers_open_write_and_first_content`、`disabled_timing_still_notifies_and_disconnect_is_harmless` |
 | INV-109 | 排版和滚轮方向按路径独立记忆。切换排版后不套用旧布局的待恢复坐标。更改阅读偏好不置脏 PDF 或笔记 | `legacy_wheel_setting_only_fills_missing_document_fields`、`layout_choice_is_written_for_one_file_before_closing_and_survives_restart`、`changing_layout_during_restore_discards_only_the_old_axes` |
 | INV-110 | [暂存 PDF 检查](../crates/backend-pdfium/src/document.rs)核对页数并只试渲染指定页，不采集全书几何与导航。失败时禁止替换目标。保存后重开仍完整核验 | `probe_reads_only_selected_geometry_and_matches_full_render`、`smoke_checks_selected_page_before_rename`、`finalize_checks_and_moves_a_real_written_file_into_place` |
 | INV-111 | [逐页计数](writeback.md#写回校验)只跟随已核验的原始 PDF 快照。增量写回核对输入全文摘要、页数和各页原始条目数后才能复用，缺失或不符须重数。输出仍由 PDFium 逐页独立核验 | `raw_counts_follow_the_installed_snapshot_through_saves_and_switches`、`writer_scans_when_the_hint_is_absent_stale_or_incomplete`、`mixed_deletes_and_inline_update_use_original_positions` |
+| INV-112 | [候选文档](../crates/app/src/app/document/prepare.rs)先等待搜索、渲染归还 PDFium，再[逐页读取几何、链接和注释](../crates/backend-pdfium/src/readback/pages.rs)。只采用完整页表，回退重建页表不能覆盖原始读回错误。保存后仍以新快照核验 | `combined_scan_preserves_geometry_navigation_and_raw_annotations`、`incomplete_page_table_falls_back_without_masking_read_errors`、`preparing_a_candidate_reports_stages_without_installing_it` |
 
 ## 9. 架构层面的已知限制
 

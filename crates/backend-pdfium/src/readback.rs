@@ -1,11 +1,13 @@
 //! S6a：读回 PDF 注释（主进程、串行调用）。
 //!
-//! 只读 `/Annots`，不渲染；调用方必须保证**没有**并发的 PDFium 调用
+//! 可在读回 `/Annots` 时采集页几何和链接。调用方必须保证**没有**并发的 PDFium 调用
 //! （主进程里 pdfium-render 的全局锁不覆盖这张裸 FFI 表，见 S6 评估 §3.3）。
 //!
 //! 读回是**增强**：单条坏注释跳过并计数，不影响打开文档。
 
 mod index;
+mod pages;
+pub(crate) use pages::PageData;
 mod rich_text;
 pub use index::CheckedIndex;
 
@@ -21,7 +23,7 @@ use crate::writeback::{
 };
 
 /// 一条从 PDF 读回的注释（与模型解耦：id 可能缺失，由调用方决定合并策略）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReadAnnotation {
     /// 原始 /Annots 数组下标，包括隐藏条目和其他类型。
     pub array_index: usize,
@@ -52,7 +54,7 @@ pub struct ReadAnnotation {
 }
 
 /// 一次读回的结果。
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Readback {
     /// 每页原始条目数。None 表示加载、计数或读取条目失败，Some(0) 才是空数组。
     pub page_counts: Vec<Option<usize>>,
@@ -66,17 +68,30 @@ pub struct Readback {
 
 /// 打开 `path`，逐页读回五种注释；`password` 用于加密文档。
 pub fn read(path: &Path, password: Option<&str>) -> Result<Readback, String> {
-    read_source(pdfcore::prelude::Source::Path(path), password)
+    read_source(pdfcore::prelude::Source::Path(path), password, None)
 }
 
 /// 从会话快照读回注释，避免路径在解析索引后指向另一份文件。
 pub fn read_bytes(bytes: &[u8], password: Option<&str>) -> Result<Readback, String> {
-    read_source(pdfcore::prelude::Source::Bytes(bytes), password)
+    read_source(pdfcore::prelude::Source::Bytes(bytes), password, None)
+}
+
+pub(crate) fn read_with_pages(
+    bytes: &[u8],
+    password: Option<&str>,
+    pages: &mut PageData,
+) -> Result<Readback, String> {
+    read_source(
+        pdfcore::prelude::Source::Bytes(bytes),
+        password,
+        Some(pages),
+    )
 }
 
 fn read_source(
     source: pdfcore::prelude::Source<'_>,
     password: Option<&str>,
+    pages: Option<&mut PageData>,
 ) -> Result<Readback, String> {
     use pdfcore::prelude::Source;
     crate::library::pdfium().map_err(|error| error.to_string())?;
@@ -101,13 +116,18 @@ fn read_source(
         if document.is_null() {
             return Err("打不开 PDF（密码错误或文件损坏）".into());
         }
-        let result = read_document(&ffi, document);
+        let collector = pages.and_then(|out| pages::Collector::new(&ffi._library, out));
+        let result = read_document(&ffi, document, collector);
         (ffi.close_document)(document);
         result
     }
 }
 
-unsafe fn read_document(ffi: &Ffi, document: *mut c_void) -> Result<Readback, String> {
+unsafe fn read_document(
+    ffi: &Ffi,
+    document: *mut c_void,
+    mut collector: Option<pages::Collector<'_>>,
+) -> Result<Readback, String> {
     let page_count = (ffi.page_count)(document);
     if page_count <= 0 {
         return Err("注释读回无法取得有效页数".into());
@@ -120,6 +140,9 @@ unsafe fn read_document(ffi: &Ffi, document: *mut c_void) -> Result<Readback, St
             out.page_counts.push(None);
             out.skipped += 1;
             continue;
+        }
+        if let Some(collector) = &mut collector {
+            collector.collect(document, page);
         }
         let count = (ffi.annot_count)(page);
         if count < 0 {

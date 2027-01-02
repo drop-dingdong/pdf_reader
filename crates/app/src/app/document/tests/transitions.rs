@@ -204,13 +204,12 @@ fn preparing_a_candidate_reports_stages_without_installing_it() {
         [
             Stage::Source,
             Stage::Pdfium,
-            Stage::PageScan,
+            Stage::SearchWait,
+            Stage::RenderWait,
+            Stage::ScanWithAnnotations,
             Stage::Session,
             Stage::Index,
             Stage::Sidecar,
-            Stage::SearchWait,
-            Stage::RenderWait,
-            Stage::Readback,
             Stage::MatchIndex,
             Stage::Validate,
             Stage::Verify

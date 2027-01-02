@@ -161,10 +161,13 @@ PDF_READER_TIMING=1 cargo run -p app -- "/path/to/book.pdf"
 | `Prepare`、`SourceNotes`、`Snapshot` | 保存前检查与加锁、暂存原件笔记、提取编辑与准备 PDF 临时副本（含需要时首次计算输入快照摘要） |
 | `Writer`、`Smoke`、`Incremental` | 等待写回子进程、暂存 PDF 重开与单页试渲染、读取输出与增量核验。纯复制可跳过 |
 | `PrepareFiles`、`Commit`、`Rollback` | 目标 JSON 及可选 qpdf 检查、备份与替换、失败时反序恢复 |
-| `Source`、`Pdfium`、`PageScan` | 读取或复用快照、载入 PDFium 文档及基本信息、逐页采集几何和链接并建立大纲 |
+| `Source`、`Pdfium` | 读取或复用快照、载入 PDFium 文档及基本信息 |
+| `SearchWait`、`RenderWait` | 暂停旧文档搜索并等待旧渲染任务退出或空闲 |
+| `ScanWithAnnotations` | 原生逐页读取几何、链接和注释，建立大纲，必要时重新采集页面信息 |
 | `Session`、`Index`、`Sidecar` | 创建候选会话和布局、解析 PDF 版本及注释对象索引、读取自定义数据并核对保存条件 |
-| `SearchWait`、`RenderWait` | 旧文档搜索与渲染任务退出或空闲前的显式等待 |
-| `Readback`、`MatchIndex`、`Validate` | 原生注释读取、核对对象索引、归一化坐标等处理 |
+| `MatchIndex`、`Validate` | 核对原生注释和独立对象索引、归一化坐标等处理 |
 | `Verify`、`Identity`、`Install` | 复核磁盘文件、写回后的注释身份核验、切换会话并恢复状态 |
 
-对照旧的[测试基准](testing.md#15-文档打开切换与保存后重开)时，`backend` 包含 `Pdfium` 和 `PageScan`，`readback` 包含 `Readback` 和 `MatchIndex`。基准的原始数据以微秒为单位。
+启用合并扫描时，`scan=combined` 表示页表可用，不能据此判断每条注释都可编辑。`scan=separate` 表示回退到独立页面扫描，耗时已计入 `ScanWithAnnotations_ms`。和旧版日志比较时，对照同一次操作的 `PageScan_ms + Readback_ms`。仅保存笔记不会扫描 PDF。
+
+[测试基准](testing.md#15-文档打开切换与保存后重开)原始数据以微秒为单位。`scan_and_match` 还计入打开 PDFium 文档和匹配注释对象索引的耗时。

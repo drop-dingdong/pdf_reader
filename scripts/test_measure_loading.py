@@ -22,6 +22,15 @@ class LoadingMeasurements(unittest.TestCase):
         self.assertEqual(old["version_index_offcpu"], 5)
         self.assertEqual(loading.metrics(dict(index=12))["version_index"], 12)
 
+    def test_compare_combined_scan_with_both_old_stages(self):
+        old = loading.metrics(dict(backend=55, readback=40, backend_cpu=50, readback_cpu=30))
+        new = loading.metrics(dict(pdfium=5, scan=60, match_index=3, search_wait=21,
+                                   pdfium_cpu=5, scan_cpu=55, match_index_cpu=2))
+        self.assertEqual(old["scan_and_match"], 95)
+        self.assertEqual(old["scan_and_match_cpu"], 80)
+        self.assertEqual(new["scan_and_match"], 68)
+        self.assertEqual(new["scan_and_match_cpu"], 62)
+
     def test_median_of_paired_changes(self):
         rows = [{"total": x} for x in (1000, 9000, 4500)]
         old = [{"total": x} for x in (2000, 7000, 5000)]
@@ -40,7 +49,7 @@ class LoadingMeasurements(unittest.TestCase):
             runs.append((binary.parent == baseline, warmup))
             yield "idle", {
                 "total": 1000 if binary.parent == baseline else 800,
-                "backend": 500 if binary.parent == baseline else 400,
+                "scan_and_match": 500 if binary.parent == baseline else 400,
             }
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -61,7 +70,7 @@ class LoadingMeasurements(unittest.TestCase):
             self.assertEqual(runs, [(True, True), (False, True), (True, False),
                                     (False, False), (False, False), (True, False)])
             self.assertIn("median_delta_ms=-0.200 lower=2/2", out.getvalue())
-            self.assertIn("metric=backend median_delta_ms=-0.100 lower=2/2", out.getvalue())
+            self.assertIn("metric=scan_and_match median_delta_ms=-0.100 lower=2/2", out.getvalue())
 
 
 if __name__ == "__main__":

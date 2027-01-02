@@ -522,3 +522,17 @@ pub fn signature_field_pdf() -> Vec<u8> {
         "<< /Type /Annot /Subtype /Text /Rect [80 90 100 110] /NM (pd-fr:1234) /Contents (Duplicate ID) >>".into(),
     ])
 }
+
+/// 便签、完整和缺失坐标的 XYZ 链接以及外部链接交错出现。
+pub fn mixed_links_pdf() -> Vec<u8> {
+    assemble_pdf(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [10 20 595 842] /Resources << >> /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [80 720 100 740] /Contents (note) >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [40 60 140 80] /Dest [4 0 R /XYZ 12 345 null] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [40 90 140 110] /A << /S /URI /URI (https://example.org/) >> >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [40 120 140 140] /Dest [4 0 R /XYZ null 345 1] >>".into(),
+    ])
+}

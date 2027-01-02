@@ -6,6 +6,7 @@ use pdfcore::prelude::*;
 
 use crate::document::{PdfiumDocument, SharedDocument};
 use crate::raster::PdfiumRaster;
+use crate::readback::{read_with_pages, PageData, Readback};
 use crate::text::PdfiumTextLayer;
 
 /// PDFium 后端。
@@ -63,13 +64,19 @@ impl PdfiumBackend {
     }
 
     /// 打开快照、验证口令并读取文档信息，暂不逐页扫描。
-    pub fn load_shared(&self, bytes: Arc<[u8]>, password: Option<&str>) -> Result<LoadedPdf> {
+    pub fn load_shared<'p>(
+        &self,
+        bytes: Arc<[u8]>,
+        password: Option<&'p str>,
+    ) -> Result<LoadedPdf<'p>> {
         let document = crate::library::pdfium()?
-            .load_pdf_from_reader(std::io::Cursor::new(bytes), password)
+            .load_pdf_from_reader(std::io::Cursor::new(bytes.clone()), password)
             .map_err(crate::to_core_error)?;
         let info = crate::document::collect_info(&document, document.pages().len() as u32);
         Ok(LoadedPdf {
             backend: *self,
+            bytes,
+            password,
             document,
             info,
         })
@@ -91,22 +98,126 @@ impl PdfiumBackend {
 }
 
 /// 已通过 PDFium 打开的快照。页面几何和原生导航在此边界统一取得。
-pub struct LoadedPdf {
+pub struct LoadedPdf<'p> {
+    bytes: Arc<[u8]>,
+    password: Option<&'p str>,
     backend: PdfiumBackend,
     document: pdfium_render::prelude::PdfDocument<'static>,
     info: DocumentInfo,
 }
 
-impl LoadedPdf {
+/// 页面数据完整时仍可能有注释错误。交给调用方决定只读降级或中止保存。
+pub struct ScannedPdf {
+    /// 可用于创建阅读会话的文档。
+    pub opened: OpenedDocument,
+    /// 同一份快照的原始注释读回结果。
+    pub readback: std::result::Result<Readback, String>,
+    /// 是否成功共用一次逐页加载。
+    pub combined: bool,
+}
+
+impl LoadedPdf<'_> {
     /// 真实页数、加密及签名状态始终来自当前文档。
     pub fn info(&self) -> &DocumentInfo {
         &self.info
     }
 
-    /// 从原件采集完整的页面和导航数据。保存核验也走这条路径。
+    /// 仅采集页面和导航数据。
     pub fn scan(self) -> Result<OpenedDocument> {
         Ok(self
             .backend
             .assemble(SharedDocument::from_document(self.document, self.info)?))
+    }
+
+    /// 从同一快照一次逐页加载，获取页面、导航和注释。
+    /// 与 readback::read_bytes 一样，调用方必须先暂停其他 PDFium 调用。
+    pub fn scan_with_annotations(self) -> Result<ScannedPdf> {
+        let mut pages = PageData::default();
+        let readback = read_with_pages(&self.bytes, self.password, &mut pages);
+        self.finish_scan(pages, readback)
+    }
+
+    fn finish_scan(
+        self,
+        pages: PageData,
+        readback: std::result::Result<Readback, String>,
+    ) -> Result<ScannedPdf> {
+        let count = self.info.page_count as usize;
+        let combined = count > 0
+            && pages.geometries.len() == count
+            && pages.links_by_page.len() == count
+            && readback
+                .as_ref()
+                .is_ok_and(|r| r.page_counts.len() == count);
+        let opened = if combined {
+            let navigation = NavigationIndex {
+                outline: crate::document::collect_outline(&self.document),
+                links_by_page: pages.links_by_page,
+                ..Default::default()
+            };
+            self.backend.assemble(SharedDocument {
+                document: self.document,
+                info: self.info,
+                geometries: pages.geometries.into(),
+                navigation: Arc::new(navigation),
+            })
+        } else {
+            // 加载失败的页不能造成下标错位。独立重建整张页表，保留原始读回错误。
+            self.scan()?
+        };
+        Ok(ScannedPdf {
+            opened,
+            readback,
+            combined,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_page_table_falls_back_without_masking_read_errors() {
+        if let Err(error) = crate::pdfium() {
+            assert_ne!(
+                std::env::var("PDF_READER_REQUIRE_PDFIUM").as_deref(),
+                Ok("1"),
+                "{error}"
+            );
+            return;
+        }
+        let bytes: Arc<[u8]> = crate::fixtures::linked_pages_pdf(2).into();
+        let backend = PdfiumBackend::new();
+        let expected = backend.open_shared(bytes.clone(), None).unwrap().document;
+        for native in [
+            Err("read failed".to_owned()),
+            Ok(Readback {
+                page_counts: vec![None, Some(1)],
+                skipped: 1,
+                ..Default::default()
+            }),
+        ] {
+            // 只收集到了第二页的数据，不能误作第一页。
+            let pages = PageData {
+                geometries: vec![expected.page_geometries().unwrap()[1]],
+                links_by_page: vec![expected.navigation().unwrap().links_by_page[1].clone()],
+            };
+            let scan = backend
+                .load_shared(bytes.clone(), None)
+                .unwrap()
+                .finish_scan(pages, native.clone())
+                .unwrap();
+            assert!(!scan.combined);
+            assert_eq!(scan.readback, native);
+            assert_eq!(
+                scan.opened.document.page_geometries().unwrap(),
+                expected.page_geometries().unwrap()
+            );
+            assert_eq!(
+                scan.opened.document.navigation().unwrap(),
+                expected.navigation().unwrap()
+            );
+        }
     }
 }

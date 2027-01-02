@@ -429,12 +429,28 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 [应用计时](../crates/app/src/app/load_benchmark.rs)从同步调用开始到返回为止。原始 `LOAD` 行是微秒，`MEDIAN_MS` 按列输出毫秒中位数。各列中位数相加可能与总耗时中位数不同。
 
 - `first` 包含进程内首次加载 PDFium。样本已经写入临时目录，操作系统可能缓存文件。计时排除启动测试进程、生成样本、首帧绘制和 GPU 上传。
-- `idle` 从另一份 500 页正文切换到目标。仅 `text500` 再测三组，在旧文档中提交全文搜索 `fox`、提交第一页 400% 区域渲染、同时提交两者后立即切换，对应 `search`、`render`、`both`。任务可能在准备候选文档期间完成。显式等待只统计退出搜索线程和取消、等待渲染的调用，较早发生的 PDFium 锁竞争也可能计入 `backend`。
-- `source` 在打开时包含读取快照，重开时包含准备核验数据和复用快照。`backend` 包含打开 PDF、几何、元数据与导航。独立的 `document_page_passes` 分别记录文档加载、几何与导航合计（`pages_and_navigation`）、文档信息采集，跳过一轮预热后输出 30 轮配对微秒值，每轮交换先后顺序。
-- `session` 为创建会话及布局，`index` 合并统计有效版本判断和注释对象索引，与旧记录比较时取同一轮的 `version` 加 `index`，`readback` 为原生读回及与索引核对，`verify` 为再次比较文件与快照。
+- `idle` 从另一份 500 页正文切换到目标。仅 `text500` 再测三组，在旧文档中提交全文搜索 `fox`、提交第一页 400% 区域渲染、同时提交两者后立即切换，对应 `search`、`render`、`both`。任务可能在准备候选文档期间完成。显式等待只统计退出搜索线程和取消、等待渲染的调用，较早发生的 PDFium 锁竞争也可能计入 `pdfium`。
+- `source` 在打开时包含读取快照，重开时包含准备核验数据和复用快照。`pdfium` 包含打开 PDF 和读取元数据，`scan` 包含页面几何、导航和原生注释读回。独立的 `document_page_passes` 分别记录文档加载、几何与导航合计（`pages_and_navigation`）、文档信息采集，跳过一轮预热后输出 30 轮配对微秒值，每轮交换先后顺序。
+- `session` 为创建会话及布局，`index` 合并统计有效版本判断和注释对象索引，与旧记录比较时取同一轮的 `version` 加 `index`，`match_index` 为原生注释与索引核对，`verify` 为再次比较文件与快照。
 - `save` 计时前已在第一页添加一笔墨迹。`total` 覆盖整个原地保存，包含 `writer` 子进程写回、`smoke` 暂存文件打开、页数检查与指定页试渲染（不扫描全书）、`reopen` 最终重开核验和安装，以及文件操作等开销。重开中的各字段是 `reopen` 的组成部分。
 
 这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
+
+### 页面与注释合并扫描对照
+
+取上一版 `a9003e1` 与当前版各预热一次，逐轮交换执行顺序。Linux 下按本机可用编号选择 CPU，两个工作区的 Cargo 输出目录须独立。
+
+```bash
+base=$(mktemp -d)
+git archive a9003e1 | tar -xf - -C "$base"
+export CARGO_PROFILE_DEV_DEBUG=0
+export PDFIUM_PATH="$(realpath vendor/pdfium-linux-x64/lib/libpdfium.so)"
+taskset -c 2 python3 scripts/measure-loading.py --debug --cases links2000 lines2000 text500 notes100 --runs 6 --baseline-dir "$base"
+```
+
+对照 `first` 和 `save`，比较 `total`、保存的 `reopen` 与同轮 `scan_and_match`。最后一项在旧版是 `backend + readback`，在当前版是 `pdfium + scan + match_index`，两者均排除显式等待和独立对象索引构建。`text500` 还覆盖搜索和渲染仍在运行时的切换。
+
+按下节方法测试实际书籍。打开、两次原地保存和另存为的日志应含 `scan=combined`，比较 `ScanWithAnnotations_ms` 与旧版 `PageScan_ms + Readback_ms`。检查远端链接、旋转页的文字标记和重开后的注释。出现 `scan=separate` 时记录该次操作及耗时。
 
 ### 写回输入计数同轮对照
 
