@@ -36,6 +36,8 @@ pub(crate) enum Stage {
     Pdfium,
     SearchWait,
     RenderWait,
+    CacheRead,
+    CacheWrite,
     ScanWithAnnotations,
     Session,
     Index,
@@ -82,6 +84,7 @@ pub(crate) struct Operation {
     stage: Option<Stage>,
     counts: Option<(u32, usize)>,
     combined_scan: Option<bool>,
+    skipped_pages: Option<usize>,
 }
 
 impl Operation {
@@ -108,7 +111,17 @@ impl Operation {
             stage: None,
             counts: None,
             combined_scan: None,
+            skipped_pages: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn skipped_pages(&self) -> Option<usize> {
+        self.skipped_pages
+    }
+
+    pub fn record_cache(&mut self, skipped: usize) {
+        self.skipped_pages = Some(skipped);
     }
 
     pub fn record_scan(&mut self, combined: bool) {
@@ -200,7 +213,13 @@ impl Operation {
         if let Some((pages, annotations)) = self.counts {
             write!(line, " pages={pages} annotations={annotations}").unwrap();
         }
-        if let Some(combined) = self.combined_scan {
+        if let Some(skipped) = self.skipped_pages {
+            let state = if skipped > 0 { "hit" } else { "miss" };
+            write!(line, " cache={state} skipped_pages={skipped}").unwrap();
+        }
+        if self.skipped_pages.is_some_and(|n| n > 0) {
+            line.push_str(" scan=cached");
+        } else if let Some(combined) = self.combined_scan {
             line.push_str(if combined {
                 " scan=combined"
             } else {

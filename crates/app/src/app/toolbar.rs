@@ -190,6 +190,19 @@ impl PdfReaderApp {
                         self.settings_dirty = true;
                         ui.close();
                     }
+                    if let Some(cache) = &self.document_cache {
+                        if ui
+                            .button("清空文档解析缓存")
+                            .on_hover_text("仅清除页面几何、原生链接和大纲缓存，保留笔记与阅读记录")
+                            .clicked()
+                        {
+                            self.message = match cache.clear() {
+                                Ok(n) => format!("已清除 {n} 份文档解析缓存"),
+                                Err(error) => format!("无法清空文档解析缓存：{error}"),
+                            };
+                            ui.close();
+                        }
+                    }
                     ui.menu_button("最近打开", |ui| {
                         let documents = self.settings.documents.clone();
                         if documents.is_empty() {

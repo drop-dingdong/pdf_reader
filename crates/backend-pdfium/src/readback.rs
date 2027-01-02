@@ -95,12 +95,24 @@ impl ScanControl {
 
 /// 打开 `path`，逐页读回五种注释；`password` 用于加密文档。
 pub fn read(path: &Path, password: Option<&str>) -> Result<Readback, String> {
-    read_source(pdfcore::prelude::Source::Path(path), password, None, None)
+    read_source(
+        pdfcore::prelude::Source::Path(path),
+        password,
+        None,
+        None,
+        &[],
+    )
 }
 
 /// 从会话快照读回注释，避免路径在解析索引后指向另一份文件。
 pub fn read_bytes(bytes: &[u8], password: Option<&str>) -> Result<Readback, String> {
-    read_source(pdfcore::prelude::Source::Bytes(bytes), password, None, None)
+    read_source(
+        pdfcore::prelude::Source::Bytes(bytes),
+        password,
+        None,
+        None,
+        &[],
+    )
 }
 
 pub(crate) fn read_with_pages(
@@ -114,6 +126,22 @@ pub(crate) fn read_with_pages(
         password,
         Some(pages),
         Some(control),
+        &[],
+    )
+}
+
+/// 仅普通打开可用。跳过项来自当前对象索引与已验证的原生导航配对。
+pub(crate) fn read_selected(
+    bytes: &[u8],
+    control: &ScanControl,
+    navigation_counts: &[Option<usize>],
+) -> Result<Readback, String> {
+    read_source(
+        pdfcore::prelude::Source::Bytes(bytes),
+        None,
+        None,
+        Some(control),
+        navigation_counts,
     )
 }
 
@@ -122,6 +150,7 @@ fn read_source(
     password: Option<&str>,
     pages: Option<&mut PageData>,
     control: Option<&ScanControl>,
+    navigation_counts: &[Option<usize>],
 ) -> Result<Readback, String> {
     use pdfcore::prelude::Source;
     crate::library::pdfium().map_err(|error| error.to_string())?;
@@ -147,7 +176,7 @@ fn read_source(
             return Err("打不开 PDF（密码错误或文件损坏）".into());
         }
         let collector = pages.and_then(|out| pages::Collector::new(&ffi._library, out));
-        let result = read_document(&ffi, document, collector, control);
+        let result = read_document(&ffi, document, collector, control, navigation_counts);
         (ffi.close_document)(document);
         result
     }
@@ -158,6 +187,7 @@ unsafe fn read_document(
     document: *mut c_void,
     mut collector: Option<pages::Collector<'_>>,
     control: Option<&ScanControl>,
+    navigation_counts: &[Option<usize>],
 ) -> Result<Readback, String> {
     let page_count = (ffi.page_count)(document);
     if page_count <= 0 {
@@ -174,6 +204,10 @@ unsafe fn read_document(
                 return Err("已取消页面扫描".into());
             }
             control.page.store(page_index as u32 + 1, Ordering::Release);
+        }
+        if let Some(&Some(count)) = navigation_counts.get(page_index as usize) {
+            out.page_counts.push(Some(count));
+            continue;
         }
         let skipped = out.skipped;
         let page = (ffi.load_page)(document, page_index);

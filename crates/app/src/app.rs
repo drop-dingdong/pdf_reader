@@ -66,6 +66,7 @@ use state::{AnnotationPdfState, MarkdownState, RuntimeState, SaveFlowState};
 
 /// 应用状态。
 pub struct PdfReaderApp {
+    document_cache: Option<document::DocumentCache>,
     // 必须先于 session 析构，确保退出时原生读回已结束。
     opening: Option<document::OpenTask>,
     saving: Option<save::SaveTask>,
@@ -295,6 +296,7 @@ impl PdfReaderApp {
             settings_path,
             warning,
         );
+        app.document_cache = document::DocumentCache::system();
         if let Some(gl) = &cc.gl {
             match highlight::Renderer::new(gl) {
                 Ok(renderer) => app.highlight_renderer = Some(renderer),
@@ -371,6 +373,7 @@ impl PdfReaderApp {
         let ui_settings = settings.ui.clone();
         let save_settings = settings.save.clone();
         let mut app = Self {
+            document_cache: None,
             opening: None,
             saving: None,
             session: None,

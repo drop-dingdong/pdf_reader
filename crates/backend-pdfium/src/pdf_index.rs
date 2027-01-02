@@ -39,11 +39,11 @@ pub(crate) struct PageObject<'a> {
 }
 
 /// 页面 `/Annots` 里的一条（包括 Popup 等不支持的子类型）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageAnnot {
     /// 独立对象引用；内联字典为 `None`。
     pub reference: Option<PdfObjectRef>,
-    /// PDF 子类型编号（Highlight=9、Underline=10、StrikeOut=12、Ink=15、Popup=16）；
+    /// PDF 子类型编号（Link=2、Highlight=9、Underline=10、StrikeOut=12、Ink=15、Popup=16）；
     /// 未知/无 `/Subtype` 为 `None`。
     pub subtype: Option<u32>,
     /// 本程序写入的直接字符串标记。
@@ -71,6 +71,11 @@ pub struct PageAnnot {
 }
 
 impl PageAnnot {
+    /// 仅原始数组为空或全部条目都对应原生内部链接时，才可复用上次的页面扫描。
+    pub fn navigation_only(entries: &[Self], links: usize) -> bool {
+        entries.len() == links && entries.iter().all(|a| a.subtype == Some(2))
+    }
+
     /// 读回配对、页内位置更新和撤销恢复必须使用同一组可见注释。
     pub fn visible_supported(&self) -> bool {
         !self.hidden && matches!(self.subtype, Some(1 | 9 | 10 | 12 | 15))
@@ -340,6 +345,7 @@ fn annotation_entry(
             let name = raw.strip_prefix(b"/").ok_or("注释子类型不是直接名称")?;
             [
                 (b"Text".as_slice(), 1),
+                (b"Link", 2),
                 (b"Highlight", 9),
                 (b"Underline", 10),
                 (b"StrikeOut", 12),

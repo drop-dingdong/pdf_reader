@@ -66,6 +66,8 @@ impl OpenTask {
             return "正在结束打开任务…";
         }
         match self.stage {
+            Stage::CacheRead => "正在读取页面与导航缓存…",
+            Stage::CacheWrite => "正在更新页面与导航缓存…",
             Stage::Source => "正在读取文件…",
             Stage::Pdfium => "正在读取文档信息…",
             Stage::SearchWait | Stage::RenderWait => "正在等待原文档的任务结束…",
@@ -146,6 +148,7 @@ impl PdfReaderApp {
             return;
         }
         let started = self.runtime.clock.now();
+        let cache = self.document_cache.clone();
         let wait = self.pause_for_document_read();
         let task = OpenTask::spawn(path, started, move |path, op, control| {
             PreparedDocument::read(
@@ -155,6 +158,7 @@ impl PdfReaderApp {
                 },
                 op,
                 control,
+                cache.as_ref(),
                 wait,
             )
         });

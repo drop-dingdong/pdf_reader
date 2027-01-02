@@ -27,6 +27,7 @@ pub(super) struct PreparedDocument {
     pub ref_pages: CheckedIndex,
     pub base: SidecarState,
     pub transition: Transition,
+    pub cacheable: bool,
 }
 
 /// 普通打开允许只读降级。写回重开时读取失败必须由事务回滚，不能安装空模型。
@@ -54,6 +55,7 @@ impl PreparedDocument {
         request: LoadRequest<'_>,
         op: &mut Operation,
         control: &backend_pdfium::readback::ScanControl,
+        cache: Option<&DocumentCache>,
         pause_for_readback: impl FnOnce(&mut Operation),
     ) -> Result<Self> {
         let check_cancel = || {
@@ -104,10 +106,32 @@ impl PreparedDocument {
         }
         // 原生读回绕过 pdfium-render 全局锁。旧会话归还 PDFium 后才可逐页扫描。
         pause_for_readback(op);
-        op.enter(Stage::ScanWithAnnotations);
         check_cancel()?;
-        let scan = loaded.scan_with_control(control)?;
+        // 仅普通打开读缓存。命中时先从本次快照构造索引，确定哪些页面仍需原生加载。
+        let cache = cache.filter(|_| {
+            matches!(request, LoadRequest::Open { password: None }) && !loaded.info().encrypted
+        });
+        let table = cache.and_then(|cache| {
+            op.enter(Stage::CacheRead);
+            cache.read(&source, loaded.info().page_count)
+        });
+        let index_first = table.as_ref().map(|_| {
+            op.enter(Stage::Index);
+            backend_pdfium::pdf_index::annotation_index_with_version(&source.bytes)
+        });
+        check_cancel()?;
+        op.enter(Stage::ScanWithAnnotations);
+        let (scan, skipped) = match (table, &index_first) {
+            (Some(table), Some((_, index))) => {
+                loaded.scan_with_navigation(control, table.pages, table.nav, index)?
+            }
+            _ => (loaded.scan_with_control(control)?, 0),
+        };
         op.record_scan(scan.combined);
+        if cache.is_some() {
+            op.record_cache(skipped);
+        }
+
         let opened = scan.opened;
         op.enter(Stage::Session);
         let origins: Vec<Point> = opened
@@ -117,21 +141,22 @@ impl PreparedDocument {
             .unwrap_or_default();
         let raster = opened.raster.clone();
         let concurrency = opened.capabilities.max_concurrency as usize;
-        let cache = Arc::new(LruCache::with_default_capacity());
+        let render_cache = Arc::new(LruCache::with_default_capacity());
         let scheduler = Arc::new(WorkerScheduler::new(raster, concurrency));
 
         let session = DocumentSession::new(
             opened,
-            cache,
+            render_cache,
             scheduler,
             Box::new(VerticalLayout),
             Box::new(RangeSelection::new()),
         )?;
 
         check_cancel()?;
-        op.enter(Stage::Index);
-        let (version, index) =
-            backend_pdfium::pdf_index::annotation_index_with_version(&source.bytes);
+        let (version, index) = index_first.unwrap_or_else(|| {
+            op.enter(Stage::Index);
+            backend_pdfium::pdf_index::annotation_index_with_version(&source.bytes)
+        });
         check_cancel()?;
         op.enter(Stage::Sidecar);
         let sidecar = load_notes(path, session.opened(), &source, &request);
@@ -208,7 +233,14 @@ impl PreparedDocument {
         source
             .verify(path)
             .map_err(|_| CoreError::Io("读取期间 PDF 发生变化或无法核验，请重试".into()))?;
-        Ok(Self {
+        let cacheable = scan.combined
+            && !info.encrypted
+            && readback.skipped == 0
+            && ref_pages
+                .as_ref()
+                .is_ok_and(|pages| pages.iter().all(|page| page.is_ok()));
+        let doc = Self {
+            cacheable,
             source,
             path: path.to_owned(),
             session,
@@ -217,7 +249,13 @@ impl PreparedDocument {
             ref_pages,
             base,
             transition,
-        })
+        };
+        if let Some(cache) = cache.filter(|_| cacheable) {
+            check_cancel()?;
+            op.enter(Stage::CacheWrite);
+            let _ = cache.store(&doc, None);
+        }
+        Ok(doc)
     }
 }
 

@@ -146,6 +146,68 @@ impl LoadedPdf<'_> {
         self.finish_scan(pages, readback)
     }
 
+    /// 仅用于非加密文档的普通打开。调用方须独占 PDFium，传入同一字节快照
+    /// 经完整扫描核验的几何、原生导航，以及重新解析的对象索引。返回跳过的页数。
+    /// 任何原始条目未与内部链接一一对应时，该页仍由 PDFium 读取。
+    pub fn scan_with_navigation(
+        self,
+        control: &ScanControl,
+        geometries: Vec<PageGeometry>,
+        navigation: NavigationIndex,
+        index: &crate::readback::CheckedIndex,
+    ) -> Result<(ScannedPdf, usize)> {
+        let count = self.info.page_count as usize;
+        let fallback = |pdf: Self| pdf.scan_with_control(control).map(|scan| (scan, 0));
+        let Ok(pages) = index else {
+            return fallback(self);
+        };
+        if self.info.encrypted
+            || self.password.is_some()
+            || pages.len() != count
+            || geometries.len() != count
+            || navigation.links_by_page.len() != count
+        {
+            return fallback(self);
+        }
+        let counts: Vec<_> = pages
+            .iter()
+            .zip(&navigation.links_by_page)
+            .map(|(entries, links)| {
+                let entries = entries.as_ref().ok()?;
+                crate::pdf_index::PageAnnot::navigation_only(entries, links.len())
+                    .then_some(entries.len())
+            })
+            .collect();
+        let skipped = counts.iter().flatten().count();
+        if skipped == 0 {
+            return fallback(self);
+        }
+        let readback = crate::readback::read_selected(&self.bytes, control, &counts);
+        if control.cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        if !readback
+            .as_ref()
+            .is_ok_and(|r| r.page_counts.len() == count && r.skipped == 0)
+        {
+            return fallback(self);
+        }
+        let opened = self.backend.assemble(SharedDocument {
+            document: self.document,
+            info: self.info,
+            geometries: geometries.into(),
+            navigation: Arc::new(navigation),
+        });
+        Ok((
+            ScannedPdf {
+                opened,
+                readback,
+                combined: false,
+            },
+            skipped,
+        ))
+    }
+
     fn finish_scan(
         self,
         pages: PageData,

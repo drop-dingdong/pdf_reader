@@ -8,6 +8,7 @@ struct PdfJob {
     edits: pdf::PdfEdits,
     removed: originals::RemovedSnapshot,
     reopen: document::Reopen,
+    cache: Option<document::DocumentCache>,
 }
 
 pub(super) struct SaveJob {
@@ -92,6 +93,7 @@ impl PdfReaderApp {
             Some(PdfJob {
                 edits: self.pdf_edits()?,
                 removed: self.removed_snapshot(),
+                cache: self.document_cache.clone(),
                 reopen: document::Reopen {
                     identity: self.save_identity(),
                     wait: Box::new(self.pause_for_document_read()),
@@ -247,6 +249,7 @@ impl SaveJob {
             edits,
             removed,
             reopen,
+            cache,
         } = pdf_job.ok_or("缺少 PDF 写回快照")?;
         let removed = removed.capture(&snapshot.bytes)?;
         let pages = opened
@@ -309,6 +312,10 @@ impl SaveJob {
                 .read(&target, plan, &data, expected, pages, op)
                 .map_err(|e| format!("无法重开 {}：{e}", target.display()))
         })?;
+        // 提交与身份核验均已成功。缓存写入不参与文件提交或回滚。
+        if let Some(cache) = cache {
+            document.publish_cache(&cache, in_place.then_some(&snapshot), op);
+        }
         let message;
         if in_place {
             let backup_note = backup_note(&backups);

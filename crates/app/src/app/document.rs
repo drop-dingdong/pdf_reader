@@ -6,9 +6,11 @@ use std::path::Path;
 mod annotations;
 pub(super) use annotations::SaveIdentity;
 mod background;
+mod cache;
 #[cfg(test)]
 pub(super) use annotations::normalize_readback_geometry;
 pub(super) use background::OpenTask;
+pub(super) use cache::DocumentCache;
 mod notes;
 mod prepare;
 mod reading;
@@ -94,14 +96,22 @@ impl PdfReaderApp {
         request: LoadRequest<'_>,
         op: &mut Operation,
     ) -> Result<PreparedDocument> {
-        PreparedDocument::read(path, request, op, &Default::default(), |op| {
-            op.enter(Stage::SearchWait);
-            self.search.pause_for_readback();
-            op.enter(Stage::RenderWait);
-            if let Some(old) = &mut self.session {
-                old.cancel_and_wait_for_renders();
-            }
-        })
+        let cache = self.document_cache.clone();
+        PreparedDocument::read(
+            path,
+            request,
+            op,
+            &Default::default(),
+            cache.as_ref(),
+            |op| {
+                op.enter(Stage::SearchWait);
+                self.search.pause_for_readback();
+                op.enter(Stage::RenderWait);
+                if let Some(old) = &mut self.session {
+                    old.cancel_and_wait_for_renders();
+                }
+            },
+        )
     }
 
     /// 在保存事务中重开。若读回不完整，调用方回滚文件，原会话保留。
@@ -147,6 +157,7 @@ impl PdfReaderApp {
             ref_pages,
             base,
             transition,
+            cacheable: _,
         } = document;
         let reopening = matches!(transition, Transition::AfterSave(_));
         let copy = matches!(transition, Transition::AfterSave(SavePlan::Copy(_)));
@@ -276,7 +287,8 @@ impl Reopen {
             plan,
             data,
         };
-        let document = PreparedDocument::read(path, request, op, &Default::default(), self.wait)?;
+        let document =
+            PreparedDocument::read(path, request, op, &Default::default(), None, self.wait)?;
         op.enter(Stage::Identity);
         let ids = self.identity.verify(&document)?;
         Ok(VerifiedSave(document, ids))
@@ -284,6 +296,18 @@ impl Reopen {
 }
 
 impl VerifiedSave {
+    pub(super) fn publish_cache(
+        &self,
+        cache: &DocumentCache,
+        previous: Option<&PdfSource>,
+        op: &mut Operation,
+    ) {
+        if self.0.cacheable {
+            op.enter(Stage::CacheWrite);
+            let _ = cache.store(&self.0, previous);
+        }
+    }
+
     pub(super) fn install(self, app: &mut PdfReaderApp) {
         app.install_document(self.0, self.1);
     }

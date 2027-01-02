@@ -844,6 +844,18 @@ cat "$d/book.pdf.json"
 
 [后台保存测试](../crates/app/src/app/save/background/tests.rs)覆盖输入隔离、最小化时关闭、重复关闭、保存失败重试和副本未写笔记时的继续确认。[提交后核验测试](../crates/app/src/app/save/job.rs)在真实写回后使用不匹配的注释快照，检查 PDF 和 JSON 都回到原内容，内存编辑仍可重试。
 
+## 35. 文档解析缓存
+
+1. 用 `PDF_READER_TIMING=1 cargo run --release -p app -- "$pdf"` 打开一份未加密、注释稀疏的长文档副本。在「文件」里清空文档解析缓存，退出。用同一命令连续打开两次，期间正常退出，不编辑文件。第一次应为 `cache=miss`，第二次应为 `cache=hit` 和 `scan=cached`，检查 `skipped_pages`。核对书签、内部链接跳转、旋转页选字和已有注释。
+2. 在第二次打开的文件中新增一笔并保存。`op=Save` 应保留全量扫描。退出再打开，新笔迹应存在，原有注释和自定义预览保持正常。对照 `PDF_READER_CACHE=0` 的结果。若全部页面都必须加载或索引无法完整配对，允许始终走全量扫描。
+
+可复跑[无窗口对照](../crates/app/src/app/document/cache/tests.rs)。在已配置 PDFium 的仓库根目录执行以下命令，样本与缓存均在临时目录。每份样本预热一次后跑六轮。各行 `CACHE` 依次列出样本名、轮次、禁用、首次写入、再次打开的耗时（微秒）、跳过页数以及缓存字节数。测量止于候选会话核验，不含窗口安装和首帧。
+
+```bash
+cargo build --offline -p app
+PDF_READER_WRITEBACK_EXE="$PWD/target/debug/app" cargo test --offline -p app --lib navigation_cache_benchmark -- --ignored --nocapture
+```
+
 ## 数据保存的连续操作验收
 
 仅用可丢弃的副本。每项在独立目录从头开始。准备一个可正常加墨迹的未加密、未签名 PDF（例如生成的 `scripts/replay/a4_3p.pdf`），复制成 `A.pdf`。另备一个页数不同的 `B.pdf` 和一个空文件 `坏.pdf`。开始时不要带旧 JSON。可以在文件菜单打开备份选项。
