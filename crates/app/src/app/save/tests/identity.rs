@@ -326,6 +326,8 @@ fn ctrl_s_reloads_pdf_without_losing_float_layout_or_owners() {
                 ..Default::default()
             },
         );
+        assert!(app.is_dirty());
+        crate::app::test_support::finish_saving(app, &ctx);
         assert!(!app.is_dirty(), "{} {:?}", app.message, app.error);
         assert_ne!(fs::read(pdf).unwrap(), before);
         assert!(app.markdown.viewports.contains_key(&id));

@@ -4,6 +4,7 @@ use crate::persist;
 use std::path::Path;
 
 mod annotations;
+pub(super) use annotations::SaveIdentity;
 mod background;
 #[cfg(test)]
 pub(super) use annotations::normalize_readback_geometry;
@@ -23,7 +24,7 @@ use transition::Transition;
 
 impl PdfReaderApp {
     fn can_start_open(&mut self, path: &Path) -> bool {
-        if self.opening.is_some() || self.sidecar_prompt.is_some() {
+        if self.opening.is_some() || self.saving.is_some() || self.sidecar_prompt.is_some() {
             return false;
         }
         // 延迟打开和密码重试时，输入可能已在排队后发生变化。
@@ -86,7 +87,7 @@ impl PdfReaderApp {
         op.finish(outcome);
     }
 
-    /// 保存后重开及无窗口测试同步等待旧任务退出。窗口打开把等待操作移交后台。
+    /// 无窗口打开同步等待旧任务退出。
     fn prepare_document(
         &mut self,
         path: &Path,
@@ -112,23 +113,7 @@ impl PdfReaderApp {
         data: &str,
         expected: PdfSource,
     ) -> Result<()> {
-        self.reopen_saved(
-            path,
-            plan,
-            data,
-            expected,
-            &mut Operation::new(DocumentAction::Save, None),
-        )
-    }
-
-    pub(super) fn reopen_saved(
-        &mut self,
-        path: &Path,
-        plan: SavePlan,
-        data: &str,
-        expected: PdfSource,
-        op: &mut Operation,
-    ) -> Result<()> {
+        let mut op = Operation::new(DocumentAction::Save, None);
         let original_pages = self
             .session
             .as_ref()
@@ -142,7 +127,7 @@ impl PdfReaderApp {
             plan,
             data,
         };
-        let document = self.prepare_document(path, request, op)?;
+        let document = self.prepare_document(path, request, &mut op)?;
         op.enter(Stage::Identity);
         let ids = self.verify_saved_annotations(&document)?;
         op.enter(Stage::Install);
@@ -266,3 +251,40 @@ impl PdfReaderApp {
 
 #[cfg(test)]
 mod tests;
+
+/// 只有在事务内通过了重开和身份校验的会话才能交回窗口。
+pub(super) struct VerifiedSave(PreparedDocument, Vec<AnnotationId>);
+
+pub(super) struct Reopen {
+    pub identity: SaveIdentity,
+    pub wait: Box<dyn FnOnce(&mut Operation) + Send>,
+}
+
+impl Reopen {
+    pub(super) fn read(
+        self,
+        path: &Path,
+        plan: SavePlan,
+        data: &str,
+        expected: PdfSource,
+        original_pages: Arc<[PageGeometry]>,
+        op: &mut Operation,
+    ) -> Result<VerifiedSave> {
+        let request = LoadRequest::AfterSave {
+            original_pages,
+            expected,
+            plan,
+            data,
+        };
+        let document = PreparedDocument::read(path, request, op, &Default::default(), self.wait)?;
+        op.enter(Stage::Identity);
+        let ids = self.identity.verify(&document)?;
+        Ok(VerifiedSave(document, ids))
+    }
+}
+
+impl VerifiedSave {
+    pub(super) fn install(self, app: &mut PdfReaderApp) {
+        app.install_document(self.0, self.1);
+    }
+}

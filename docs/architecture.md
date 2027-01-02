@@ -102,7 +102,7 @@
 ### 4.1 打开文档
 
 ```text
-窗口 start_open → OpenTask 读取文件，回放 open 和保存 reopen_saved 同步准备
+窗口 OpenTask 读取原件或 SaveTask 在事务内重开，直接回放同步准备
    → PreparedDocument::read 校验快照、口令与页数
    → 等待旧搜索退出和渲染空闲，逐页采集几何、链接和注释
    → 创建候选会话，构建 PDF 对象索引，读取同名 JSON，核对索引和源文件
@@ -115,10 +115,12 @@
 
 [`operation.rs`](../crates/app/src/operation.rs) 用同一组阶段驱动可选通知、[本地计时](diagnostics.md#文档操作计时)和测试基准。接收方断开不影响保存。[`PdfiumBackend::load_shared`](../crates/backend-pdfium/src/backend.rs) 读取文档信息，`LoadedPdf::scan_with_control` 从同一快照采集页面、链接与注释。页面间检查取消标记，丢弃未完成的读回结果。当前不读写磁盘解析缓存。
 
-[`save/pdf.rs`](../crates/app/src/app/save/pdf.rs) 将编辑提取为自有数据，暂存、子进程写回和增量验证不借用窗口。写回重开用原件的几何快照作比较，身份核验通过后才安装会话。安装仍在提交事务内，重开失败沿原路径回滚。
+[`save/pdf.rs`](../crates/app/src/app/save/pdf.rs) 将编辑提取为自有数据，暂存、子进程写回和增量验证不借用窗口。写回重开用原件的几何快照作比较，身份核验通过后才安装会话。重开和核验在提交事务内完成，失败时逆序回滚。
+
+[保存任务](../crates/app/src/app/save/background.rs)与打开任务互斥。窗口冻结编辑，提取注释、预览、待恢复原件和身份核验快照。[后台事务](../crates/app/src/app/save/job.rs)负责文件冲突检查、加锁、暂存、提交与核验。后台不等待窗口响应，窗口最小化也能完成提交或回滚并释放锁。窗口接收成功结果后安装已核验的会话或仅更新 JSON 基线，再判断是否可以关闭或切换。失败时保留编辑和历史。宿主销毁窗口时先等待保存结束。
 
 [`prepare.rs`](../crates/app/src/app/document/prepare.rs) 通过回调协调旧会话，候选文档不直接持有旧会话或搜索状态。原生注释接口调用前，
-旧会话断开搜索结果通道并取消在途渲染。普通打开在后台等待搜索退出和渲染空闲。前台记录已接收的页数，保留已有命中和当前序号。校验失败或取消打开后，旧搜索栏从首个未接收的页面继续。队列中尚未接收的页面会重新搜索。
+旧会话断开搜索结果通道并取消在途渲染。窗口打开与 PDF 写回重开都在后台等待搜索退出和渲染空闲。前台记录已接收的页数，保留已有命中和当前序号。校验失败或取消打开后，旧搜索栏从首个未接收的页面继续。队列中尚未接收的页面会重新搜索。
 [`transition.rs`](../crates/app/src/app/document/transition.rs) 在安装新会话时集中处理交互、正式浮窗、搜索和历史。仅原地写 JSON 不重建会话。
 [`notes.rs`](../crates/app/src/app/document/notes.rs) 在普通打开时建立导航、链接和预览索引。
 保存重开保留内存中的预览、引用点和链接，防止目标目录中未参与保存的 JSON 替换笔记。
@@ -207,9 +209,9 @@ DocumentSession::request_page/request_tiles/request_region
 ```text
 取快照（新注释/正文更新/删除/内联/数据）
  → 暂存所有待写 JSON 及 PDF → 准备恢复副本 → 各文件复查后逐个替换（PDF 最后）
- → 仅写 JSON 时更新存档基线；涉及 PDF 时重开，验证暂存字节、页数、页面几何、注释数量、内部 ID、注释正文与新 JSON
+ → 仅写 JSON 时复核原 PDF，涉及 PDF 时重开，验证暂存字节、页数、页面几何、注释数量、内部 ID、注释正文与新 JSON
  → 替换或重开失败时逆序恢复，保留旧会话和编辑；回滚失败时报告恢复副本路径
- → 重开：读回注释 + 重新配对对象号；保留历史并 reconcile；恢复预览/视图/脏位
+ → 成功后交回窗口，安装已核验的注释与对象号，恢复历史、预览、视图及保存点
 ```
 
 **写回 PDF 的裸 FFI 永远在子进程**（主进程有渲染线程）。注释对象使用
@@ -244,7 +246,8 @@ app::compact::run_child → app --compact <in> <out>
 
 | 谁 | 跑什么 | 约束 |
 | --- | --- | --- |
-| UI 线程 | `handle/pump`、纹理上传、绘制、会话安装 | 打开中不发起新的 PDFium 调用。保存和写回重开仍同步 |
+| UI 线程 | `handle/pump`、纹理上传、绘制、会话安装 | 打开及保存等待帧不发起新的 PDFium 调用 |
+| 保存线程 | 文件事务、写回子进程调度、正式重开与身份核验 | 不访问界面或纹理，不允许中途取消。仅保存 JSON 不暂停搜索和渲染 |
 | 打开线程 | 快照读取、等待旧任务、原生扫描、构造并核验候选会话 | 不持有窗口或 GPU 资源，不提交渲染，不写回 PDF 或 JSON |
 | 搜索线程 | `TextLayer::search_page` | 按需创建，每会话复用一个线程，与渲染共用 pdfium-render 的线程安全绑定。在直接调用原生注释接口前退出 |
 | 渲染线程 ×N | `PageRaster::render` | `N = capabilities.max_concurrency`，PDFium 为 1；按 `RenderKey` 去重 |
@@ -380,6 +383,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-111 | [逐页计数](writeback.md#写回校验)只跟随已核验的原始 PDF 快照。增量写回核对输入全文摘要、页数和各页原始条目数后才能复用，缺失或不符须重数。输出仍由 PDFium 逐页独立核验 | `raw_counts_follow_the_installed_snapshot_through_saves_and_switches`、`writer_scans_when_the_hint_is_absent_stale_or_incomplete`、`mixed_deletes_and_inline_update_use_original_positions` |
 | INV-112 | [候选文档](../crates/app/src/app/document/prepare.rs)先等待搜索、渲染归还 PDFium，再[逐页读取几何、链接和注释](../crates/backend-pdfium/src/readback/pages.rs)。只采用完整页表，回退重建页表不能覆盖原始读回错误。保存后仍以新快照核验 | `combined_scan_preserves_geometry_navigation_and_raw_annotations`、`incomplete_page_table_falls_back_without_masking_read_errors`、`preparing_a_candidate_reports_stages_without_installing_it` |
 | INV-113 | [窗口打开](../crates/app/src/app/document/background.rs)只在首帧或后续帧启动。等待与接收结果的帧均阻断文档输入。取消、失败和过期结果不能替换原会话。关闭请求仍保护原文档 | `initial_path_waits_for_a_frame_and_stale_results_cannot_install`、`waiting_frames_are_modal_before_and_after_the_spinner_delay`、`failed_cancelled_and_closed_switches_protect_unsaved_edits`、`password_retry_uses_the_same_background_path` |
+| INV-114 | [窗口保存](../crates/app/src/app/save/background.rs)不可中断。提交和重开核验在同一后台事务中完成。成功后才推进保存点和继续关闭或切换。失败保留原会话与编辑 | `saving_blocks_input_and_defers_close_until_notes_commit`、`failed_worker_identity_check_restores_both_files`、`close_after_background_copy_without_notes_still_requires_a_decision` |
 
 ## 9. 架构层面的已知限制
 

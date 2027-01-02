@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     replay::samples::Sample,
-    test_support::{add_text_preview, click, reader, Scratch},
+    test_support::{add_text_preview, click, finish_saving, reader, Scratch},
 };
 use std::fs;
 
@@ -179,12 +179,14 @@ fn relink_default_skip_requires_separate_rebuild_and_preserves_pdf_edits() {
         assert_eq!(fs::read_to_string(notes).unwrap(), original);
         app.request_rebuild();
         fs::write(notes, "changed").unwrap();
-        app.resolve_sidecar(Decision::Rebuild);
+        click(app, &ctx, "备份并重新建立");
+        finish_saving(app, &ctx);
         assert_eq!(fs::read_to_string(notes).unwrap(), "changed");
         assert!(app.sidecar_base.skipped() && app.changes().data);
         fs::write(notes, original).unwrap();
         app.request_rebuild();
-        app.resolve_sidecar(Decision::Rebuild);
+        click(app, &ctx, "备份并重新建立");
+        finish_saving(app, &ctx);
         assert_eq!(backups(notes), [original]);
         assert_eq!(fs::read(pdf).unwrap(), bytes);
         assert!(app.changes().pdf && !app.changes().data);
@@ -322,6 +324,7 @@ fn encrypted_previews_persist_after_consent_without_modifying_pdf() {
         assert_eq!(fs::read_to_string(notes).unwrap(), ENCRYPTED_NOTES);
         app.save_all();
         click(app, &ctx, "继续保存");
+        finish_saving(app, &ctx);
         assert!(
             !app.is_dirty() && !app.needs_plaintext_warning(),
             "{:?}",
@@ -369,12 +372,15 @@ fn encrypted_first_save_on_switch_warns_and_remembers_only_after_success() {
         click(app, &ctx, "以后不再提示");
         fs::write(notes, "external").unwrap();
         click(app, &ctx, "保存并继续");
+        finish_saving(app, &ctx);
         assert!(app.is_dirty() && app.needs_plaintext_warning());
         assert_eq!(app.document_path.as_deref(), Some(pdf));
         assert_eq!(fs::read_to_string(notes).unwrap(), "external");
         fs::remove_file(notes).unwrap();
         click(app, &ctx, "以后不再提示");
         click(app, &ctx, "保存并继续");
+        finish_saving(app, &ctx);
+        prompt_frame(app, &ctx, None);
         assert!(app.opening.is_some());
         assert_eq!(app.document_path.as_deref(), Some(pdf));
         crate::app::test_support::finish_opening(app, &ctx);
@@ -409,7 +415,9 @@ fn encrypted_migration_relink_and_rebuild_require_plaintext_consent() {
         assert!(app.is_dirty() && app.message.contains("没有 PDF 指纹"));
         app.save_all();
         assert_eq!(fs::read_to_string(notes).unwrap(), legacy);
-        click(app, &egui::Context::default(), "继续保存");
+        let ctx = egui::Context::default();
+        click(app, &ctx, "继续保存");
+        finish_saving(app, &ctx);
         let loaded = persist::load(&fs::read_to_string(notes).unwrap()).unwrap();
         assert_eq!(
             loaded.pdf_sha256,
@@ -429,6 +437,7 @@ fn encrypted_migration_relink_and_rebuild_require_plaintext_consent() {
                 assert!(app.sidecar_base.relinking() && app.is_dirty());
                 app.save_all();
                 click(app, &ctx, "继续保存");
+                finish_saving(app, &ctx);
                 2
             } else {
                 assert!(app.sidecar_base.skipped() && !app.is_dirty());
@@ -440,6 +449,7 @@ fn encrypted_migration_relink_and_rebuild_require_plaintext_consent() {
                 assert!(backups(notes).is_empty() && app.is_dirty());
                 app.save_all();
                 click(app, &ctx, "备份并重新建立");
+                finish_saving(app, &ctx);
                 1
             };
             assert_eq!(backups(notes), [mismatch.as_str()]);
@@ -487,6 +497,7 @@ fn encrypted_close_requires_explicit_rebuild_after_skipping_notes() {
         assert_eq!(fs::read_to_string(notes).unwrap(), mismatch);
         assert!(app.defer_document_action(PendingActionKind::Quit));
         click(app, &ctx, "备份并重建后继续");
+        finish_saving(app, &ctx);
         assert!(!app.is_dirty() && app.save_flow.closing_after_decision);
         assert_eq!(backups(notes), [mismatch.as_str()]);
         assert!(fs::read_to_string(notes).unwrap().contains("关闭前的笔记"));

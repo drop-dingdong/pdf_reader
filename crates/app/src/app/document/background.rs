@@ -118,6 +118,24 @@ impl OpenTask {
 }
 
 impl PdfReaderApp {
+    pub(in crate::app) fn pause_for_document_read(
+        &mut self,
+    ) -> impl FnOnce(&mut Operation) + Send + 'static {
+        let wait_search = self.search.pause_for_switch();
+        let wait_render = self
+            .session
+            .as_mut()
+            .map(DocumentSession::cancel_renders_for_switch);
+        move |op| {
+            op.enter(Stage::SearchWait);
+            wait_search();
+            op.enter(Stage::RenderWait);
+            if let Some(wait) = wait_render {
+                wait();
+            }
+        }
+    }
+
     pub(in crate::app) fn start_open(
         &mut self,
         path: PathBuf,
@@ -128,11 +146,7 @@ impl PdfReaderApp {
             return;
         }
         let started = self.runtime.clock.now();
-        let wait_search = self.search.pause_for_switch();
-        let wait_render = self
-            .session
-            .as_mut()
-            .map(DocumentSession::cancel_renders_for_switch);
+        let wait = self.pause_for_document_read();
         let task = OpenTask::spawn(path, started, move |path, op, control| {
             PreparedDocument::read(
                 path,
@@ -141,14 +155,7 @@ impl PdfReaderApp {
                 },
                 op,
                 control,
-                move |op| {
-                    op.enter(Stage::SearchWait);
-                    wait_search();
-                    op.enter(Stage::RenderWait);
-                    if let Some(wait) = wait_render {
-                        wait();
-                    }
-                },
+                wait,
             )
         });
         match task {

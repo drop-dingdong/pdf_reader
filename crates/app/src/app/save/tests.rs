@@ -27,7 +27,7 @@ fn commit(
     if failed_reopen {
         assert_eq!(stages.last(), Some(&Stage::Rollback));
     }
-    result
+    result.map(|(paths, ())| paths)
 }
 
 #[test]
@@ -899,3 +899,15 @@ fn bound_sidecar_migrates_v5_only_when_saved_and_preserves_record_ids() {
 
 mod conflicts;
 mod roundtrip;
+
+#[test]
+#[cfg(panic = "unwind")]
+fn reopen_panic_rolls_back_before_worker_cleanup() {
+    let dir = Scratch::new();
+    let path = dir.0.join("notes.json");
+    fs::write(&path, "old").unwrap();
+    let staged = StagedFile::notes(&path, Some("old".into()), "new", false).unwrap();
+    let result = commit(vec![staged], None, || panic!("模拟重开任务异常"));
+    assert!(result.unwrap_err().contains("异常"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "old");
+}

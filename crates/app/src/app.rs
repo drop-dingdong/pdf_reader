@@ -68,6 +68,7 @@ use state::{AnnotationPdfState, MarkdownState, RuntimeState, SaveFlowState};
 pub struct PdfReaderApp {
     // 必须先于 session 析构，确保退出时原生读回已结束。
     opening: Option<document::OpenTask>,
+    saving: Option<save::SaveTask>,
     session: Option<DocumentSession>,
     navigation: Option<Arc<NavigationIndex>>,
     render: textures::PageRenderState,
@@ -371,6 +372,7 @@ impl PdfReaderApp {
         let save_settings = settings.save.clone();
         let mut app = Self {
             opening: None,
+            saving: None,
             session: None,
             navigation: None,
             render: textures::PageRenderState::new(texture_budget_bytes()),
@@ -487,6 +489,11 @@ impl PdfReaderApp {
 }
 
 impl eframe::App for PdfReaderApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 最小化时 eframe 可能只执行 logic，关闭请求也必须等到保存结果交接。
+        self.guard_save_close(ctx);
+    }
+
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let (Some(renderer), Some(gl)) = (self.highlight_renderer.take(), gl) {
             renderer.destroy(gl);

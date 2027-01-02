@@ -38,34 +38,104 @@ fn same_geometry(
     }
 }
 
+// 只保留核对所需的原件和编辑意图。后台不借用窗口、编辑历史或线程树。
+struct Expected {
+    old: Annotation,
+    new_object: bool,
+    require_modified: bool,
+    writable: bool,
+    original_ref: Option<(u32, u16)>,
+    parent: Option<AnnotationId>,
+}
+
+impl Expected {
+    fn modified_matches(&self, item: &ReadAnnotation) -> bool {
+        !self.require_modified || self.old.modified == item.modified
+    }
+}
+
+pub(in crate::app) struct SaveIdentity {
+    pages: Vec<u32>,
+    annotations: Vec<Expected>,
+    external: std::collections::HashSet<AnnotationId>,
+    order: Vec<AnnotationId>,
+}
+
 impl PdfReaderApp {
-    // 仅本次实际写入的修改时间必须匹配。撤销回到原正文时不会产生更新任务。
-    fn modified_matches(&self, old: &Annotation, item: &ReadAnnotation) -> bool {
+    pub(in crate::app) fn save_identity(&self) -> SaveIdentity {
         let state = &self.annotation_pdf;
-        let updated = self.style_update(old).is_some()
-            || old
-                .pdf_ref
-                .and_then(|r| state.opened_pdf_bodies.get(&r))
-                .is_some_and(|body| body != &old.body)
-            || state
-                .removed
-                .get(&old.id)
-                .is_some_and(|entry| entry.entry.reference().is_some() && entry.body != old.body);
-        old.modified.is_none()
-            || old.modified == item.modified
-            || (!updated && !self.needs_new_pdf_object(old))
+        let pages = state
+            .page_index
+            .iter()
+            .filter_map(|(&page, &complete)| complete.then_some(page))
+            .collect();
+        let order = state
+            .originals
+            .values()
+            .copied()
+            .chain(
+                self.annotations
+                    .iter()
+                    .filter(|a| state.removed.get(&a.id).is_some_and(|r| r.external))
+                    .map(|a| a.id),
+            )
+            .collect();
+        let annotations = self
+            .annotations
+            .iter()
+            .map(|old| {
+                let updated = self.style_update(old).is_some()
+                    || old
+                        .pdf_ref
+                        .and_then(|r| state.opened_pdf_bodies.get(&r))
+                        .is_some_and(|body| body != &old.body)
+                    || state.removed.get(&old.id).is_some_and(|entry| {
+                        entry.entry.reference().is_some() && entry.body != old.body
+                    });
+
+                let new_object = self.needs_new_pdf_object(old);
+                Expected {
+                    old: old.clone(),
+                    new_object,
+                    require_modified: old.modified.is_some() && (updated || new_object),
+                    writable: self.annotation_page_writable(old.page),
+                    original_ref: state
+                        .removed
+                        .get(&old.id)
+                        .and_then(|r| r.entry.reference())
+                        .map(|r| (r.num, r.gen))
+                        .or_else(|| old.pdf_ref.map(|r| (r.num, r.gen))),
+                    parent: self.threads.node(old.id).and_then(|n| n.parent),
+                }
+            })
+            .collect();
+        SaveIdentity {
+            pages,
+            annotations,
+            external: state.external_ids.clone(),
+            order,
+        }
     }
 
-    /// 增量写回保持幸存外部注释的相对次序，撤销恢复的原件追加在页尾。
-    /// 位置只负责配对。替换当前会话之前逐项核对，失败交由保存事务回滚。
+    #[cfg(test)]
     pub(in crate::app::document) fn verify_saved_annotations(
         &self,
         document: &PreparedDocument,
     ) -> Result<Vec<AnnotationId>> {
-        let state = &self.annotation_pdf;
+        self.save_identity().verify(document)
+    }
+}
+
+impl SaveIdentity {
+    /// 增量写回保持幸存外部注释的相对次序，撤销恢复的原件追加在页尾。
+    /// 位置只负责配对。替换当前会话之前逐项核对，失败交由保存事务回滚。
+    pub(in crate::app::document) fn verify(
+        &self,
+        document: &PreparedDocument,
+    ) -> Result<Vec<AnnotationId>> {
         // 空页也必须检查。写回不能让原本可靠的页面悄悄退化为只读。
-        for (&page, &complete) in &state.page_index {
-            if complete && checked_page(&document.ref_pages, page).is_none() {
+        for &page in &self.pages {
+            if checked_page(&document.ref_pages, page).is_none() {
                 return Err(CoreError::CorruptDocument(format!(
                     "保存后第 {} 页注释索引无法核对，已中止提交",
                     page + 1
@@ -73,7 +143,7 @@ impl PdfReaderApp {
             }
         }
         let mut current: std::collections::HashMap<_, _> =
-            self.annotations.iter().map(|a| (a.id, a)).collect();
+            self.annotations.iter().map(|a| (a.old.id, a)).collect();
         if current.len() != document.readback.annotations.len() {
             return Err(CoreError::CorruptDocument(
                 "保存前后的注释数量或标识不一致，已中止提交".into(),
@@ -90,8 +160,9 @@ impl PdfReaderApp {
                     id.get()
                 ))
             };
-            let old = current.remove(&id).ok_or_else(mismatch)?;
-            if state.external_ids.contains(&id)
+            let entry = current.remove(&id).ok_or_else(mismatch)?;
+            let old = &entry.old;
+            if self.external.contains(&id)
                 || old.page != item.page
                 || old.body.as_deref().filter(|s| !s.is_empty()) != item.body.as_deref()
             {
@@ -111,7 +182,7 @@ impl PdfReaderApp {
                 || (old.opacity - item.opacity).abs() > 0.00051
                 || (old.author.is_some() && old.author != item.author)
                 || (old.created.is_some() && old.created != item.created)
-                || !self.modified_matches(old, item)
+                || !entry.modified_matches(item)
             {
                 return Err(CoreError::CorruptDocument(format!(
                     "保存后注释 #{} 的几何、样式、作者或时间不一致，已中止提交",
@@ -119,23 +190,17 @@ impl PdfReaderApp {
                 )));
             }
         }
-        if current.keys().any(|id| !state.external_ids.contains(id)) {
+        if current.keys().any(|id| !self.external.contains(id)) {
             return Err(CoreError::CorruptDocument(
                 "保存后缺少原有注释标识，已中止提交".into(),
             ));
         }
-        let mut expected: Vec<_> = state
-            .originals
-            .values()
-            .filter(|id| state.external_ids.contains(id))
+        let mut expected: Vec<_> = self
+            .order
+            .iter()
             .filter_map(|id| current.get(id).copied())
-            .chain(
-                self.annotations
-                    .iter()
-                    .filter(|a| state.removed.get(&a.id).is_some_and(|r| r.external)),
-            )
             .collect();
-        expected.sort_by_key(|a| a.page.get());
+        expected.sort_by_key(|a| a.old.page.get());
         let mut expected = expected.into_iter();
         let mut ids = Vec::new();
         let mismatch = || {
@@ -149,32 +214,27 @@ impl PdfReaderApp {
                 if item.id.is_some() {
                     continue;
                 }
-                let old = expected.next().ok_or_else(mismatch)?;
+                let entry = expected.next().ok_or_else(mismatch)?;
+                let old = &entry.old;
                 if old.page != item.page
                     || old.kind != item.kind
                     || old.color != item.color
                     || old.opacity != item.opacity
                     || old.author != item.author
                     || old.created != item.created
-                    || !self.modified_matches(old, item)
+                    || !entry.modified_matches(item)
                     || old.body != item.body
                     || old.extra_ink_strokes.as_slice()
                         != item.ink_strokes.get(1..).unwrap_or_default()
                 {
                     return Err(mismatch());
                 }
-                if self.annotation_page_writable(item.page) {
+                if entry.writable {
                     let reference = refs
                         .and_then(|r| r.get(item.array_index))
                         .ok_or_else(mismatch)?
                         .reference;
-                    let original = state
-                        .removed
-                        .get(&old.id)
-                        .and_then(|r| r.entry.reference())
-                        .map(|r| (r.num, r.gen))
-                        .or_else(|| old.pdf_ref.map(|r| (r.num, r.gen)));
-                    if reference.map(|r| (r.num, r.gen)) != original {
+                    if reference.map(|r| (r.num, r.gen)) != entry.original_ref {
                         return Err(mismatch());
                     }
                 }
@@ -202,8 +262,9 @@ impl PdfReaderApp {
                 }
             }
         }
-        for a in self.annotations.iter() {
-            if let Some(parent) = self.threads.node(a.id).and_then(|n| n.parent) {
+        for entry in &self.annotations {
+            let a = &entry.old;
+            if let Some(parent) = entry.parent {
                 let target = entries.get(&parent).and_then(|e| e.reference);
                 if target.is_none()
                     || !entries
@@ -215,9 +276,7 @@ impl PdfReaderApp {
                         a.id.get()
                     )));
                 }
-            } else if self.needs_new_pdf_object(a)
-                && entries.get(&a.id).is_some_and(|e| e.reply_to.is_some())
-            {
+            } else if entry.new_object && entries.get(&a.id).is_some_and(|e| e.reply_to.is_some()) {
                 return Err(CoreError::CorruptDocument(
                     "新注释出现未经请求的回复关系".into(),
                 ));

@@ -109,3 +109,47 @@ pub(super) fn finish_opening(app: &mut PdfReaderApp, ctx: &egui::Context) {
         frame(app, ctx, Default::default());
     }
 }
+
+pub(super) fn finish_saving(app: &mut PdfReaderApp, ctx: &egui::Context) {
+    assert!(app.saving.is_some(), "界面未启动后台保存");
+    let start = std::time::Instant::now();
+    while app.saving.is_some() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "后台保存超时"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        frame(app, ctx, Default::default());
+    }
+}
+
+#[derive(Debug)]
+struct DropPath(PathBuf);
+
+impl egui::DroppedFile for DropPath {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> std::result::Result<Vec<u8>, String> {
+        unreachable!("本地拖放使用路径")
+    }
+}
+
+pub(super) fn drop_pdf(path: &std::path::Path) -> egui::RawInput {
+    egui::RawInput {
+        dropped_files: vec![Arc::new(DropPath(path.to_owned()))],
+        ..Default::default()
+    }
+}
+
+pub(super) fn close() -> egui::RawInput {
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    input
+}

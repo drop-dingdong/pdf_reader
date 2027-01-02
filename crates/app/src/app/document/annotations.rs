@@ -33,6 +33,7 @@ fn restore_properties(annotation: &mut Annotation, item: &ReadAnnotation) {
 }
 
 mod verify;
+pub(in crate::app) use verify::SaveIdentity;
 
 /// 读回注释的坐标也按 `MediaBox` 给出；PDF 渲染用的是 `MediaBox ∩ CropBox`。
 /// 文本/链接已在后端归一化，注释必须在进入模型前做同样处理，否则会整体偏移。

@@ -1,22 +1,9 @@
 use super::Draft;
 use crate::app::{
     replay::samples::Sample,
-    test_support::{add_text_preview, click, frame, reader, Scratch},
+    test_support::{add_text_preview, click, close, drop_pdf, frame, reader, Scratch},
     *,
 };
-
-#[derive(Debug)]
-struct DropPath(PathBuf);
-
-impl egui::DroppedFile for DropPath {
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-
-    fn bytes(&self) -> std::result::Result<Vec<u8>, String> {
-        unreachable!("本地拖放使用路径")
-    }
-}
 
 fn preview(kind: CustomKind) -> CustomDialog {
     CustomDialog {
@@ -47,24 +34,6 @@ fn escape() -> egui::RawInput {
         }],
         ..Default::default()
     }
-}
-
-fn drop_pdf(path: &std::path::Path) -> egui::RawInput {
-    egui::RawInput {
-        dropped_files: vec![Arc::new(DropPath(path.to_owned()))],
-        ..Default::default()
-    }
-}
-
-fn close() -> egui::RawInput {
-    let mut input = egui::RawInput::default();
-    input
-        .viewports
-        .get_mut(&egui::ViewportId::ROOT)
-        .unwrap()
-        .events
-        .push(egui::ViewportEvent::Close);
-    input
 }
 
 #[test]
@@ -286,6 +255,8 @@ fn submitting_a_new_preview_then_saving_reopens_exactly_one_copy() {
     assert!(app.pending_open.is_none() && app.save_flow.pending_action.is_some());
     assert_eq!(app.history.len(), 1);
     click(&mut app, &ctx, "保存并继续");
+    crate::app::test_support::finish_saving(&mut app, &ctx);
+    frame(&mut app, &ctx, Default::default());
     assert!(app.opening.is_some());
     crate::app::test_support::finish_opening(&mut app, &ctx);
     assert_eq!(app.document_path.as_ref(), Some(&b));

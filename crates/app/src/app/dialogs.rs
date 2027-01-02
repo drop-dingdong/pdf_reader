@@ -127,14 +127,7 @@ impl PdfReaderApp {
                 self.save_flow.in_place_error = None;
                 self.open_save_as_dialog();
             }
-            Some(2) => match self.save_confirmed(plan) {
-                Ok(()) => {
-                    self.save_flow.pending_in_place = false;
-                    self.save_flow.in_place_error = None;
-                }
-                // 失败后保留对话框与错误，允许排除冲突后重试。
-                Err(error) => self.save_flow.in_place_error = Some(error),
-            },
+            Some(2) => self.start_in_place(ctx, save::SaveOrigin::Confirm, plan),
             _ => {}
         }
     }
@@ -208,10 +201,7 @@ impl PdfReaderApp {
             });
         });
         match decision {
-            Some(0) => match self.save_confirmed(plan) {
-                Ok(()) => self.resume_after_save(ctx),
-                Err(error) => self.save_flow.pending_action_error = Some(error),
-            },
+            Some(0) => self.start_in_place(ctx, save::SaveOrigin::BeforeAction, plan),
             Some(2) => self.open_save_as_dialog(),
             Some(3) => self.continue_pending_action(ctx),
             Some(4) => {
@@ -534,14 +524,18 @@ impl PdfReaderApp {
                     return;
                 }
                 let target = copy_target(&draft);
-                match self.save_as_to(target, self.save_flow.copy_options) {
-                    Ok(()) => {
-                        self.save_flow.save_as = None;
-                        self.save_flow.save_as_error = None;
-                        self.resume_after_save(ctx);
-                    }
+                self.save_flow.save_as = Some(draft);
+                let Some(source) = self.document_path.as_deref() else {
+                    return;
+                };
+                match SavePlan::for_target(
+                    source,
+                    &target,
+                    self.in_place_writes(),
+                    self.save_flow.copy_options,
+                ) {
+                    Ok(plan) => self.start_save(ctx, save::SaveOrigin::Copy, plan, target),
                     Err(error) => {
-                        self.save_flow.save_as = Some(draft);
                         self.save_flow.copy_options.overwrite = Overwrite::Unconfirmed;
                         self.save_flow.save_as_error = Some(error);
                     }

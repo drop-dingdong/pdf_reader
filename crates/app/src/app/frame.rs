@@ -14,6 +14,7 @@ impl PdfReaderApp {
 
     pub(super) fn modal_owns_keyboard(&self, ctx: &egui::Context) -> bool {
         self.opening.is_some()
+            || self.saving.is_some()
             || self.editing_title.is_some()
             || self.note_dialog.is_some()
             || self.custom_dialog.is_some()
@@ -293,7 +294,7 @@ impl PdfReaderApp {
             egui::Theme::Light
         });
         self.apply_pending_window_size(&ctx);
-        if self.opening_frame(ui) {
+        if self.opening_frame(ui) || self.saving_frame(ui) {
             return;
         }
         if self.password_for.is_some() {
@@ -321,6 +322,10 @@ impl PdfReaderApp {
         self.draw_pending_action_dialog(&ctx);
         self.draw_in_place_dialog(&ctx);
         self.draw_save_as_dialog(&ctx);
+        if self.saving.is_some() {
+            self.draw_open_background(ui);
+            return;
+        }
         self.draw_compact_dialog(&ctx);
         self.draw_history_window(&ctx);
 
@@ -479,7 +484,10 @@ impl PdfReaderApp {
         }
         // Ctrl+S 同样要等 session 放回；这是它之前“按了没反应”的根因。
         if std::mem::take(&mut self.save_flow.pending_save) {
-            self.save_all();
+            self.quick_save(Some(&ctx));
+            if self.saving.is_some() {
+                return;
+            }
             ctx.request_repaint();
         }
         // 菜单里请求的"打开另一个文件"放在最后：此时 `self.session` 已经放回，

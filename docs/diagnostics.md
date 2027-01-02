@@ -153,12 +153,12 @@ PDF_READER_TIMING=1 cargo run -p app -- "/path/to/book.pdf"
 - 实际执行对象级增量写回并通过输出数量检查后，子进程另报一条 `op=Writer`。它包含在主进程的 `Writer_ms` 内，不能重复相加。纯复制、仅保存 JSON 和无改动的任务不产生该行。
 - `counts=reused` 表示输入计数来自已核验快照，`counts=scanned` 表示重新扫描了输入。两种路径都扫描输出文件。子进程的 `Read_ms` 包含加载写回接口和读取输入，`Index_ms` 包含对象索引与编辑校验，`Open_ms` 包含 PDFium 打开及权限、页数检查，`InputCount_ms` 包含核对输入摘要或重新逐页计数，`Patch_ms` 包含计算预期数量和构造增量，`Write_ms` 为输出落盘，`OutputCount_ms` 为独立重开输出和逐页计数。进程启动、任务解析等开销不在这七段内。
 - `status` 为 `Ok`、`Failed`、`Password`、`Relink`、`Cancelled` 或 `Unchanged`。打开成功包含允许只读降级的情形。口令与重新关联提示在等待用户前结束本次计时。失败时保留已执行的阶段，进入回滚会记录 `Rollback_ms`。
-- `total_ms` 从本次操作开始到结束，排除编译、进程启动、用户选择文件和对话框等待。计时使用单调时钟，包含线程等待和 I/O。阶段只记录实际经过的部分。写回重开与保存共用一条记录。窗口打开包含等待后台完成及交接的时间，不能用总时间判断窗口有多久未响应。取消打开报告 `Cancelled`，不会产生新文档的首次绘制日志。
+- `total_ms` 从本次操作开始到结束，排除编译、进程启动、用户选择文件和对话框等待。计时使用单调时钟，包含线程等待和 I/O。阶段只记录实际经过的部分。写回重开与保存共用一条记录。窗口打开和保存都包含等待后台完成及交接的时间，不能用总时间判断窗口有多久未响应。取消打开报告 `Cancelled`，不会产生新文档的首次绘制日志。
 - 安装新会话后，首次在画布可见区域向 egui 提交整页纹理、瓦片或预览时另记一行。`first_content_ms` 从本次操作开始，`after_install_ms` 从安装完成开始。两项包含关系，不能加到 `total_ms` 上。白纸占位不计，统计值不保证最终清晰度、阅读位置恢复完毕或 GPU 已显示。新会话替换尚未绘制的会话时，旧计时随之清除。只保存 JSON 沿用原会话。
 
 | 阶段（字段后缀均为 `_ms`） | 包含的工作 |
 | --- | --- |
-| `Prepare`、`SourceNotes`、`Snapshot` | 保存前检查与加锁、暂存原件笔记、提取编辑与准备 PDF 临时副本（含需要时首次计算输入快照摘要） |
+| `Prepare`、`SourceNotes`、`Snapshot` | 提取编辑和核验快照、保存前检查与加锁，暂存原件笔记，采集删除原件与准备 PDF 临时副本（含需要时首次计算输入快照摘要） |
 | `Writer`、`Smoke`、`Incremental` | 等待写回子进程、暂存 PDF 重开与单页试渲染、读取输出与增量核验。纯复制可跳过 |
 | `PrepareFiles`、`Commit`、`Rollback` | 目标 JSON 及可选 qpdf 检查、备份与替换、失败时反序恢复 |
 | `Source`、`Pdfium` | 读取或复用快照、载入 PDFium 文档及基本信息 |
@@ -166,7 +166,7 @@ PDF_READER_TIMING=1 cargo run -p app -- "/path/to/book.pdf"
 | `ScanWithAnnotations` | 原生逐页读取几何、链接和注释，建立大纲，必要时重新采集页面信息 |
 | `Session`、`Index`、`Sidecar` | 创建候选会话和布局、解析 PDF 版本及注释对象索引、读取自定义数据并核对保存条件 |
 | `MatchIndex`、`Validate` | 核对原生注释和独立对象索引、归一化坐标等处理 |
-| `Handoff` | 窗口后台打开独有。后台返回到前台接收结果并核对文件属性的耗时，含等待下一帧或恢复最小化窗口的时间 |
+| `Handoff` | 窗口打开与保存的后台任务交回前台的时间，含等待下一帧或恢复最小化窗口。打开还计入文件属性复查。仅写 JSON 时包含更新保存点。无窗口同步调用没有此段 |
 | `Verify`、`Identity`、`Install` | 复核磁盘文件、写回后的注释身份核验、切换会话并恢复状态 |
 
 启用合并扫描时，`scan=combined` 表示页表可用，不能据此判断每条注释都可编辑。`scan=separate` 表示回退到独立页面扫描，耗时已计入 `ScanWithAnnotations_ms`。和旧版日志比较时，对照同一次操作的 `PageScan_ms + Readback_ms`。仅保存笔记不会扫描 PDF。

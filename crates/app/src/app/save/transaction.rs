@@ -258,12 +258,12 @@ impl Drop for StagedFile {
     }
 }
 
-pub(super) fn commit(
+pub(super) fn commit<T>(
     mut files: Vec<StagedFile>,
     source: Option<(&Path, &PdfSource)>,
     op: &mut Operation,
-    reopen: impl FnOnce(&mut Operation) -> Result<(), String>,
-) -> Result<Vec<PathBuf>, String> {
+    reopen: impl FnOnce(&mut Operation) -> Result<T, String>,
+) -> Result<(Vec<PathBuf>, T), String> {
     op.enter(Stage::Commit);
     for file in &mut files {
         file.prepare()?;
@@ -279,38 +279,45 @@ pub(super) fn commit(
     }
     // 备份和写回可能耗时。替换第一份文件前复查源 PDF，若 PDF 排在 JSON 后面，
     // 在替换原 PDF 前再检查一次。任何一步不匹配都沿用同一条回滚路径。
-    let result = files
-        .iter_mut()
-        .enumerate()
-        .try_for_each(|(index, file)| {
-            if let Some((path, snapshot)) = source {
-                if index == 0 || file.target == path {
-                    snapshot.verify(path)?;
+    // 工作线程在替换后异常展开时，仍须先走恢复流程，不能由 Drop 清理唯一备份。
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        files
+            .iter_mut()
+            .enumerate()
+            .try_for_each(|(index, file)| {
+                if let Some((path, snapshot)) = source {
+                    if index == 0 || file.target == path {
+                        snapshot.verify(path)?;
+                    }
                 }
-            }
-            file.install()
-        })
-        .and_then(|()| {
-            // 另存时同步的原 JSON 和仅保存笔记的 JSON 都不会随目标 PDF 重开。
-            for file in &files {
-                if matches!(file.original, Original::Notes(_)) {
-                    file.verify_bytes(&file.target)?;
+                file.install()
+            })
+            .and_then(|()| {
+                // 另存时同步的原 JSON 和仅保存笔记的 JSON 都不会随目标 PDF 重开。
+                for file in &files {
+                    if matches!(file.original, Original::Notes(_)) {
+                        file.verify_bytes(&file.target)?;
+                    }
                 }
-            }
-            reopen(op)
-        });
-    if let Err(mut error) = result {
+                reopen(op)
+            })
+    }))
+    .unwrap_or_else(|_| Err("提交或重开任务异常结束".into()));
+    let verified = result.map_err(|mut error| {
         op.enter(Stage::Rollback);
         for file in files.iter_mut().rev() {
             if let Err(detail) = file.rollback() {
                 error.push_str(&format!("\n{detail}"));
             }
         }
-        return Err(error);
-    }
-    Ok(files
-        .iter_mut()
-        .filter(|f| f.keep_backup)
-        .filter_map(|f| f.backup.take())
-        .collect())
+        error
+    })?;
+    Ok((
+        files
+            .iter_mut()
+            .filter(|f| f.keep_backup)
+            .filter_map(|f| f.backup.take())
+            .collect(),
+        verified,
+    ))
 }

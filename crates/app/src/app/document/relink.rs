@@ -1,6 +1,7 @@
 //! 指纹不符时保留候选会话，等待明确选择。只有写入原存档成功才解除保护。
 use super::*;
 
+#[derive(Clone)]
 pub(in crate::app) enum SidecarState {
     Missing,
     Loaded(String),
@@ -105,11 +106,6 @@ impl PdfReaderApp {
                 }
                 self.install_document(*document, Vec::new());
             }
-            (PromptKind::Rebuild, Decision::Rebuild) => {
-                if let Err(error) = self.save_confirmed(SavePlan::Rebuild) {
-                    self.message = format!("无法重新建立数据文件：{error}");
-                }
-            }
             (PromptKind::Rebuild, _) => self.save_flow.remember_plaintext = false,
             _ => {}
         }
@@ -178,7 +174,12 @@ impl PdfReaderApp {
             });
         }
         if let Some(choice) = decision {
-            self.resolve_sidecar(choice);
+            if matches!(choice, Decision::Rebuild) {
+                self.sidecar_prompt = None;
+                self.start_in_place(ctx, save::SaveOrigin::Rebuild, SavePlan::Rebuild);
+            } else {
+                self.resolve_sidecar(choice);
+            }
             ctx.request_repaint();
         }
         true

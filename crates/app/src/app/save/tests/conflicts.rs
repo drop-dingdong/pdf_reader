@@ -242,6 +242,7 @@ fn save_dialog_invalidates_stale_confirmation_and_keeps_path_for_retry() {
     ));
     fs::copy(&source, &target).unwrap();
     click(&mut app, &ctx, "保存副本并切换");
+    crate::app::test_support::finish_saving(&mut app, &ctx);
     assert!(app
         .save_flow
         .save_as_error
@@ -256,6 +257,7 @@ fn save_dialog_invalidates_stale_confirmation_and_keeps_path_for_retry() {
     assert!(app.is_dirty());
     click(&mut app, &ctx, "目标已存在");
     click(&mut app, &ctx, "保存副本并切换");
+    crate::app::test_support::finish_saving(&mut app, &ctx);
     assert!(app.save_flow.save_as.is_none());
     assert_eq!(app.document_path.as_ref(), Some(&target));
     assert!(!app.is_dirty());
