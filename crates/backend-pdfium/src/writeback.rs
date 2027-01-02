@@ -90,12 +90,36 @@ pub struct WritebackAnnotation {
     pub body: Option<String>,
 }
 
-/// 注释的时间/作者补充表（按 id 或对象号查）。
+/// 同一输入快照中已由 PDFium 和对象索引逐页核对过的原始计数。
+#[derive(Debug, Clone)]
+pub struct InputCounts {
+    /// 完整输入 PDF 的 SHA-256。
+    pub sha256: [u8; 32],
+    /// 每页 /Annots 数组的全部条目，包括链接、弹窗及隐藏注释。
+    pub pages: Vec<usize>,
+}
+
+impl InputCounts {
+    fn matches(&self, bytes: &[u8], index: &[PageAnnotations]) -> bool {
+        use sha2::{Digest, Sha256};
+        self.pages.len() == index.len()
+            && self
+                .pages
+                .iter()
+                .zip(index)
+                .all(|(&count, entries)| entries.as_ref().is_ok_and(|items| items.len() == count))
+            && self.sha256 == Sha256::digest(bytes)[..]
+    }
+}
+
+/// 增量写回补充数据。
 ///
 /// 不塞进 [`WritebackAnnotation`] 是为了不改已有结构体字面量；
 /// 与 [`crate::pdf_patch::InlineChanges`] 一样，属于"旁路"补充数据。
 #[derive(Debug, Clone, Default)]
 pub struct AnnotationMetadata {
+    /// 未提供或与实际输入不符时，回退到 PDFium 逐页统计。
+    pub input_counts: Option<InputCounts>,
     /// 仅增量保存支持新增文字回复。键是子项的自有标识。
     pub replies: HashMap<u64, crate::pdf_patch::ReplyTarget>,
     /// 仅增量写回使用。与正文变更分别授权。
@@ -255,6 +279,45 @@ fn only_objectified(spec: &WritebackSpec) -> bool {
         })
 }
 
+/// 仅计量实际执行的增量写回阶段。输出只包含固定字段，不包含任务内容。
+struct WriterTiming {
+    last: Option<std::time::Instant>,
+    fields: String,
+}
+
+impl WriterTiming {
+    fn new() -> Self {
+        Self {
+            last: (std::env::var_os("PDF_READER_TIMING").as_deref() == Some("1".as_ref()))
+                .then(std::time::Instant::now),
+            fields: String::new(),
+        }
+    }
+
+    fn end(&mut self, stage: &'static str) {
+        use std::fmt::Write;
+        if let Some(last) = &mut self.last {
+            let now = std::time::Instant::now();
+            let elapsed = now.duration_since(*last).as_secs_f64() * 1000.;
+            *last = now;
+            let _ = write!(self.fields, " {stage}_ms={elapsed:.3}");
+        }
+    }
+
+    fn finish(mut self, reused: bool) {
+        use std::io::Write;
+        if self.last.is_some() {
+            self.end("OutputCount");
+            let mode = if reused { "reused" } else { "scanned" };
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "[timing] op=Writer counts={mode}{}",
+                self.fields
+            );
+        }
+    }
+}
+
 fn write_with_mode(
     spec: &WritebackSpec,
     incremental: bool,
@@ -298,9 +361,11 @@ fn write_with_mode(
         });
     }
 
+    let mut timing = WriterTiming::new();
     let ffi = Ffi::load()?;
     let source_bytes = std::fs::read(&spec.source)
         .map_err(|error| WritebackError::Io(format!("读取源文件失败：{error}")))?;
+    timing.end("Read");
     let source_index = ObjectIndex::new(&source_bytes);
     let page_entries = source_index
         .annotation_index()
@@ -376,13 +441,25 @@ fn write_with_mode(
         }
     }
 
-    let source = CString::new(spec.source.to_string_lossy().as_ref())
-        .map_err(|_| WritebackError::Invalid("源路径含 NUL 字节".to_string()))?;
+    timing.end("Index");
+    // 空任务已在上方复制返回。对象级增量路径的 PDFium、索引和补丁共用同一份字节。
+    let indexed = incremental && (spec.pages.is_empty() || only_objectified(spec));
 
     // 期望的逐页注释数（同步之后）；保存后用它核对
     let mut expected: Vec<usize>;
     unsafe {
-        let document = (ffi.load_document)(source.as_ptr(), std::ptr::null());
+        let document = if indexed {
+            // source_bytes 在关闭句柄后才释放，与打开会话的原生注释读回一致。
+            (ffi.load_mem_document)(
+                source_bytes.as_ptr().cast(),
+                source_bytes.len(),
+                std::ptr::null(),
+            )
+        } else {
+            let source = CString::new(spec.source.to_string_lossy().as_ref())
+                .map_err(|_| WritebackError::Invalid("源路径含 NUL 字节".to_string()))?;
+            (ffi.load_document)(source.as_ptr(), std::ptr::null())
+        };
         if document.is_null() {
             return Err(WritebackError::Pdfium {
                 stage: "FPDF_LoadDocument",
@@ -415,7 +492,6 @@ fn write_with_mode(
             (ffi.close_document)(document);
             return Err(WritebackError::Invalid("注释索引与 PDF 页数不一致".into()));
         }
-        expected = vec![0usize; page_count];
         // 写之前先确认页号合法，避免写了一半才失败
         for page in &spec.pages {
             let index = page.page.get() as usize;
@@ -428,29 +504,19 @@ fn write_with_mode(
             }
         }
 
-        // P4b：只有正文更新的任务不需要 PDFium 保存整个文档；
-        // 直接对源字节追加同 (num,gen) 的新版本，文件增长最小。
-        if incremental
-            && ((spec.pages.is_empty()
-                && (!spec.updates.is_empty()
-                    || !spec.deletes.is_empty()
-                    || !inline.is_empty()
-                    || !meta.styles.is_empty()))
-                || only_objectified(spec))
-        {
-            let mut source_counts = Vec::with_capacity(page_count);
-            for index in 0..page_count {
-                let handle = (ffi.load_page)(document, index as c_int);
-                if handle.is_null() {
-                    (ffi.close_document)(document);
-                    return Err(WritebackError::Pdfium {
-                        stage: "FPDF_LoadPage",
-                        message: format!("第 {} 页加载失败", index + 1),
-                    });
-                }
-                source_counts.push(checked_count(&ffi, document, handle, index)?);
-                (ffi.close_page)(handle);
-            }
+        if indexed {
+            timing.end("Open");
+            let cached = meta
+                .input_counts
+                .as_ref()
+                .filter(|input| input.matches(&source_bytes, &page_entries));
+            let mut source_counts = if let Some(input) = cached {
+                (ffi.close_document)(document);
+                input.pages.clone()
+            } else {
+                scan_counts_and_close(&ffi, document, page_count)?
+            };
+            timing.end("InputCount");
             for (slot, deleted) in source_counts.iter_mut().zip(deleted_counts) {
                 *slot = slot.saturating_sub(deleted);
             }
@@ -547,7 +613,6 @@ fn write_with_mode(
             for (slot, added) in source_counts.iter_mut().zip(new_per_page) {
                 *slot += added;
             }
-            (ffi.close_document)(document);
             let updates: Vec<(PdfObjectRef, Option<String>)> = spec
                 .updates
                 .iter()
@@ -595,13 +660,16 @@ fn write_with_mode(
                 )
                 .map_err(WritebackError::Invalid)?;
             }
+            timing.end("Patch");
             std::fs::write(&spec.output, &bytes).map_err(|error| {
                 WritebackError::Io(format!(
                     "写输出文件 {} 失败：{error}",
                     spec.output.display()
                 ))
             })?;
+            timing.end("Write");
             verify_counts(spec, &source_counts, &ffi)?;
+            timing.finish(cached.is_some());
             return Ok(WritebackReport {
                 annotations: new_markups.len() + new_inks.len() + new_notes.len(),
                 bytes: bytes.len() as u64,
@@ -610,6 +678,7 @@ fn write_with_mode(
 
         drop(source_index);
         drop(source_bytes);
+        expected = vec![0usize; page_count];
         let mut desired: HashMap<u32, HashMap<u64, &WritebackAnnotation>> = HashMap::new();
         for page in &spec.pages {
             let entry = desired.entry(page.page.get()).or_default();
@@ -791,23 +860,32 @@ fn count_with_ffi(path: &Path, ffi: &Ffi) -> WritebackResult<Vec<usize>> {
                 message: format!("打不开 {}", path.display()),
             });
         }
-        let page_count = (ffi.page_count)(document).max(0);
-        let mut counts = Vec::with_capacity(page_count as usize);
-        for index in 0..page_count {
-            let page = (ffi.load_page)(document, index);
-            if page.is_null() {
-                (ffi.close_document)(document);
-                return Err(WritebackError::Pdfium {
-                    stage: "FPDF_LoadPage",
-                    message: format!("第 {} 页加载失败", index + 1),
-                });
-            }
-            counts.push(checked_count(ffi, document, page, index as usize)?);
-            (ffi.close_page)(page);
-        }
-        (ffi.close_document)(document);
-        Ok(counts)
+        let page_count = (ffi.page_count)(document).max(0) as usize;
+        scan_counts_and_close(ffi, document, page_count)
     }
+}
+
+/// 接管已打开的文档，成功或失败均关闭句柄。输出核验始终执行此扫描。
+unsafe fn scan_counts_and_close(
+    ffi: &Ffi,
+    document: *mut c_void,
+    page_count: usize,
+) -> WritebackResult<Vec<usize>> {
+    let mut counts = Vec::with_capacity(page_count);
+    for index in 0..page_count {
+        let page = (ffi.load_page)(document, index as c_int);
+        if page.is_null() {
+            (ffi.close_document)(document);
+            return Err(WritebackError::Pdfium {
+                stage: "FPDF_LoadPage",
+                message: format!("第 {} 页加载失败", index + 1),
+            });
+        }
+        counts.push(checked_count(ffi, document, page, index)?);
+        (ffi.close_page)(page);
+    }
+    (ffi.close_document)(document);
+    Ok(counts)
 }
 
 // ============================================================ 内部：校验/写入/外观

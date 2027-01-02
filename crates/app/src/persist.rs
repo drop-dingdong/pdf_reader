@@ -50,6 +50,10 @@ impl PdfSha256 {
         Self(hex)
     }
 
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
     fn parse(hex: &str) -> Parsed<Self> {
         if hex.len() != 64 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("pdf_sha256 必须是 64 位十六进制字符串".into());

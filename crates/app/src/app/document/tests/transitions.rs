@@ -217,3 +217,47 @@ fn preparing_a_candidate_reports_stages_without_installing_it() {
         ]
     );
 }
+
+#[test]
+fn raw_counts_follow_the_installed_snapshot_through_saves_and_switches() {
+    let _guard = crate::pdfium_test_lock();
+    if backend_pdfium::pdfium().is_err() || std::env::var_os("PDF_READER_WRITEBACK_EXE").is_none() {
+        return;
+    }
+    let dir = Scratch::new();
+    let path = dir.0.join("links.pdf");
+    fs::write(&path, backend_pdfium::fixtures::two_page_pdf()).unwrap();
+    let mut app = reader();
+    app.open(&path, None);
+    let counts = |app: &PdfReaderApp| {
+        let source = app.pdf_source.as_ref().unwrap();
+        let (hash, counts) = source.writeback_counts().unwrap();
+        assert_eq!(hash, persist::PdfSha256::compute(&source.bytes).as_str());
+        counts.to_vec()
+    };
+    assert!(app.annotations.is_empty());
+    assert_eq!(counts(&app), [1, 0]); // 链接不出现在侧栏
+    app.seed_ink_strokes(PageIndex::new(1), 1, 2.);
+    assert_eq!(counts(&app), [1, 0]);
+    app.save_in_place_now().unwrap();
+    assert_eq!(counts(&app), [1, 1]);
+    app.seed_ink_strokes(PageIndex::FIRST, 1, 2.);
+    app.save_as_to(dir.0.join("copy.pdf"), CopyOptions::default())
+        .unwrap();
+    assert_eq!(counts(&app), [2, 1]);
+    app.open(&dir.0.join("missing.pdf"), None);
+    assert_eq!(counts(&app), [2, 1]);
+    app.open(&path, None);
+    assert_eq!(counts(&app), [1, 1]);
+
+    let partial = dir.0.join("partial.pdf");
+    fs::write(&partial, backend_pdfium::fixtures::annotation_index_pdf()).unwrap();
+    app.open(&partial, None);
+    assert_eq!(app.document_path.as_ref(), Some(&partial));
+    assert!(app
+        .pdf_source
+        .as_ref()
+        .unwrap()
+        .writeback_counts()
+        .is_none());
+}

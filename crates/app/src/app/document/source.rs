@@ -7,7 +7,9 @@ use std::sync::OnceLock;
 #[derive(Clone)]
 pub(in crate::app) struct PdfSource {
     pub(in crate::app) bytes: Arc<[u8]>,
-    // 仅在读写已绑定的存档时求摘要，克隆快照共用结果。
+    // 与原件绑定，编辑内存注释时不更新。每次正式读回都重新建立。
+    counts: Option<Arc<[usize]>>,
+    // 写回计数和已绑定的存档共用快照摘要。
     fingerprint: Arc<OnceLock<persist::PdfSha256>>,
     // 仅记录最近一次通过内容检查的文件属性。失败后保留冲突提示，允许主动重试。
     verified: Cell<Option<PdfFileStamp>>,
@@ -20,10 +22,26 @@ impl PdfSource {
         let bytes = std::fs::read(path)?.into();
         Ok(Self {
             bytes,
+            counts: None,
             fingerprint: Arc::default(),
             verified: Cell::new(Some(stamp)),
             conflict_message: PDF_CONFLICT_MESSAGE,
         })
+    }
+
+    /// 只接受已与 PDFium 原始数组逐页配对的完整索引，包含链接和隐藏项。
+    pub(super) fn set_checked_counts(&mut self, index: &backend_pdfium::readback::CheckedIndex) {
+        self.counts = index.as_ref().ok().and_then(|pages| {
+            pages
+                .iter()
+                .map(|page| page.as_ref().ok().map(Vec::len))
+                .collect()
+        });
+    }
+
+    pub(in crate::app) fn writeback_counts(&self) -> Option<(&str, &[usize])> {
+        let counts = self.counts.as_deref()?;
+        Some((self.fingerprint().as_str(), counts))
     }
 
     pub(in crate::app) fn fingerprint(&self) -> &persist::PdfSha256 {

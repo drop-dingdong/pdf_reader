@@ -156,6 +156,7 @@ impl PreparedDocument {
             native,
             matches!(request, LoadRequest::AfterSave { .. }),
         )?;
+        source.set_checked_counts(&ref_pages);
         op.enter(Stage::Validate);
         op.counts(session.page_count(), readback.annotations.len());
         let transition = match request {

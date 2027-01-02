@@ -436,6 +436,23 @@ cargo test --release --offline --locked -p backend-pdfium --lib document_page_pa
 
 这些测量不设跨机器耗时门槛。结果和适用范围见[架构复查](architecture-review.md#文档加载耗时)。
 
+### 写回输入计数同轮对照
+
+在本轮分支根目录执行，使用同一份 PDFium 和两个独立的构建目录。Linux 下按可用的 CPU 编号调整。对照 [写回输入计数复用](architecture-review.md#写回输入计数复用) 时同时看 `before_writer`、`writer` 和 `total`，主进程首次计算原件摘要在启动子进程之前。
+
+```bash
+base=$(mktemp -d)
+git archive b95774a | tar -xf - -C "$base"
+export CARGO_PROFILE_DEV_DEBUG=0
+export PDFIUM_PATH="$(realpath vendor/pdfium-linux-x64/lib/libpdfium.so)"
+taskset -c 2 python3 scripts/measure-loading.py --debug --cases links2000 lines2000 --runs 6 --baseline-dir "$base"
+taskset -c 2 python3 scripts/measure-loading.py --debug --cases large500 --runs 4 --baseline-dir "$base"
+```
+
+单测子进程时可参照 [CLI 计数回退测试](../crates/app/tests/replay_smoke.rs) 构造增量任务。用 `--sample links2000` 或 `--sample search-long` 生成原件，前者每页 1 个链接，后者每页 0 条。只在第一页新增便签，固定 `id=12345678`、`author=perf`、`created=1700000000`、`modified=1700000001`、`rect=[24,32,12,12]`。一份任务带原件全文 SHA-256 和逐页计数，另一份省略 `input_counts`。启用计时后交替调用同一程序的 `--writeback`，先各预热一次，再比较 12 轮的 `InputCount_ms` 和输出 PDF 完整字节。每次使用未改动的原件。
+
+用可编辑文档的副本执行 `PDF_READER_TIMING=1 cargo run --release -p app -- "$pdf"`。连续两次分别新增一笔并保存，再新增一笔另存为。全部页配对成功时每次应有 `op=Writer counts=reused` 及 `OutputCount_ms`。重新打开两份文件核对新增笔数分别为 2 和 3。部分页面无法配对时允许 `counts=scanned`。输入不符、计数损坏和撤销删除后的恢复路径由自动测试覆盖。
+
 ### 暂存检查同轮对照
 
 在本轮分支根目录执行，`PDFIUM_PATH` 指向同一动态库。比较 `action=save` 的 `smoke` 和 `total`，并检查 `writer`、`reopen` 的波动。Linux 下按本机允许的 CPU 编号替换 2。

@@ -15,3 +15,7 @@ codegen-units = 1
 opt-level = "z"
 panic = "abort"
 strip = true
+
+# 开发构建单独优化全文摘要，避免逐块调试开销。
+[profile.dev.package.sha2]
+opt-level = 3

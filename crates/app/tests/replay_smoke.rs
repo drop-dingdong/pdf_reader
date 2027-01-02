@@ -167,6 +167,23 @@ fn document_timing_is_opt_in_and_covers_open_write_and_first_content() {
         assert!(lines
             .iter()
             .all(|l| !l.contains("private-title") && !l.contains("pdf_reader")));
+        let writers: Vec<_> = lines
+            .iter()
+            .filter(|l| l.starts_with("[timing] op=Writer "))
+            .collect();
+        assert_eq!(writers.len(), 1, "{lines:?}");
+        assert!(writers[0].contains("counts=reused"));
+        for stage in [
+            "Read",
+            "Index",
+            "Open",
+            "InputCount",
+            "Patch",
+            "Write",
+            "OutputCount",
+        ] {
+            assert!(writers[0].contains(&format!(" {stage}_ms=")), "{lines:?}");
+        }
         for action in ["Open", "Save"] {
             let prefix = format!("[timing] op={action} ");
             let rows: Vec<_> = lines.iter().filter(|l| l.starts_with(&prefix)).collect();
@@ -192,6 +209,68 @@ fn document_timing_is_opt_in_and_covers_open_write_and_first_content() {
             }
             assert!(rows[1].contains("first_content_ms=") && rows[1].contains("after_install_ms="));
         }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn writer_scans_when_the_hint_is_absent_stale_or_incomplete() {
+    if !backend_available() {
+        return;
+    }
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let dir = std::env::temp_dir().join(format!("reader-counts-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let pdf = backend_pdfium::fixtures::two_page_pdf();
+    let mut hash = String::new();
+    for byte in Sha256::digest(&pdf) {
+        write!(hash, "{byte:02x}").unwrap();
+    }
+    let job = dir.join("job.json");
+    std::fs::write(dir.join("in.pdf"), &pdf).unwrap();
+    // 第一页原有一个链接，第二页为空。调换计数时总数不变，仍须回退。
+    let mut baseline = None;
+    for (digest, counts, mode) in [
+        ("", "", "scanned"),
+        (&hash[..], "[1,0]", "reused"),
+        (&hash, "[0,1]", "scanned"),
+        (&hash, "[1]", "scanned"),
+        (&hash, "[1,null]", "scanned"),
+        (&hash, "[1,-1]", "scanned"),
+        (&"0".repeat(64), "[1,0]", "scanned"),
+    ] {
+        let hint = if digest.is_empty() {
+            String::new()
+        } else {
+            format!(r#""input_counts":{{"sha256":"{digest}","pages":{counts}}},"#)
+        };
+        std::fs::write(
+            &job,
+            format!(
+                r#"{{"pdf":"in.pdf","output":"out.pdf","incremental":true,{hint}
+          "pages":[{{"page":1,"annotations":[{{"kind":"note","id":123,"author":"test","created":1700000000,"modified":1700000001,"rect":[20,30,16,16]}}]}}]}}"#
+            ),
+        )
+        .unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_app"))
+            .arg("--writeback")
+            .arg(&job)
+            .env("PDF_READER_TIMING", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(&format!("op=Writer counts={mode} ")),
+            "{stderr}"
+        );
+        assert!(stderr.contains("OutputCount_ms=") && !stderr.contains(&hash));
+        let output = std::fs::read(dir.join("out.pdf")).unwrap();
+        assert!(output.starts_with(&pdf));
+        assert_eq!(baseline.get_or_insert_with(|| output.clone()), &output);
+        let pages = backend_pdfium::pdf_index::page_annotations(&output).unwrap();
+        assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

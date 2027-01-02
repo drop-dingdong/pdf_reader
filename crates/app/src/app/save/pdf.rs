@@ -83,6 +83,12 @@ impl PdfEdits {
                 &ref_deletes,
                 &inline,
                 &styles,
+                // 撤销删除可能先追加恢复对象，此时要按新输入重新统计。
+                if restored_bytes.is_none() {
+                    snapshot.writeback_counts()
+                } else {
+                    None
+                },
                 pages,
                 Some(op),
             )?;

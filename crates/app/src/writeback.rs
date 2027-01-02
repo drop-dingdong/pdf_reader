@@ -54,6 +54,32 @@ pub fn run_job(path: &Path) -> Result<String, String> {
     ))
 }
 
+// 计数只是优化提示。旧任务或不完整提示仍由 PDFium 逐页统计。
+fn parse_input_counts(value: &Json) -> Option<backend::InputCounts> {
+    let object = value.as_object()?;
+    let sha256 = object.field("sha256")?.as_str()?;
+    if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let pages = object
+        .field("pages")?
+        .as_array()?
+        .iter()
+        .map(|item| match item {
+            Json::Unsigned(n) if *n <= i32::MAX as u64 => Some(*n as usize),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(sha256.as_bytes().as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(backend::InputCounts {
+        sha256: digest,
+        pages,
+    })
+}
+
 fn read_spec_mode(
     path: &Path,
 ) -> Result<
@@ -132,6 +158,9 @@ fn read_spec_mode(
         return Err("新增回复仅支持增量保存".into());
     }
     meta.replies = replies;
+    if incremental {
+        meta.input_counts = root.field("input_counts").and_then(parse_input_counts);
+    }
     if let Some(styles) = root.field("styles") {
         if !incremental {
             return Err("样式更新仅支持增量保存".into());

@@ -133,6 +133,7 @@ pub fn job_json_with_refs_and_inline(
         deletes,
         inline,
         &[],
+        None,
         incremental,
     )
 }
@@ -146,6 +147,7 @@ fn job_with_styles(
     deletes: &[PdfObjectRef],
     inline: &InlineChanges,
     styles: &[StyleUpdate],
+    counts: Option<(&str, &[usize])>,
     incremental: bool,
 ) -> String {
     let mut pages: Vec<(u32, Vec<&ExportItem>)> = Vec::new();
@@ -165,6 +167,21 @@ fn job_with_styles(
     ));
     if incremental {
         out.push_str("  \"incremental\": true,\n");
+        if let Some((hash, pages)) = counts {
+            use std::fmt::Write;
+            let _ = write!(
+                out,
+                "  \"input_counts\": {{\"sha256\": {}, \"pages\": [",
+                quote(hash)
+            );
+            for (i, n) in pages.iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{n}");
+            }
+            out.push_str("]},\n");
+        }
     }
     out.push_str("  \"pages\": [\n");
     for (page_index, (page, group)) in pages.iter().enumerate() {
@@ -483,6 +500,7 @@ fn export_with_refs_and_executable(
         deletes,
         inline,
         &[],
+        None,
         true,
     ) {
         let _ = std::fs::remove_file(&temporary);
@@ -506,6 +524,7 @@ fn run_child_refs(
     deletes: &[PdfObjectRef],
     inline: &InlineChanges,
     styles: &[StyleUpdate],
+    counts: Option<(&str, &[usize])>,
     incremental: bool,
 ) -> Result<(), String> {
     let job_path = std::env::temp_dir().join(format!(
@@ -523,6 +542,7 @@ fn run_child_refs(
             deletes,
             inline,
             styles,
+            counts,
             incremental,
         )
         .as_bytes(),
@@ -535,6 +555,16 @@ fn run_child_refs(
     let _ = std::fs::remove_file(&job_path);
     let child = child.map_err(|error| format!("启动写回子进程失败：{error}"))?;
     if child.status.success() {
+        // 子进程的其余输出可能含路径和正文，不能作为计时记录透传。
+        if std::env::var_os("PDF_READER_TIMING").as_deref() == Some("1".as_ref()) {
+            use std::io::Write;
+            if let Some(row) = String::from_utf8_lossy(&child.stderr)
+                .lines()
+                .find(|line| line.starts_with("[timing] op=Writer "))
+            {
+                let _ = writeln!(std::io::stderr().lock(), "{row}");
+            }
+        }
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&child.stderr);
@@ -593,6 +623,7 @@ pub fn stage_in_place_with_refs_and_inline(
         deletes,
         inline,
         &[],
+        None,
         expected_pages,
         None,
     )
@@ -606,6 +637,7 @@ pub(crate) fn stage_with_styles(
     deletes: &[PdfObjectRef],
     inline: &InlineChanges,
     styles: &[StyleUpdate],
+    counts: Option<(&str, &[usize])>,
     expected_pages: u32,
     mut op: Option<&mut crate::operation::Operation>,
 ) -> Result<PathBuf, String> {
@@ -634,6 +666,7 @@ pub(crate) fn stage_with_styles(
         deletes,
         inline,
         styles,
+        counts,
         true,
     ) {
         let _ = std::fs::remove_file(&temporary);

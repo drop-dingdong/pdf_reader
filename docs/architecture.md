@@ -372,6 +372,7 @@ app::compact::run_child → app --compact <in> <out>
 | INV-108 | 加载候选文档不提前替换当前会话。阶段通知只包含枚举，计时默认关闭，接收方退出不影响读写。真实页面内容首次绘制与同步操作分别计时 | `preparing_a_candidate_reports_stages_without_installing_it`、`document_timing_is_opt_in_and_covers_open_write_and_first_content`、`disabled_timing_still_notifies_and_disconnect_is_harmless` |
 | INV-109 | 排版和滚轮方向按路径独立记忆。切换排版后不套用旧布局的待恢复坐标。更改阅读偏好不置脏 PDF 或笔记 | `legacy_wheel_setting_only_fills_missing_document_fields`、`layout_choice_is_written_for_one_file_before_closing_and_survives_restart`、`changing_layout_during_restore_discards_only_the_old_axes` |
 | INV-110 | [暂存 PDF 检查](../crates/backend-pdfium/src/document.rs)核对页数并只试渲染指定页，不采集全书几何与导航。失败时禁止替换目标。保存后重开仍完整核验 | `probe_reads_only_selected_geometry_and_matches_full_render`、`smoke_checks_selected_page_before_rename`、`finalize_checks_and_moves_a_real_written_file_into_place` |
+| INV-111 | [逐页计数](writeback.md#写回校验)只跟随已核验的原始 PDF 快照。增量写回核对输入全文摘要、页数和各页原始条目数后才能复用，缺失或不符须重数。输出仍由 PDFium 逐页独立核验 | `raw_counts_follow_the_installed_snapshot_through_saves_and_switches`、`writer_scans_when_the_hint_is_absent_stale_or_incomplete`、`mixed_deletes_and_inline_update_use_original_positions` |
 
 ## 9. 架构层面的已知限制
 
